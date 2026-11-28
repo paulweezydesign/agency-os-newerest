@@ -14,6 +14,8 @@ Required values:
 - `AGENCYOS_GITHUB_ADMIN_IDS`: comma-separated numeric GitHub user IDs allowed as admins
 - `AGENCYOS_GITHUB_OPERATOR_IDS`: comma-separated numeric GitHub user IDs allowed as operators
 
+The allowlists take the **numeric account ID** (the `id` field from `https://api.github.com/users/<login>`), not the GitHub login and not the OAuth App client ID (`Ov23li…`/`Iv1.…`). Non-numeric entries are silently ignored; if no valid ID remains, the server logs an `[auth]` warning at startup and every GitHub sign-in is denied. `AUTH_SECRET` must be a separately generated random value — never reuse the OAuth App secret.
+
 The admin allowlist takes precedence if an account appears in both. Never add arbitrary GitHub users to either list. Never derive roles or tenant IDs from user-supplied claims, public login names, or profile emails.
 
 **Local-only demo login:** Set `AGENCYOS_ENABLE_DEMO_AUTH=true` only while `NODE_ENV=development` to opt into the original seed-password sign-in. It is never registered in production, even if the flag is set there. The login form never pre-fills passwords or publishes demo credential values. Do not connect a development-demo deployment to real client data.

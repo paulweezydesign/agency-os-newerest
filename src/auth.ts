@@ -4,6 +4,7 @@ import GitHub from "next-auth/providers/github";
 import type { JWT } from "next-auth/jwt";
 import { findSeedUser, type AppRole } from "@/lib/auth/seed-users";
 import {
+  hasAllowlistedGitHubOperators,
   isGitHubOAuthConfigured,
   isLocalDemoAuthEnabled,
   resolveGitHubOperator,
@@ -36,6 +37,18 @@ declare module "next-auth/jwt" {
 
 const demoEnabled = isLocalDemoAuthEnabled(process.env.NODE_ENV, process.env.AGENCYOS_ENABLE_DEMO_AUTH);
 const githubEnabled = isGitHubOAuthConfigured(process.env.AUTH_GITHUB_ID, process.env.AUTH_GITHUB_SECRET);
+
+if (
+  githubEnabled &&
+  !hasAllowlistedGitHubOperators(process.env.AGENCYOS_GITHUB_ADMIN_IDS, process.env.AGENCYOS_GITHUB_OPERATOR_IDS)
+) {
+  console.warn(
+    "[auth] GitHub OAuth is configured but AGENCYOS_GITHUB_ADMIN_IDS / AGENCYOS_GITHUB_OPERATOR_IDS contain no numeric GitHub account IDs. Every GitHub sign-in will be denied.",
+  );
+}
+if (githubEnabled && process.env.AUTH_SECRET && process.env.AUTH_SECRET === process.env.AUTH_GITHUB_SECRET) {
+  console.warn("[auth] AUTH_SECRET must not reuse AUTH_GITHUB_SECRET. Generate a separate random session secret.");
+}
 
 const providers = [
   ...(githubEnabled ? [GitHub] : []),

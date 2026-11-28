@@ -16,6 +16,16 @@ export const isLocalDemoAuthEnabled = (environment: string | undefined, flag: st
 export const isGitHubOAuthConfigured = (clientId: string | undefined, clientSecret: string | undefined) =>
   Boolean(clientId?.trim() && clientSecret?.trim());
 
+/**
+ * True when at least one numeric GitHub account ID is allowlisted. If GitHub
+ * OAuth is configured but this is false (e.g. the OAuth client ID was pasted
+ * into the allowlist), every sign-in is denied with a generic error.
+ */
+export const hasAllowlistedGitHubOperators = (
+  adminAccountIds: string | undefined,
+  operatorAccountIds: string | undefined,
+) => parseIds(adminAccountIds).size > 0 || parseIds(operatorAccountIds).size > 0;
+
 export const resolveGitHubOperator = (
   accountId: string | undefined,
   adminAccountIds: string | undefined,

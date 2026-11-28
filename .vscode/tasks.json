@@ -1,0 +1,40 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "test: auth",
+			"type": "shell",
+			"command": "npx vitest run src/lib/auth",
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "auth: rotate secret, lint, typecheck",
+			"type": "shell",
+			"command": "sed -i \"s|^AUTH_SECRET=.*|AUTH_SECRET=\\\"$(openssl rand -base64 32)\\\"|\" .env && grep -c '^AUTH_SECRET=\"REPLACE_ME' .env; git --no-pager ls-files --error-unmatch .env; git --no-pager status --short; npm run lint && npm run typecheck",
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "auth: rotate secret + lint + typecheck",
+			"type": "shell",
+			"command": "node -e \"const fs=require('fs');const s=require('crypto').randomBytes(32).toString('base64');fs.writeFileSync('.env',fs.readFileSync('.env','utf8').replace(/^AUTH_SECRET=.*$/m,'AUTH_SECRET=\\\"'+s+'\\\"'));console.log('AUTH_SECRET rotated')\" && git --no-pager ls-files .env && echo 'WARNING: .env is tracked' ; npm run lint && npm run typecheck",
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "auth: verify env tracking",
+			"type": "shell",
+			"command": "git --no-pager ls-files --error-unmatch .env && echo TRACKED || echo 'NOT TRACKED (good)'; git --no-pager log --oneline --all -- .env | head -3; grep -c 'REPLACE_ME' .env || echo 'placeholder gone (good)'",
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "auth check env",
+			"type": "shell",
+			"command": "git ls-files --error-unmatch .env && echo TRACKED || echo NOT_TRACKED_GOOD; git log --oneline --all -- .env | head -3; grep -c REPLACE_ME .env || echo PLACEHOLDER_GONE_GOOD",
+			"problemMatcher": [],
+			"group": "build"
+		}
+	]
+}

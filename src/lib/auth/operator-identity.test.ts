@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasAllowlistedGitHubOperators,
   isLocalDemoAuthEnabled,
   isGitHubOAuthConfigured,
   resolveGitHubOperator,
@@ -24,6 +25,14 @@ describe("private-beta authentication policy", () => {
     expect(isGitHubOAuthConfigured("id", undefined)).toBe(false);
     expect(isGitHubOAuthConfigured(" ", "secret")).toBe(false);
     expect(isGitHubOAuthConfigured("client-id", "client-secret")).toBe(true);
+  });
+
+  it("detects an allowlist that contains no usable GitHub account IDs", () => {
+    expect(hasAllowlistedGitHubOperators(undefined, undefined)).toBe(false);
+    expect(hasAllowlistedGitHubOperators("", "")).toBe(false);
+    expect(hasAllowlistedGitHubOperators("Ov23libADkAXxp8tCgGF", "Ov23libADkAXxp8tCgGF")).toBe(false);
+    expect(hasAllowlistedGitHubOperators("42", "")).toBe(true);
+    expect(hasAllowlistedGitHubOperators("", " 42, bad ")).toBe(true);
   });
 
   it("denies an unknown GitHub identity even if it has the correct email", () => {
