@@ -4,6 +4,7 @@ import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import {
   HistoricalPolicyGateError,
+  InvalidPolicyGateEffectError,
   PolicyGateNotFoundError,
   PolicyGateNotPendingError,
   PolicyGateExecutionError,
@@ -191,6 +192,9 @@ export const handleDecidePolicyGate = async ({
     }
     if (error instanceof PolicyGateNotPendingError) {
       return { status: 409, body: { error: "Policy gate already decided" } };
+    }
+    if (error instanceof InvalidPolicyGateEffectError) {
+      return { status: 400, body: { error: error.message } };
     }
     if (error instanceof PolicyGateExecutionError) {
       return { status: 503, body: { error: error.message } };

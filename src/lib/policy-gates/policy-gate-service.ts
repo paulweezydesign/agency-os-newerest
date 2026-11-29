@@ -40,6 +40,13 @@ export class PolicyGateExecutionError extends Error {
   }
 }
 
+export class InvalidPolicyGateEffectError extends Error {
+  constructor(cause: unknown) {
+    super("Approval not recorded. The saved action is invalid; deny it and request a corrected action.", { cause });
+    this.name = "InvalidPolicyGateEffectError";
+  }
+}
+
 export class PolicyGateRequestConflictError extends Error {
   constructor() {
     super("Policy gate request key was already used for different input");
@@ -98,6 +105,7 @@ export const createPolicyGateService = (
   actionLogs: AgentActionLogRepository,
   runEffect: PolicyGateEffectRunner,
   notifier?: Pick<SlackNotifier, "notifyPolicyGate">,
+  validateEffect?: (input: Parameters<PolicyGateEffectRunner>[0]) => void,
 ): PolicyGateService => ({
   request: async ({
     tenantId,
@@ -180,7 +188,13 @@ export const createPolicyGateService = (
       );
     }
 
-    if (existing.dryRun) validateDryRun(existing);
+    if (existing.dryRun) {
+      validateDryRun(existing);
+    } else {
+      // Validate stored input without constructing a provider or claiming the gate.
+      validateEffect?.({ actionType: existing.actionType, payload: existing.payload,
+        projectId: existing.projectId, tenantId });
+    }
     const claimed = await repository.applyDecision(tenantId, gateId, {
       status: "approved",
       decidedBy,

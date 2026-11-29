@@ -3,15 +3,17 @@ import { connectMongo } from "@/lib/db/mongodb";
 import { getResendClient } from "@/lib/email/get-resend-client";
 import { getSlackClient } from "@/lib/slack/get-slack-client";
 import { createSlackNotifier } from "@/lib/slack/notify";
-import { createStripeAwareEffectRunner } from "@/lib/stripe/deposit-service";
+import { createStripeAwareEffectRunner, readDepositEffectPayload } from "@/lib/stripe/deposit-service";
 import { getStripeClient } from "@/lib/stripe/get-stripe-client";
 import {
   createResendAwareEffectRunner,
   getSharedDemoEffectStore,
+  readEmailPayload,
 } from "./demo-effects";
 import { createMongoosePolicyGateRepository } from "./mongoose-policy-gate-repository";
 import {
   createPolicyGateService,
+  InvalidPolicyGateEffectError,
   type PolicyGateService,
 } from "./policy-gate-service";
 
@@ -28,5 +30,13 @@ export const getPolicyGateService = async (): Promise<PolicyGateService> => {
       stripe: getStripeClient(),
     })(input),
     { notifyPolicyGate: async (input) => createSlackNotifier({ slack: getSlackClient(), actionLogs }).notifyPolicyGate(input) },
+    (input) => {
+      try {
+        if (input.actionType === "client_email") readEmailPayload(input.payload);
+        if (input.actionType === "invoice_or_deposit") readDepositEffectPayload(input);
+      } catch (error) {
+        throw new InvalidPolicyGateEffectError(error);
+      }
+    },
   );
 };

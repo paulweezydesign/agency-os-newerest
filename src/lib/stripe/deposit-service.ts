@@ -70,6 +70,18 @@ export const createDepositService = (deps: {
   },
 });
 
+export const readDepositEffectPayload = ({
+  payload,
+  projectId: gateProjectId,
+}: { payload: Record<string, unknown>; projectId?: string }) => {
+  const amount = payload.amount;
+  const projectId = gateProjectId ?? (typeof payload.projectId === "string" ? payload.projectId : undefined);
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || !projectId) {
+    throw new Error("invoice_or_deposit requires amount and projectId");
+  }
+  return { amount, projectId, currency: typeof payload.currency === "string" ? payload.currency : "usd" };
+};
+
 export const createStripeAwareEffectRunner = (deps: {
   base: (
     input: {
@@ -89,25 +101,9 @@ export const createStripeAwareEffectRunner = (deps: {
 }) => Promise<unknown>) => {
   return async (args) => {
     if (args.actionType === "invoice_or_deposit") {
-      const amount = args.payload.amount;
-      const projectId =
-        args.projectId ??
-        (typeof args.payload.projectId === "string"
-          ? args.payload.projectId
-          : undefined);
-
-      if (typeof amount !== "number" || !(amount > 0) || !projectId) {
-        throw new Error("invoice_or_deposit requires amount and projectId");
-      }
-
       const session = await deps.stripe.createCheckoutSession({
         tenantId: args.tenantId,
-        projectId,
-        amount,
-        currency:
-          typeof args.payload.currency === "string"
-            ? args.payload.currency
-            : "usd",
+        ...readDepositEffectPayload(args),
       });
 
       return {
