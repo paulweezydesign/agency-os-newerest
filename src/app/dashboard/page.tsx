@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { getSessionContext } from "@/lib/auth/session-context";
 import { resolveDashboardAccess } from "@/lib/auth/dashboard-access";
 import { connectMongo } from "@/lib/db/mongodb";
+import { pilotEnabled } from "@/lib/operator-pilot/config";
 import { getLinearRuntime } from "@/lib/linear/get-linear-runtime";
 
 export const dynamic = "force-dynamic";
@@ -47,7 +48,12 @@ const DashboardPage = async () => {
             with the Project Manager agent.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {pilotEnabled() && (
+            <Link href="/dashboard/operator-pilot" className="inline-flex h-8 items-center rounded-lg border border-teal-800 px-2.5 text-sm font-medium text-teal-900 hover:bg-teal-50">
+              Operator pilot
+            </Link>
+          )}
           <Link
             href="/dashboard/agents"
             className="inline-flex h-8 items-center rounded-lg border border-teal-800 px-2.5 text-sm font-medium text-teal-900 hover:bg-teal-50"
