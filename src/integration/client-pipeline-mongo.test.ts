@@ -392,6 +392,24 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
     await expect(gates().recover(decision(gate.id))).rejects.toThrow();
     expect(runner).toHaveBeenCalledTimes(1);
   });
+  it("isolates failed keyed index initialization from unkeyed gate creation", async () => {
+    const model = getPolicyGateModel();
+    const failure = new Error("synthetic request-key index initialization failure");
+    const init = vi.spyOn(model, "init").mockRejectedValue(failure);
+    const repo = createMongoosePolicyGateRepository();
+    const record = { tenantId, actionType: "client_email" as const, payload: { to: "index@example.test" },
+      requestedBy: "synthetic-operator", correlationId: randomUUID() };
+    const requestKey = randomUUID();
+    try {
+      await expect(repo.create({ ...record, requestKey })).rejects.toThrow(failure.message);
+      expect(await model.countDocuments({ tenantId, requestKey })).toBe(0);
+      expect(await repo.create(record)).toMatchObject({ status: "pending", effectRan: false });
+      expect(init).toHaveBeenCalledTimes(1);
+    } finally {
+      init.mockRestore();
+    }
+  });
+
   it("preserves foundation-era random gate IDs and receipts on request replay", async () => {
     const requestKey = `client-pipeline:${randomUUID()}`;
     const model = getPolicyGateModel();

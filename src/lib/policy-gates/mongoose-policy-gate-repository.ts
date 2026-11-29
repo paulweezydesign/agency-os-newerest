@@ -50,9 +50,9 @@ const toPolicyGate = (doc: {
 export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
   create: async (input: PolicyGateCreateRecord) => {
     const model = getPolicyGateModel();
-    // Wait for the unique request-key index before accepting retryable requests.
-    await model.init();
     if (input.requestKey) {
+      // Only retryable, keyed writes rely on this uniqueness guarantee.
+      await model.init();
       try {
         const doc = await model.findOneAndUpdate(
           { tenantId: input.tenantId, requestKey: input.requestKey },
