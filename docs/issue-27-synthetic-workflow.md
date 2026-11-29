@@ -58,6 +58,8 @@ npm run lint
 npm run typecheck
 npm test
 MONGODB_TEST_URI=mongodb://127.0.0.1:27027/agency30_test_suite npx vitest run src/integration/client-pipeline-mongo.test.ts src/integration/engine-resume-mongo.test.ts
+# Local only: the named disposable mongo:* container must publish 27017 to
+# loopback on 27027 and carry --label com.agencyos.restart-fixture=true.
 MONGODB_TEST_URI=mongodb://127.0.0.1:27027/agency30_test_restart AGENCY30_MONGO_CONTAINER=agency27-mongo node scripts/verify-integration-engine.mjs
 npm run build
 ```
