@@ -1,25 +1,10 @@
 # Webhook availability and local fixture safety
 
-The current Linear, Monday, and Stripe webhook endpoints are **synthetic fixtures, not live provider integrations**.
+The Linear, Monday and Stripe HTTP webhook routes are disabled in every runtime, including development and test. They return `503 {"error":"Live webhooks are not configured"}` before parsing requests, constructing a provider client, or initializing storage. Adding a secret, changing `NODE_ENV`, or supplying a fixture signature or header does not enable them.
 
-- Linear and Monday accept simplified fixture payloads and do not authenticate provider signatures.
-- Stripe uses an in-memory test client. Its fixture signature comparison is not Stripe's production signature verification.
-- All three HTTP routes return `503 {"error":"Live webhooks are not configured"}` outside `NODE_ENV=development` or `NODE_ENV=test`, and in every Vercel environment. This happens before payload parsing, mock-client construction, or database initialization.
-- Adding provider secrets does not enable these endpoints. Do not change `NODE_ENV` or remove deployment markers to enable webhook delivery.
+## Local fixtures
 
-## Local fixture boundary
-
-Development and test routes remain **unauthenticated** to preserve the existing synthetic test contract. `NODE_ENV` is a trusted server-configuration check, not network authentication. A non-Vercel development/test server exposed to other machines is still unsafe: a caller could submit fixture tracker updates or a test-signature deposit event against its configured database.
-
-Run local fixtures only on loopback and only against an isolated database containing fictional records:
-
-```sh
-npm run dev -- --hostname 127.0.0.1
-```
-
-The ordinary `npm run dev` command does not itself enforce loopback binding. Do not expose this server through a public tunnel, reverse proxy, port forwarding, or shared development deployment, and do not connect it to production/shared data. A `Host` header check would not prove network isolation and is deliberately not presented as authentication.
-
-Within this boundary, malformed Linear/Monday payloads return their existing 400 response before storage initialization. Stripe verifies its fixture signature and existing checkout metadata checks before obtaining deposit storage. Valid synthetic behavior remains available. The Stripe fixture parser still has limited schema handling; malformed signed fixture JSON can throw. It is not a live event parser.
+Test the synthetic domain handlers directly with injected in-memory dependencies; do not expose a fixture receiver over HTTP. The Linear and Monday fixtures use simplified event formats, and the Stripe fixture signature is not production signature verification. Direct tests cover valid tracker updates and synthetic deposits as well as rejection before storage for invalid inputs. No live delivery or provider authentication is implied.
 
 ## Before any live webhook integration
 
