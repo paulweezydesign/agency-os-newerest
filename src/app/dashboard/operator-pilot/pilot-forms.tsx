@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { Change, LeadView } from "@/lib/operator-pilot/pilot";
 
@@ -12,18 +12,27 @@ const value = (form: FormData, name: string) => String(form.get(name) ?? "");
 const decisionLabel = (outcome: "approved" | "declined") =>
   outcome === "approved" ? "Approved for manual follow-up" : "Declined";
 
+// Until React owns the page, a native submit would put lead details in the URL.
+// Controls stay inactive until hydration, and method="post" backs that up.
+const noSubscription = () => () => undefined;
+const useHydrated = () => useSyncExternalStore(noSubscription, () => true, () => false);
+
 const requestLead = async (url: string, method: "POST" | "PATCH", payload: object): Promise<LeadView> => {
   const response = await fetch(url, {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     cache: "no-store",
   });
-  const data = await response.json();
-  if (!response.ok) throw Error(typeof data.error === "string" ? data.error : "Could not save. Check the record before retrying.");
+  // A proxy or sign-in page can answer with HTML; never show the operator a parse error.
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    throw Error(typeof data?.error === "string" ? data.error : "Could not save. Check the record before retrying.");
+  }
   return data;
 };
 
 export const NewLeadForm = () => {
   const router = useRouter();
+  const hydrated = useHydrated();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<{ key: string; id: string } | null>(null);
@@ -45,10 +54,10 @@ export const NewLeadForm = () => {
     }
   };
   return (
-    <form onSubmit={handle} className={section}>
+    <form method="post" onSubmit={handle} className={section}>
       <label className="block">Lead name <input name="name" className={field} required maxLength={160} /></label>
       <label className="block">Contact email (optional) <input name="email" type="email" className={field} maxLength={254} /></label>
-      <button type="submit" className={button} disabled={busy}>{busy ? "Saving…" : "Save lead"}</button>
+      <button type="submit" className={button} disabled={!hydrated || busy}>{busy ? "Saving…" : "Save lead"}</button>
       {error && <p role="alert">{error}</p>}
     </form>
   );
@@ -57,6 +66,7 @@ export const NewLeadForm = () => {
 export const LeadForms = ({ initial }: { initial: LeadView }) => {
   const [lead, setLead] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const locked = !useHydrated() || busy;
   const [message, setMessage] = useState<{ error: boolean; text: string }>();
   const pending = useRef<{ key: string; id: string } | null>(null);
   const mutate = async (command: Command, success: string) => {
@@ -86,7 +96,7 @@ export const LeadForms = ({ initial }: { initial: LeadView }) => {
       <section className={section} aria-labelledby="assessment">
         <h2 id="assessment" className="text-xl font-semibold">Assessment</h2>
         <p>{lead.assessment ? `Score ${lead.assessment.score} · Suggested route: ${lead.assessment.route}` : "Unscored"}</p>
-        <form className="space-y-3" onSubmit={(event) => {
+        <form method="post" className="space-y-3" onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           const score = value(form, "score").trim();
@@ -99,7 +109,7 @@ export const LeadForms = ({ initial }: { initial: LeadView }) => {
           <label className="block">Reason or next question
             <textarea name="reason" required maxLength={500} className={field} defaultValue={lead.assessment?.reason ?? ""} />
           </label>
-          <button type="submit" className={button} disabled={busy}>Save assessment</button>
+          <button type="submit" className={button} disabled={locked}>Save assessment</button>
         </form>
       </section>
       <section className={section} aria-labelledby="follow-up">
@@ -110,24 +120,24 @@ export const LeadForms = ({ initial }: { initial: LeadView }) => {
             <p className="whitespace-pre-wrap">{lead.draft.body}</p>
             <p className="font-medium">{lead.decision ? decisionLabel(lead.decision.outcome) : "Awaiting review"}</p>
             {!lead.decision && <div className="flex flex-wrap gap-2">
-              <button className={button} type="button" disabled={busy}
+              <button className={button} type="button" disabled={locked}
                 onClick={() => lead.draft && void mutate({ kind: "decide", draftId: lead.draft.id, outcome: "approved" }, "Draft approved. Nothing was sent.")}>
                 Approve saved draft for manual follow-up
               </button>
-              <button className={button} type="button" disabled={busy}
+              <button className={button} type="button" disabled={locked}
                 onClick={() => lead.draft && void mutate({ kind: "decide", draftId: lead.draft.id, outcome: "declined" }, "Draft declined.")}>
                 Decline saved draft
               </button>
             </div>}
           </div>}
-          <form key={lead.draft?.id ?? "draft"} className="space-y-3" onSubmit={(event) => {
+          <form key={lead.draft?.id ?? "draft"} method="post" className="space-y-3" onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             void mutate({ kind: "draft", subject: value(form, "subject"), body: value(form, "body") }, "Draft revision saved for review.");
           }}>
             <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={lead.draft?.subject} /></label>
             <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={lead.draft?.body} /></label>
-            <button type="submit" className={button} disabled={busy}>Save draft revision</button>
+            <button type="submit" className={button} disabled={locked}>Save draft revision</button>
           </form>
         </>}
       </section>
