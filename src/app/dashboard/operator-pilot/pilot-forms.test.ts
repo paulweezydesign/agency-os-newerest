@@ -12,7 +12,7 @@ const lead: LeadView = {
   created: stamp, updatedAt: stamp.at, version: 2,
   assessment: { ...stamp, score: 70, reason: "Confirm timeline", route: "onboard" },
   draft: { ...stamp, id: "00000000-0000-4000-8000-000000000002", subject: "Design inquiry", body: "When should we launch?" },
-  decision: null, history: [],
+  decision: null, suggestion: null, history: [],
 };
 
 // Server-rendered markup is what the browser holds before React takes over the page.

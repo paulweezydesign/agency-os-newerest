@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { pilotDraftAssistEnabled } from "@/lib/operator-pilot/config";
 import { idSchema, leadView } from "@/lib/operator-pilot/pilot";
 import { getPilotStore } from "@/lib/operator-pilot/store";
 import { pilotPageAccess } from "../access";
@@ -25,7 +26,7 @@ const PilotLeadPage = async ({ params }: { params: Promise<{ id: string }> }) =>
           <p className="mt-2 break-words">Contact: {result.lead.email ?? "Not recorded"}</p>
           <p className="mt-1 font-medium">Email disconnected. Approval does not send anything.</p>
         </header>
-        <LeadForms key={result.lead.id} initial={leadView(result.lead)} />
+        <LeadForms key={result.lead.id} initial={leadView(result.lead)} aiDraft={pilotDraftAssistEnabled()} />
       </> : <p role="alert">Pilot storage is unavailable. Reload to check this lead.</p>}
     </main>
   );
