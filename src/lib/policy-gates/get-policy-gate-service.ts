@@ -3,37 +3,40 @@ import { connectMongo } from "@/lib/db/mongodb";
 import { getResendClient } from "@/lib/email/get-resend-client";
 import { getSlackClient } from "@/lib/slack/get-slack-client";
 import { createSlackNotifier } from "@/lib/slack/notify";
-import { createStripeAwareEffectRunner } from "@/lib/stripe/deposit-service";
+import { createStripeAwareEffectRunner, readDepositEffectPayload } from "@/lib/stripe/deposit-service";
 import { getStripeClient } from "@/lib/stripe/get-stripe-client";
 import {
   createResendAwareEffectRunner,
   getSharedDemoEffectStore,
+  readEmailPayload,
 } from "./demo-effects";
 import { createMongoosePolicyGateRepository } from "./mongoose-policy-gate-repository";
 import {
   createPolicyGateService,
+  InvalidPolicyGateEffectError,
   type PolicyGateService,
 } from "./policy-gate-service";
 
 export const getPolicyGateService = async (): Promise<PolicyGateService> => {
   await connectMongo();
   const actionLogs = createMongooseAgentActionLogRepository();
-  const notifier = createSlackNotifier({
-    slack: getSlackClient(),
-    actionLogs,
-  });
-  const base = createResendAwareEffectRunner(
-    getSharedDemoEffectStore(),
-    getResendClient(),
-  );
-
+  // Provider construction is lazy: persisted dryRun gates never touch factories,
+  // even when credentials exist. The domain service decides from persisted mode.
   return createPolicyGateService(
     createMongoosePolicyGateRepository(),
     actionLogs,
-    createStripeAwareEffectRunner({
-      base,
+    async (input) => createStripeAwareEffectRunner({
+      base: createResendAwareEffectRunner(getSharedDemoEffectStore(), getResendClient()),
       stripe: getStripeClient(),
-    }),
-    notifier,
+    })(input),
+    { notifyPolicyGate: async (input) => createSlackNotifier({ slack: getSlackClient(), actionLogs }).notifyPolicyGate(input) },
+    (input) => {
+      try {
+        if (input.actionType === "client_email") readEmailPayload(input.payload);
+        if (input.actionType === "invoice_or_deposit") readDepositEffectPayload(input);
+      } catch (error) {
+        throw new InvalidPolicyGateEffectError(error);
+      }
+    },
   );
 };

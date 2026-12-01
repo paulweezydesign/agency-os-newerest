@@ -28,7 +28,7 @@ export const createDemoEffectStore = (): DemoEffectStore => {
   };
 };
 
-const readEmailPayload = (payload: Record<string, unknown>) => {
+export const readEmailPayload = (payload: Record<string, unknown>) => {
   const to = payload.to;
   const subject = payload.subject;
   const body = payload.body;
