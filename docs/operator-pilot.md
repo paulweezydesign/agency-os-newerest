@@ -1,6 +1,6 @@
 # Operator pilot: one lead, no automatic sends
 
-The operator pilot is an explicit opt-in separate from the verified demo. It uses the existing AgencyOS operator sign-in, but independent lead records and a dedicated MongoDB database. The legacy client pipeline doesn't read pilot leads. No agents, payments, email provider, or policy-gate dispatch are wired into the pilot.
+The operator pilot is an explicit opt-in separate from the verified demo. It uses the existing AgencyOS operator sign-in, but independent lead records and a dedicated MongoDB database. The legacy client pipeline doesn't read pilot leads. No payments, email provider, or policy-gate dispatch are wired into the pilot. No agent runs unless the separate, default-off [AI draft suggestions](#optional-ai-draft-suggestions-fictional-leads-only) switch is on.
 
 ## Configure for a fictional rehearsal
 
@@ -24,6 +24,31 @@ network allowlist. If the existing credential cannot access that namespace,
 stop. This separates test records, not credential privileges. Never use it for
 real leads; remove the shared-mode setting and provision the dedicated pilot
 credential before considering that step.
+
+## Optional: AI draft suggestions (fictional leads only)
+
+Off by default. When on, a scored lead's page shows **Suggest a draft with AI**. One click sends one request to OpenAI and puts the returned subject and message in the draft form for the operator to edit. A suggestion is not a draft. Nothing is saved as a draft until the operator saves it, approval is still a separate decision on that saved revision, and nothing is sent to the lead either way. The decision and its limits are recorded in [ADR-0009](adr/0009-operator-requested-draft-suggestions.md).
+
+To turn it on, add two branch-only settings to the pilot environment and redeploy:
+
+- `AGENCYOS_OPERATOR_PILOT_AI_DRAFT=true`
+- `OPENAI_API_KEY`. Enter the key yourself in the server's secret settings: Vercel's environment settings, or the ignored `.env.local` for a loopback rehearsal. Never paste it into chat, a ticket, source, a `NEXT_PUBLIC_` variable or a browser request. Do not set `OPENAI_BASE_URL`.
+
+The key must belong to an OpenAI Platform project that can call `gpt-6-astra` and has billing or credits. The app checks neither.
+
+What leaves the server: the lead's name, its score and suggested route, and the operator's reason, sent to OpenAI's Responses API with `store:false`. The contact email, IDs, saved drafts and history are not sent. `store:false` turns off provider response storage; it is not a claim of zero data retention. For that reason suggestions are unavailable when `AGENCYOS_OPERATOR_PILOT_REAL_LEADS=true`. Use fictional names and reasons.
+
+Limits and behaviour:
+
+- Only a signed-in operator can ask, with one request in progress per lead. The browser cannot supply a prompt, a model or any text.
+- The request is written to the lead's history before the model is called, and the result is written after, usable or not. Repeating the same request reads the record. It never calls the model again.
+- One model, `gpt-6-astra`, with no fallback, no tools, one step, no automatic retry, at most 1,500 output tokens and a 30-second deadline. A failed, slow or malformed response is recorded as "no usable draft" with no provider text. The operator can ask again or write the draft by hand.
+- Each suggestion uses two of the lead's 50 history entries: the request and its result.
+- These limits bound one request. They are **not a dollar spending cap**. Every click is a paid request, and a request that times out can still be charged. Set a budget limit in the OpenAI dashboard before the first use.
+
+Not proved yet: no live request has been made through this code. The automated tests intercept every HTTP request and check the exact request that the pinned Mastra and OpenAI code builds. Account access, billing and the quality of real suggestions remain to be checked on first use. If the switch is on but the server has no key, asking answers "not configured" and changes nothing.
+
+To turn it off, remove `AGENCYOS_OPERATOR_PILOT_AI_DRAFT` and redeploy. Earlier suggestions stay in each lead's history.
 
 ## Storage and limits
 
