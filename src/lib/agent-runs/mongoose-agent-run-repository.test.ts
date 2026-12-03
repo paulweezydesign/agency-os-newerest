@@ -9,10 +9,12 @@ import { getAgentRunModel } from "./agent-run-model";
 import { createMongooseAgentRunRepository } from "./mongoose-agent-run-repository";
 import { createAgentRunService } from "./agent-run-service";
 import { FIXTURE, type AgentRun } from "./schemas";
+import { isAllowedTestDatabaseUri } from "@/lib/db/test-database";
 
 const uri = process.env.MONGODB_TEST_URI;
-// Explicit opt-in; never connect to a production or remote database from this suite.
-const enabled = !!uri && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/[^?]*test[^?]*(\?|$)/.test(uri);
+// Explicit opt-in: a local test database, or an Atlas test database with MONGODB_TEST_ALLOW_ATLAS=1.
+// Never point this suite at a production database.
+const enabled = isAllowedTestDatabaseUri(uri);
 const tenantId = `agent-run-test-${randomUUID()}`;
 const task = { title: "Synthetic Task", description: "Write an internal fictional brief" };
 const brief = { title: "Synthetic brief", body: "Fictional content only" };

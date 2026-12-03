@@ -53,4 +53,19 @@ node scripts/verify-agent-run-restart.mjs recover "$fixture"
 
 The crash command deliberately emits three failed Vitest worker runs. It succeeds only when each expected committed marker and unexpected worker exit are observed. Do not report those crashes as ordinary passing test cases. The recovery command must pass separately. The script does not itself restart Mongo, so script success alone is not evidence of a database restart. Preserve the fixture and database for investigation if recovery fails; do not reset a real run to retry.
 
+## Run the database tests on an Atlas test database
+
+The repository and integration suites can also run against a MongoDB Atlas cluster, such as a free-tier cluster kept for testing. Atlas clusters are replica sets, so transactions work without any local MongoDB. Two things must both be true, or the suites skip (the agent-run suite) or fail fast (the integration suites):
+
+- `MONGODB_TEST_URI` points at a `*.mongodb.net` host and names a database whose name contains `test`. Use a database of its own, never the app's database.
+- `MONGODB_TEST_ALLOW_ATLAS=1` is set as an explicit opt-in.
+
+```sh
+export MONGODB_TEST_URI='mongodb+srv://<user>:<password>@<cluster>.mongodb.net/agencyos_agent_run_test?retryWrites=true&w=majority'
+export MONGODB_TEST_ALLOW_ATLAS=1
+npx vitest run src/lib/agent-runs/mongoose-agent-run-repository.test.ts src/lib/tasks/task-model.test.ts
+```
+
+In PowerShell, set the same two values with `$env:MONGODB_TEST_URI='...'` and `$env:MONGODB_TEST_ALLOW_ATLAS='1'`. The Atlas project's Network Access list must include the address of the machine running the tests. The agent-run suite removes only its own random synthetic tenant; the integration suites can leave synthetic records behind, so use a database you are happy to empty. The restart harness (`scripts/verify-agent-run-restart.mjs`, `engine-restart-mongo`, `agent-run-restart-mongo`) still requires a local MongoDB, because it stops and restarts the database process. The rule lives in `src/lib/db/test-database.ts`.
+
 All Mongo processes launched for this verification were stopped afterward. No deployed database, real credential, provider request, communication, payment, push, merge, or deployment was used.

@@ -9,11 +9,11 @@ import { getPolicyGateModel } from "@/lib/policy-gates/policy-gate-model";
 import { createMongoosePolicyGateRepository } from "@/lib/policy-gates/mongoose-policy-gate-repository";
 import { handleDecidePolicyGate } from "@/lib/policy-gates/policy-gates-api";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
+import { assertTestDatabaseUri } from "@/lib/db/test-database";
 const uri = process.env.MONGODB_TEST_URI;
 describe.skipIf(!uri)("historical persisted gate routing diagnostic", () => {
   beforeAll(async () => {
-    const url = new URL(uri!);
-    if (url.hostname !== "127.0.0.1" || !url.pathname.includes("test")) throw new Error("Local test database required");
+    assertTestDatabaseUri(uri);
     process.env.MONGODB_URI = uri;
     await mongoose.connect(uri!);
   });

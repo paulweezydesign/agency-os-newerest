@@ -5,12 +5,12 @@ import { getClientService } from "@/lib/clients/get-client-service";
 import * as service from "@/lib/client-pipeline/workflow-service";
 import { getClientPipelineRunModel } from "@/lib/client-pipeline/workflow-model";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
+import { assertTestDatabaseUri } from "@/lib/db/test-database";
 
 const uri = process.env.MONGODB_TEST_URI;
 describe.skipIf(!uri)("durable Mastra admission", () => {
   beforeAll(async () => {
-    const address = new URL(uri!);
-    if (address.hostname !== "127.0.0.1" || !address.pathname.includes("test")) throw new Error("Local test Mongo required");
+    assertTestDatabaseUri(uri);
     process.env.MONGODB_URI = uri;
     await mongoose.connect(uri!);
   });

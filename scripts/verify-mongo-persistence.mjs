@@ -4,9 +4,12 @@ import mongoose from "mongoose";
 const uri = process.env.MONGODB_TEST_URI;
 const fixture = JSON.parse(process.argv[2]);
 const address = new URL(uri);
-if (!["localhost", "127.0.0.1"].includes(address.hostname) ||
-    !address.pathname.includes("test")) {
-  throw new Error("Persistence verification requires a local test database");
+// Same rule as src/lib/db/test-database.ts: a local test database, or an Atlas
+// test database when MONGODB_TEST_ALLOW_ATLAS=1 is set.
+const isLocal = address.protocol === "mongodb:" && ["localhost", "127.0.0.1"].includes(address.hostname);
+const isAtlas = address.hostname.endsWith(".mongodb.net") && process.env.MONGODB_TEST_ALLOW_ATLAS === "1";
+if (!(isLocal || isAtlas) || !decodeURIComponent(address.pathname.slice(1)).includes("test")) {
+  throw new Error("Persistence verification requires a local test database, or an Atlas test database with MONGODB_TEST_ALLOW_ATLAS=1");
 }
 await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
 try {

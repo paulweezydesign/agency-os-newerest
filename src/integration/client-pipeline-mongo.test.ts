@@ -17,6 +17,7 @@ import { handleDecidePolicyGate } from "@/lib/policy-gates/policy-gates-api";
 import { executeClientPipelineWorkflow, getClientPipelineWorkflowRun, resumeClientPipelineWorkflow } from "@/lib/client-pipeline/workflow-service";
 import { getClientPipelineRunModel } from "@/lib/client-pipeline/workflow-model";
 import { handleRunWorkflow } from "@/lib/client-pipeline/workflow-api";
+import { assertTestDatabaseUri } from "@/lib/db/test-database";
 
 const uri = process.env.MONGODB_TEST_URI;
 const restartFixture = process.env.AGENCYOS_RESTART_FIXTURE;
@@ -44,10 +45,7 @@ const lead = async (leadScore: number, contactEmail: string | undefined = "lead@
 // Deliberately opt-in: these tests use real MongoDB, never repository substitutes.
 describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptance", () => {
   beforeAll(async () => {
-    const address = new URL(uri!);
-    if (!["127.0.0.1", "localhost"].includes(address.hostname) || !address.pathname.includes("test")) {
-      throw new Error("MONGODB_TEST_URI must select a local test database");
-    }
+    assertTestDatabaseUri(uri);
     process.env.MONGODB_URI = uri;
     await mongoose.connect(uri!, { serverSelectionTimeoutMS: 5000 });
     await Promise.all([getPolicyGateModel().init(), getClientPipelineRunModel().init()]);
@@ -427,10 +425,7 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
 describe.skipIf(!uri || !restartFixture)("MongoDB fresh process recovery", () => {
   it("replays persisted workflow from a fresh process", async () => {
     const fixture = JSON.parse(restartFixture!);
-    const address = new URL(uri!);
-    if (!["127.0.0.1", "localhost"].includes(address.hostname) || !address.pathname.includes("test")) {
-      throw new Error("MONGODB_TEST_URI must select a local test database");
-    }
+    assertTestDatabaseUri(uri);
     process.env.MONGODB_URI = uri;
     try {
       await mongoose.connect(uri!, { serverSelectionTimeoutMS: 5000 });
