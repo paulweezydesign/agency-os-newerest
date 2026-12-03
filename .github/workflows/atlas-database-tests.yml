@@ -1,0 +1,56 @@
+name: Atlas database tests
+# Runs the opt-in MongoDB suites against a separate Atlas test database.
+# Needs the repository secret MONGODB_TEST_URI: an Atlas address whose database
+# name contains "test" (for example .../agencyos_agent_run_test?retryWrites=true).
+# Never point it at the app's own database.
+on:
+  push:
+    branches:
+      - test/atlas-test-database
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: atlas-database-tests
+  cancel-in-progress: false
+jobs:
+  atlas-tests:
+    name: Agent-run and Task schema tests on Atlas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MONGODB_TEST_URI: ${{ secrets.MONGODB_TEST_URI }}
+      MONGODB_TEST_ALLOW_ATLAS: '1'
+    steps:
+      - name: Check the secret is set
+        run: |
+          if [ -z "$MONGODB_TEST_URI" ]; then
+            echo "::error::Add the repository secret MONGODB_TEST_URI (an Atlas test database address), then re-run this workflow."
+            exit 1
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - name: Run the database tests
+        run: >
+          npx vitest run
+          src/lib/agent-runs/mongoose-agent-run-repository.test.ts
+          src/lib/tasks/task-model.test.ts
+          --reporter=verbose --reporter=json --outputFile.json=vitest-atlas.json
+      - name: Require 12 passed and 0 skipped
+        if: always()
+        run: |
+          node -e '
+            const r = require("./vitest-atlas.json");
+            const line = `passed ${r.numPassedTests}, skipped ${r.numPendingTests + r.numTodoTests}, failed ${r.numFailedTests}`;
+            console.log(line);
+            if (r.numFailedTests > 0 || r.numPendingTests + r.numTodoTests > 0 || r.numPassedTests < 12) {
+              console.log("::error::Expected 12 passed and 0 skipped: " + line);
+              process.exit(1);
+            }
+          '
