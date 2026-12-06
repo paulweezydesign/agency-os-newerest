@@ -4,6 +4,7 @@ import { noopLogger } from "@mastra/core/logger";
 import { z } from "zod";
 import { createBoundedNurture } from "@/mastra/agents/bounded-nurture";
 import type { DraftSuggester } from "./draft-suggester";
+import { PilotFault } from "./report";
 
 // OpenAI's strict structured output supports only `pattern` and `format` on strings and
 // rejects a schema that carries other string keywords. The request therefore asks for
@@ -36,7 +37,7 @@ export const createMastraDraftSuggester = (
     });
     signal.throwIfAborted();
     if (result.error || result.tripwire || result.finishReason !== "stop") {
-      throw new Error("Nurture response did not complete");
+      throw new PilotFault("Nurture response did not complete");
     }
     return result.object;
   },

@@ -48,6 +48,24 @@ describe("manual lead pilot", () => {
     expect(revised.lead.history[1].event).toMatchObject({ kind: "draft", draft: drafted.lead.draft });
   });
 
+  it.each(["approved", "declined"])("scoring the lead again sets a %s draft back to awaiting review", (outcome) => {
+    const drafted = draft((assess(start(), 70) as { lead: Lead }).lead, 1) as { lead: Lead };
+    const decided = decide(drafted.lead, 2, 3, key(2), outcome);
+    if (decided.kind !== "write") throw Error("decision failed");
+    const rescore = (score: number, reason: string, n: number, lead: Lead) => apply(lead, changeInput.parse({
+      kind: "assess", version: lead.version, requestId: key(n), score, reason,
+    }), operator, at);
+    const rescored = rescore(20, "Budget fell through", 4, decided.lead);
+    if (rescored.kind !== "write") throw Error("re-score failed");
+    expect(rescored.lead).toMatchObject({ decision: null, draft: drafted.lead.draft, assessment: { score: 20, route: "disqualified" } });
+    // The earlier decision is still in the history, and the draft can be decided again.
+    expect(rescored.lead.history[2].event).toEqual({ kind: "decide", decision: decided.lead.decision });
+    expect(decide(rescored.lead, 4, 5)).toMatchObject({ kind: "write", lead: { decision: { draftId: key(2), outcome: "approved" } } });
+    // Saving the same score and reason again is still a new assessment.
+    const same = rescore(70, "Confirm scope and timeline", 6, decided.lead);
+    expect(same).toMatchObject({ kind: "write", lead: { decision: null } });
+  });
+
   it("does not apply a stale revision", () => {
     const result = assess(start(), 70);
     if (result.kind !== "write") throw Error("assessment failed");

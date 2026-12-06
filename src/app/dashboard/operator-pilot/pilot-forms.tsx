@@ -121,7 +121,9 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
           const form = new FormData(event.currentTarget);
           const score = value(form, "score").trim();
           if (!score) return;
-          void mutate({ kind: "assess", score: Number(score), reason: value(form, "reason") }, "Assessment saved.");
+          void mutate({ kind: "assess", score: Number(score), reason: value(form, "reason") }, lead.decision
+            ? "Assessment saved. The earlier decision no longer applies, so the saved draft is awaiting review again."
+            : "Assessment saved.");
         }}>
           <label className="block">Score (0–100)
             <input name="score" type="number" min={0} max={100} step={1} required className={field} defaultValue={lead.assessment?.score ?? ""} />

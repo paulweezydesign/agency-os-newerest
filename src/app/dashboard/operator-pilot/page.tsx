@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { pilotDraftAssistEnabled } from "@/lib/operator-pilot/config";
+import { reportPilotFailure } from "@/lib/operator-pilot/report";
 import { getPilotStore } from "@/lib/operator-pilot/store";
 import { pilotPageAccess } from "./access";
 import { NewLeadForm } from "./pilot-forms";
@@ -9,7 +10,8 @@ export const runtime = "nodejs";
 
 const OperatorPilotPage = async () => {
   const operator = await pilotPageAccess();
-  const leads = await getPilotStore().then((store) => store.list(operator.tenantId)).catch(() => null);
+  const leads = await getPilotStore().then((store) => store.list(operator.tenantId))
+    .catch((cause: unknown) => { reportPilotFailure("lead list page", cause); return null; });
   const rehearsal = process.env.AGENCYOS_OPERATOR_PILOT_REAL_LEADS !== "true";
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-5 py-10 text-slate-900 dark:text-slate-100">

@@ -34,11 +34,12 @@ const store: PilotStore = {
   },
 };
 const load = vi.fn(async () => store);
+const report = vi.fn();
 const invoke = (
   method: string, data?: object, opts?: { detail?: boolean; session?: { user: typeof user } | null; env?: typeof env; contentType?: string },
 ) => handlePilot({
   session: opts?.session !== undefined ? opts.session : { user },
-  env: opts?.env ?? env, load, id: opts?.detail ? id : undefined, now: () => fixed,
+  env: opts?.env ?? env, load, id: opts?.detail ? id : undefined, now: () => fixed, report,
   request: new Request("https://app.example.test/api/operator-pilot", {
     method, body: data === undefined ? undefined : JSON.stringify(data),
     headers: { "Content-Type": opts?.contentType ?? "application/json" },
@@ -85,7 +86,7 @@ describe("isolated pilot configuration", () => {
 });
 
 describe("operator pilot API", () => {
-  beforeEach(() => { rows.clear(); load.mockClear(); writes.mockClear(); });
+  beforeEach(() => { rows.clear(); load.mockClear(); writes.mockClear(); report.mockClear(); });
 
   it("rejects unauthenticated, portal, disabled and invalid JSON content types without using storage", async () => {
     expect((await invoke("GET", undefined, { session: null })).status).toBe(401);
@@ -122,6 +123,55 @@ describe("operator pilot API", () => {
       decision: { draftId, outcome: "approved", actor: user.id, at: fixed },
     });
   });
+  it("logs why storage failed on the server while the operator sees only the generic message", async () => {
+    const down = new Error("connect ECONNREFUSED mongodb://pilot:hunter2@db.example.test");
+    const failing = vi.fn(async (): Promise<PilotStore> => { throw down; });
+    const call = (method: string, data?: object, detail = false) => handlePilot({
+      session: { user }, env, load: failing, id: detail ? id : undefined, now: () => fixed, report,
+      request: new Request("https://app.example.test/api/operator-pilot", {
+        method, body: data === undefined ? undefined : JSON.stringify(data), headers: { "Content-Type": "application/json" },
+      }),
+    });
+    for (const response of [
+      await call("GET"), await call("GET", undefined, true), await call("POST", { id, name: "Sonoran Outdoor Co." }),
+      await call("PATCH", { kind: "assess", requestId: assessmentId, version: 0, score: 70, reason: "Confirm timeline" }, true),
+    ]) {
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({ error: "Pilot storage is unavailable. Check the lead before repeating the action." });
+      expect(text).not.toMatch(/hunter2|ECONNREFUSED|example\.test/);
+    }
+    expect(report.mock.calls).toEqual([["GET leads", down], ["GET lead", down], ["POST leads", down], ["PATCH lead", down]]);
+  });
+  it("logs nothing for ordinary refusals: sign-in, validation, not found and conflicts", async () => {
+    await create();
+    expect((await invoke("GET", undefined, { session: null })).status).toBe(401);
+    expect((await invoke("PATCH", { kind: "assess", requestId: assessmentId, version: 0, score: 101, reason: "x" }, { detail: true })).status).toBe(400);
+    expect((await invoke("PATCH", { kind: "assess", requestId: assessmentId, version: 7, score: 70, reason: "x" }, { detail: true })).status).toBe(409);
+    rows.clear();
+    expect((await invoke("GET", undefined, { detail: true })).status).toBe(404);
+    expect(report).not.toHaveBeenCalled();
+  });
+  it("puts an approved draft back to awaiting review when the lead is scored again, and keeps the earlier approval on record", async () => {
+    await create();
+    const send = (data: object) => invoke("PATCH", data, { detail: true });
+    await send({ kind: "assess", requestId: assessmentId, version: 0, score: 70, reason: "Confirm timeline" });
+    await send({ kind: "draft", requestId: draftId, version: 1, subject: "Design inquiry", body: "When should we launch?" });
+    expect((await send({ kind: "decide", requestId: decisionId, version: 2, draftId, outcome: "approved" })).status).toBe(200);
+    const rescoreId = "00000000-0000-4000-8000-000000000006";
+    const rescored = await (await send({ kind: "assess", requestId: rescoreId, version: 3, score: 20, reason: "Budget fell through" })).json();
+    expect(rescored).toMatchObject({
+      version: 4, decision: null, assessment: { score: 20, route: "disqualified" }, draft: { id: draftId, subject: "Design inquiry" },
+    });
+    expect(rescored.history.map(({ kind }: { kind: string }) => kind)).toEqual(["assess", "draft", "decide", "assess"]);
+    expect(rescored.history[2]).toMatchObject({ kind: "decide", decision: { draftId, outcome: "approved", actor: user.id } });
+    // The same draft can be reviewed again, as a new recorded decision.
+    const again = await send({ kind: "decide", requestId: "00000000-0000-4000-8000-000000000007", version: 4, draftId, outcome: "declined" });
+    expect(await again.json()).toMatchObject({ version: 5, decision: { draftId, outcome: "declined" } });
+    // Repeating the original approval request replays its record. It does not approve again.
+    const replay = await (await send({ kind: "decide", requestId: decisionId, version: 2, draftId, outcome: "approved" })).json();
+    expect(replay).toMatchObject({ version: 5, decision: { outcome: "declined" } });
+  });
   it("writes the document and audit together using tenant, ID and expected version", async () => {
     const replaceOne = vi.fn(async () => ({ matchedCount: 1 }));
     const collection = { replaceOne } as unknown as Parameters<typeof mongoPilotStore>[0];
@@ -146,7 +196,7 @@ const factory = vi.fn(async (): Promise<DraftSuggester> => ({ modelId: "openai/g
 let entries = 0;
 const patch = (data: object, opts?: { env?: PilotEnv; suggester?: typeof factory | null; session?: { user: typeof user } | null }) => handlePilot({
   session: opts?.session !== undefined ? opts.session : { user },
-  env: opts?.env ?? aiEnv, load, id, now: () => fixed,
+  env: opts?.env ?? aiEnv, load, id, now: () => fixed, report,
   newId: () => `00000000-0000-4000-8000-0000009${String(entries++).padStart(5, "0")}`,
   suggester: opts?.suggester === null ? undefined : opts?.suggester ?? factory,
   request: new Request(`https://app.example.test/api/operator-pilot/${id}`, {
@@ -162,7 +212,7 @@ const kinds = (lead: { history: { kind: string }[] }) => lead.history.map(({ kin
 
 describe("operator pilot AI draft suggestions", () => {
   beforeEach(() => {
-    rows.clear(); load.mockClear(); writes.mockReset(); factory.mockClear(); entries = 0;
+    rows.clear(); load.mockClear(); writes.mockReset(); factory.mockClear(); report.mockClear(); entries = 0;
     model.mockReset().mockResolvedValue(suggestion);
   });
 
@@ -193,6 +243,7 @@ describe("operator pilot AI draft suggestions", () => {
     const response = await patch(ask(1));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "AI draft suggestions are not configured on this server." });
+    expect(report).toHaveBeenCalledExactlyOnceWith("AI draft setup", expect.any(Error));
     expect(load).not.toHaveBeenCalled();
     expect(model).not.toHaveBeenCalled();
     expect(rows.get(id)).toMatchObject({ version: 1, suggestion: null });
@@ -283,6 +334,8 @@ describe("operator pilot AI draft suggestions", () => {
     expect(lead).toMatchObject({ version: 3, draft: null, suggestion: { id: askId, state: "failed", finishedAt: fixed } });
     expect(lead.history.at(-1)).toEqual({ kind: "suggested", suggestionId: askId, at: fixed, outcome: "failed" });
     expect(JSON.stringify([lead, rows.get(id)])).not.toMatch(/sk-synthetic-secret|Incorrect API key/);
+    // The cause goes to the server log, which prints its class and status, never its text.
+    expect(report).toHaveBeenCalledExactlyOnceWith("AI draft request", expect.any(Error));
     expect(model).toHaveBeenCalledTimes(1);
     // The operator may ask again straight away, as a new audited request.
     const again = await patch(ask(3, "00000000-0000-4000-8000-000000000005"));
@@ -346,6 +399,7 @@ describe("operator pilot AI draft suggestions", () => {
     const response = await patch(ask(1));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "Pilot storage is unavailable. Check the lead before repeating the action." });
+    expect(report).toHaveBeenCalledExactlyOnceWith("PATCH lead", expect.objectContaining({ message: "storage went away" }));
     expect(rows.get(id)).toMatchObject({ version: 2, suggestion: { id: askId, state: "requested" } });
     const repeat = await patch(ask(1));
     expect(repeat.status).toBe(200);
