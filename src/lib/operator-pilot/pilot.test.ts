@@ -48,6 +48,24 @@ describe("manual lead pilot", () => {
     expect(revised.lead.history[1].event).toMatchObject({ kind: "draft", draft: drafted.lead.draft });
   });
 
+  it.each(["approved", "declined"])("scoring the lead again sets a %s draft back to awaiting review", (outcome) => {
+    const drafted = draft((assess(start(), 70) as { lead: Lead }).lead, 1) as { lead: Lead };
+    const decided = decide(drafted.lead, 2, 3, key(2), outcome);
+    if (decided.kind !== "write") throw Error("decision failed");
+    const rescore = (score: number, reason: string, n: number, lead: Lead) => apply(lead, changeInput.parse({
+      kind: "assess", version: lead.version, requestId: key(n), score, reason,
+    }), operator, at);
+    const rescored = rescore(20, "Budget fell through", 4, decided.lead);
+    if (rescored.kind !== "write") throw Error("re-score failed");
+    expect(rescored.lead).toMatchObject({ decision: null, draft: drafted.lead.draft, assessment: { score: 20, route: "disqualified" } });
+    // The earlier decision is still in the history, and the draft can be decided again.
+    expect(rescored.lead.history[2].event).toEqual({ kind: "decide", decision: decided.lead.decision });
+    expect(decide(rescored.lead, 4, 5)).toMatchObject({ kind: "write", lead: { decision: { draftId: key(2), outcome: "approved" } } });
+    // Saving the same score and reason again is still a new assessment.
+    const same = rescore(70, "Confirm scope and timeline", 6, decided.lead);
+    expect(same).toMatchObject({ kind: "write", lead: { decision: null } });
+  });
+
   it("does not apply a stale revision", () => {
     const result = assess(start(), 70);
     if (result.kind !== "write") throw Error("assessment failed");
@@ -166,6 +184,50 @@ describe("AI draft suggestions", () => {
     const full = written(saveDraft(lead, 82));
     expect(full.history).toHaveLength(49);
     expect(suggest(full, 83)).toMatchObject({ kind: "conflict", message: expect.stringContaining("audit limit") });
+  });
+
+  it("allows one model call per lead even after an assessment or a draft replaces the suggestion", () => {
+    const admitted = written(suggest(scored(), 4));
+    const reassess = (lead: Lead, n: number, when: string) => written(apply(lead, changeInput.parse({
+      kind: "assess", version: lead.version, requestId: key(n), score: 80, reason: "Budget confirmed",
+    }), operator, when));
+    // Another tab re-scores or saves a draft while the first call is still running.
+    for (const moved of [reassess(admitted, 5, later(2)), written(saveDraft(admitted, 5))]) {
+      expect(moved.suggestion).toBeNull();
+      expect(suggest(moved, 6, later(3))).toMatchObject({ kind: "conflict", message: expect.stringContaining("already in progress") });
+      // Once the first call's result is recorded, or it can no longer arrive, asking is allowed.
+      const finished = written(completeSuggestion(moved, key(4), ready, later(4), key(40)));
+      expect(suggest(finished, 6, later(5)).kind).toBe("write");
+      expect(suggest(moved, 6, later(60)).kind).toBe("write");
+    }
+  });
+
+  it("keeps the last audit entry free for a result that is still on its way", () => {
+    let lead = scored();
+    for (let n = 10; lead.history.length < 48; n++) lead = written(saveDraft(lead, n));
+    const admitted = written(suggest(lead, 80));
+    expect(admitted.history).toHaveLength(49);
+    // Another change now would take the entry the result needs.
+    expect(saveDraft(admitted, 81)).toMatchObject({ kind: "conflict", message: expect.stringContaining("still in progress") });
+    const done = written(completeSuggestion(admitted, key(80), ready, later(3), key(82)));
+    expect(done).toMatchObject({ suggestion: { state: "ready" } });
+    expect(done.history).toHaveLength(50);
+    // A request that can no longer finish stops holding the entry.
+    const abandoned = apply(admitted, changeInput.parse({
+      kind: "draft", version: admitted.version, requestId: key(83), subject: "By hand", body: "Written by the operator.",
+    }), operator, later(60));
+    expect(written(abandoned).history).toHaveLength(50);
+  });
+
+  it("never admits a suggestion for a lead created in real-leads mode, whatever mode is on now", () => {
+    expect(start()).not.toHaveProperty("real");
+    const real = newLead(createInput.parse({ id, name: "A real prospect" }), operator, at, true);
+    expect(real.real).toBe(true);
+    const assessed = written(assess(real, 80));
+    expect(assessed.real).toBe(true);
+    expect(suggest(assessed, 4)).toEqual({ kind: "conflict", message: "AI draft suggestions are for fictional leads only." });
+    // Ordinary work on the lead is unaffected.
+    expect(saveDraft(assessed, 5).kind).toBe("write");
   });
 
   it("shows no suggestion for a lead saved before suggestions existed", () => {

@@ -1,6 +1,6 @@
 # Operator-requested draft suggestions in the pilot
 
-Status: implemented behind a default-off switch; live provider acceptance is pending.
+Status: implemented behind a default-off switch. The first live request succeeded on the hosted pilot Preview on 2026-12-06 (UTC), with a fictional lead.
 
 ## Decision
 
@@ -11,7 +11,7 @@ The model boundary is the one from [ADR-0008](0008-bounded-synthetic-agent-execu
 ## Where this departs from ADR-0008, and why
 
 - **No Project Manager (agent).** The Agent operator assigns the teammate directly. There is one fixed job, nothing to decompose or delegate, and a person present for every request. This is a pilot shortcut. It does not change how teammates are orchestrated elsewhere.
-- **Operator-entered input instead of a fixed fixture.** The model receives the lead's name, score, suggested route and the operator's reason. The contact email is never sent. Because that text leaves AgencyOS for a model provider, the switch is unavailable in real-leads mode.
+- **Operator-entered input instead of a fixed fixture.** The model receives the lead's name, score, suggested route and the operator's reason. The contact email is never sent. Because that text leaves AgencyOS for a model provider, the switch is unavailable in real-leads mode, and a lead created in that mode is marked on its own record and refused whatever mode is on later.
 - **Many requests per lead instead of one run per Project.** Each request is admitted on its own: one in progress per lead, two audit entries each, inside the lead's 50-entry history.
 - **No transaction and no replica set.** A pilot lead is one version-checked document. The request and its result are two separate writes to it. A crash between them leaves a request with no result, and the history shows exactly that. Nothing is replayed.
 - **Runs wherever the pilot runs.** The pilot's own switch already refuses Vercel Production, so there is no separate protected-Preview assertion. Access is the signed-in operator check.
