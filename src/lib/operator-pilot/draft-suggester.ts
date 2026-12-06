@@ -1,6 +1,7 @@
 import { OPENAI_AGENT_MODEL } from "@/lib/agent-runs/openai-bounded-generator";
 import { pilotDraftAssistEnabled, type PilotEnv } from "./config";
 import type { Route } from "./pilot";
+import { PilotFault } from "./report";
 
 /** Recorded with every suggestion so a change to the Nurture instructions is traceable. */
 export const PROMPT_VERSION = "pilot-nurture-follow-up-v1";
@@ -11,7 +12,9 @@ export type DraftSuggester = {
   modelId: string;
   suggest(input: SuggestionInput, signal: AbortSignal): Promise<unknown>;
 };
-export class DraftSuggesterUnavailable extends Error {}
+export class DraftSuggesterUnavailable extends PilotFault {
+  override name = "DraftSuggesterUnavailable";
+}
 
 // The timeout races even an adapter that fails to honor AbortSignal.
 export const withDeadline = async <T>(call: (signal: AbortSignal) => Promise<T>, ms = 30_000): Promise<T> => {
@@ -23,7 +26,7 @@ export const withDeadline = async <T>(call: (signal: AbortSignal) => Promise<T>,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort();
-          reject(new Error("Model invocation deadline exceeded"));
+          reject(new PilotFault("Model invocation deadline exceeded"));
         }, ms);
       }),
     ]);

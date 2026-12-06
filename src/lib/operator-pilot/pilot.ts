@@ -120,8 +120,10 @@ export const apply = (
     case "assess": {
       const assessment = { ...stamp, score: change.score, reason: change.reason, route: classify(change.score) };
       event = { kind: "assess", assessment };
-      // A suggestion was written from the earlier reason, so it no longer applies.
-      fields = { assessment, suggestion: null };
+      // A suggestion was written from the earlier reason, and a decision was made under the
+      // earlier assessment. Neither carries over: the saved draft goes back to awaiting
+      // review. The earlier decision stays in the history.
+      fields = { assessment, suggestion: null, decision: null };
       break;
     }
     case "draft": {

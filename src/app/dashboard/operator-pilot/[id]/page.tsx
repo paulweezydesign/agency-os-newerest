@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { pilotDraftAssistEnabled } from "@/lib/operator-pilot/config";
 import { idSchema, leadView } from "@/lib/operator-pilot/pilot";
+import { reportPilotFailure } from "@/lib/operator-pilot/report";
 import { getPilotStore } from "@/lib/operator-pilot/store";
 import { pilotPageAccess } from "../access";
 import { LeadForms } from "../pilot-forms";
@@ -15,7 +16,7 @@ const PilotLeadPage = async ({ params }: { params: Promise<{ id: string }> }) =>
   if (!idSchema.safeParse(id).success) notFound();
   const result = await getPilotStore().then(async (store) => ({
     lead: await store.get(operator.tenantId, id),
-  })).catch(() => null);
+  })).catch((cause: unknown) => { reportPilotFailure("lead page", cause); return null; });
   if (result && !result.lead) notFound();
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-5 py-10 text-slate-900 dark:text-slate-100">

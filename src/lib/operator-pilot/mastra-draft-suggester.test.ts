@@ -49,6 +49,14 @@ describe("bounded Nurture teammate", () => {
     await expect(suggester.suggest(input, new AbortController().signal)).rejects.toThrow("did not complete");
   });
 
+  it("keeps a reported provider error as the cause, for the server log", async () => {
+    const provider = Object.assign(new Error("Incorrect API key provided"), { name: "AI_APICallError", statusCode: 401 });
+    mocks.generate.mockReset().mockResolvedValue({ finishReason: "error", error: provider });
+    const failure = await createMastraDraftSuggester("approved/model", "approved/model")
+      .suggest(input, new AbortController().signal).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: "PilotFault", message: "Nurture response did not complete", cause: provider });
+  });
+
   it("does not initialize or invoke a model after cancellation", async () => {
     mocks.generate.mockReset(); mocks.configs.length = 0;
     const controller = new AbortController(); controller.abort();

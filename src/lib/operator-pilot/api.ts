@@ -6,6 +6,7 @@ import {
 } from "./pilot";
 import { pilotDraftAssistEnabled, pilotEnabled, type PilotEnv } from "./config";
 import { PROMPT_VERSION, withDeadline, type DraftSuggester } from "./draft-suggester";
+import { PilotFault, reportPilotFailure, type PilotReporter } from "./report";
 import type { PilotStore } from "./store";
 
 const reply = (status: number, body: unknown) =>
@@ -40,6 +41,7 @@ const readBody = async (request: Request): Promise<unknown> => {
 // is recorded as that request's result, and nothing is retried automatically.
 const runSuggestion = async (
   store: PilotStore, admitted: Lead, drafter: DraftSuggester, now: () => string, newId: () => string,
+  report: PilotReporter,
 ): Promise<Lead> => {
   const request = admitted.suggestion;
   if (!request || !admitted.assessment) return admitted;
@@ -51,8 +53,11 @@ const runSuggestion = async (
       await withDeadline((signal) => drafter.suggest({ name: admitted.name, score, route, reason }, signal)),
     );
     if (content.success) outcome = { outcome: "ready", subject: content.data.subject, body: content.data.body };
-  } catch {
-    // Provider errors can carry request data. The recorded outcome is the audit trail.
+    else report("AI draft request", new PilotFault("The model's output did not fit the subject and message limits"));
+  } catch (cause) {
+    // Provider errors can carry request data. The recorded outcome is the audit trail,
+    // and the server log gets the error's class and status only.
+    report("AI draft request", cause);
   }
   let lead = admitted;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -66,16 +71,17 @@ const runSuggestion = async (
     if (result.kind === "replay" || await store.replace(result.lead, lead.version)) return result.lead;
   }
   // The result could not be recorded. The lead keeps showing the request as unfinished.
+  report("AI draft result", new PilotFault("The result could not be recorded on the lead"));
   return (await store.get(admitted.tenantId, admitted.id)) ?? lead;
 };
 
 export const handlePilot = async ({
   session, request, id, load, suggester, env = process.env,
-  now = () => new Date().toISOString(), newId = () => crypto.randomUUID(),
+  now = () => new Date().toISOString(), newId = () => crypto.randomUUID(), report = reportPilotFailure,
 }: {
   session: AuthSession; request: Request; id?: string; load: () => Promise<PilotStore>;
   suggester?: () => Promise<DraftSuggester>;
-  env?: PilotEnv; now?: () => string; newId?: () => string;
+  env?: PilotEnv; now?: () => string; newId?: () => string; report?: PilotReporter;
 }): Promise<Response> => {
   if (!pilotEnabled(env)) return error(404, "Pilot unavailable.");
   const access = resolveOperatorApiAccess(session);
@@ -122,7 +128,8 @@ export const handlePilot = async ({
       if (!suggester || !pilotDraftAssistEnabled(env)) return error(404, "AI draft suggestions are off.");
       try {
         drafter = await suggester();
-      } catch {
+      } catch (cause) {
+        report("AI draft setup", cause);
         return error(503, "AI draft suggestions are not configured on this server.");
       }
     }
@@ -137,13 +144,15 @@ export const handlePilot = async ({
       // A replayed suggestion request returns the recorded state. It never calls the model again.
       if (result.kind === "replay") return reply(200, leadView(result.lead));
       if (await store.replace(result.lead, lead.version)) {
-        return reply(200, leadView(drafter ? await runSuggestion(store, result.lead, drafter, now, newId) : result.lead));
+        return reply(200, leadView(drafter ? await runSuggestion(store, result.lead, drafter, now, newId, report) : result.lead));
       }
       // Re-read once: identical retries can find the recorded decision, but a stale
       // or competing command cannot be replayed against a new version.
     }
     return error(409, "The lead changed. Reload before trying again.");
-  } catch {
+  } catch (cause) {
+    // The operator sees one generic message. The server log says what failed.
+    report(`${method} ${id === undefined ? "leads" : "lead"}`, cause);
     return error(503, "Pilot storage is unavailable. Check the lead before repeating the action.");
   }
 };
