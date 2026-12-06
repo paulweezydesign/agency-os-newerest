@@ -1,7 +1,11 @@
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
-import { apply, changeInput, createInput, idSchema, leadView, newLead } from "./pilot";
-import { pilotEnabled, type PilotEnv } from "./config";
+import {
+  apply, changeInput, completeSuggestion, createInput, idSchema, leadView, newLead, suggestionContent,
+  type Lead, type SuggestionOutcome,
+} from "./pilot";
+import { pilotDraftAssistEnabled, pilotEnabled, type PilotEnv } from "./config";
+import { PROMPT_VERSION, withDeadline, type DraftSuggester } from "./draft-suggester";
 import type { PilotStore } from "./store";
 
 const reply = (status: number, body: unknown) =>
@@ -32,11 +36,46 @@ const readBody = async (request: Request): Promise<unknown> => {
   }
 };
 
+// The admitted request is the only one that may call the model. Whatever happens next
+// is recorded as that request's result, and nothing is retried automatically.
+const runSuggestion = async (
+  store: PilotStore, admitted: Lead, drafter: DraftSuggester, now: () => string, newId: () => string,
+): Promise<Lead> => {
+  const request = admitted.suggestion;
+  if (!request || !admitted.assessment) return admitted;
+  const { score, route, reason } = admitted.assessment;
+  let outcome: SuggestionOutcome = { outcome: "failed" };
+  try {
+    // The contact email is deliberately not sent.
+    const content = suggestionContent.safeParse(
+      await withDeadline((signal) => drafter.suggest({ name: admitted.name, score, route, reason }, signal)),
+    );
+    if (content.success) outcome = { outcome: "ready", subject: content.data.subject, body: content.data.body };
+  } catch {
+    // Provider errors can carry request data. The recorded outcome is the audit trail.
+  }
+  let lead = admitted;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      const fresh = await store.get(admitted.tenantId, admitted.id);
+      if (!fresh) break;
+      lead = fresh;
+    }
+    const result = completeSuggestion(lead, request.id, outcome, now(), newId());
+    if (result.kind === "conflict") break;
+    if (result.kind === "replay" || await store.replace(result.lead, lead.version)) return result.lead;
+  }
+  // The result could not be recorded. The lead keeps showing the request as unfinished.
+  return (await store.get(admitted.tenantId, admitted.id)) ?? lead;
+};
+
 export const handlePilot = async ({
-  session, request, id, load, env = process.env, now = () => new Date().toISOString(),
+  session, request, id, load, suggester, env = process.env,
+  now = () => new Date().toISOString(), newId = () => crypto.randomUUID(),
 }: {
   session: AuthSession; request: Request; id?: string; load: () => Promise<PilotStore>;
-  env?: PilotEnv; now?: () => string;
+  suggester?: () => Promise<DraftSuggester>;
+  env?: PilotEnv; now?: () => string; newId?: () => string;
 }): Promise<Response> => {
   if (!pilotEnabled(env)) return error(404, "Pilot unavailable.");
   const access = resolveOperatorApiAccess(session);
@@ -63,8 +102,10 @@ export const handlePilot = async ({
     if (id === undefined) {
       const parsed = createInput.safeParse(body);
       if (!parsed.success) return error(400, "Enter a lead name and an optional valid email.");
-      const lead = newLead(parsed.data, actor, now());
-      if (env.AGENCYOS_OPERATOR_PILOT_REAL_LEADS !== "true" && lead.email && !lead.email.toLowerCase().endsWith(".test")) {
+      const realLeads = env.AGENCYOS_OPERATOR_PILOT_REAL_LEADS === "true";
+      // Recorded on the lead itself, so switching modes later cannot make it look fictional.
+      const lead = newLead(parsed.data, actor, now(), realLeads);
+      if (!realLeads && lead.email && !lead.email.toLowerCase().endsWith(".test")) {
         return error(400, "Use a fictional .test address in rehearsal mode.");
       }
       const store = await load();
@@ -75,14 +116,28 @@ export const handlePilot = async ({
     }
     const parsed = changeInput.safeParse(body);
     if (!parsed.success) return error(400, "Check the score, reason or draft fields and try again.");
+    const change = parsed.data;
+    let drafter: DraftSuggester | undefined;
+    if (change.kind === "suggest") {
+      if (!suggester || !pilotDraftAssistEnabled(env)) return error(404, "AI draft suggestions are off.");
+      try {
+        drafter = await suggester();
+      } catch {
+        return error(503, "AI draft suggestions are not configured on this server.");
+      }
+    }
     const store = await load();
     for (let attempt = 0; attempt < 2; attempt++) {
       const lead = await store.get(actor.tenantId, id);
       if (!lead) return error(404, "Lead not found.");
-      const result = apply(lead, parsed.data, actor, now());
+      const result = apply(lead, change, actor, now(), drafter && {
+        modelId: drafter.modelId, promptVersion: PROMPT_VERSION,
+      });
       if (result.kind === "conflict") return error(409, result.message);
-      if (result.kind === "replay" || await store.replace(result.lead, lead.version)) {
-        return reply(200, leadView(result.lead));
+      // A replayed suggestion request returns the recorded state. It never calls the model again.
+      if (result.kind === "replay") return reply(200, leadView(result.lead));
+      if (await store.replace(result.lead, lead.version)) {
+        return reply(200, leadView(drafter ? await runSuggestion(store, result.lead, drafter, now, newId) : result.lead));
       }
       // Re-read once: identical retries can find the recorded decision, but a stale
       // or competing command cannot be replayed against a new version.

@@ -63,35 +63,67 @@ export const NewLeadForm = () => {
   );
 };
 
-export const LeadForms = ({ initial }: { initial: LeadView }) => {
+type Notice = { error: boolean; text: string; reload?: boolean };
+// The request was recorded either way, so the lead on screen is current: no reload needed.
+const suggestionNotice = ({ suggestion }: LeadView): Notice => suggestion?.state === "ready"
+  ? { error: false, text: "Suggestion ready below. Review and edit it before saving. Nothing is saved as a draft or sent yet." }
+  : {
+    error: true,
+    text: suggestion?.state === "failed"
+      ? "The model did not return a usable draft. Ask again or write the draft yourself."
+      : "The suggestion did not finish. Ask again in a minute or write the draft yourself.",
+  };
+
+// What the draft form was last filled from. It changes only when a new suggestion arrives
+// or a draft is saved, so a failed request or a new score never discards unsaved edits.
+type Seed = { key: string; subject?: string; body?: string; suggestionId?: string };
+const seedOf = ({ suggestion, draft }: LeadView): Seed => suggestion?.state === "ready"
+  ? { key: suggestion.id, subject: suggestion.subject, body: suggestion.body, suggestionId: suggestion.id }
+  : { key: draft?.id ?? "draft", subject: draft?.subject, body: draft?.body };
+
+export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiDraft?: boolean }) => {
   const [lead, setLead] = useState(initial);
+  const [seed, setSeed] = useState(() => seedOf(initial));
   const [busy, setBusy] = useState(false);
   const locked = !useHydrated() || busy;
-  const [message, setMessage] = useState<{ error: boolean; text: string }>();
+  const [message, setMessage] = useState<Notice>();
   const pending = useRef<{ key: string; id: string } | null>(null);
-  const mutate = async (command: Command, success: string) => {
-    if (busy) return;
+  // State updates land after the handler returns, so a ref stops a second click in the same tick.
+  const inFlight = useRef(false);
+  const mutate = async (command: Command, success: string | ((next: LeadView) => Notice), progress?: string) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     const key = JSON.stringify([lead.version, command]);
     if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
     setBusy(true);
-    setMessage(undefined);
+    setMessage(progress ? { error: false, text: progress } : undefined);
     try {
-      setLead(await requestLead(`/api/operator-pilot/${lead.id}`, "PATCH", {
+      const next = await requestLead(`/api/operator-pilot/${lead.id}`, "PATCH", {
         ...command, version: lead.version, requestId: pending.current.id,
-      }));
+      });
+      setLead(next);
+      if (command.kind === "draft" || (next.suggestion?.state === "ready" && next.suggestion.id !== seed.suggestionId)) {
+        setSeed(seedOf(next));
+      }
       pending.current = null;
-      setMessage({ error: false, text: success });
+      setMessage(typeof success === "string" ? { error: false, text: success } : success(next));
     } catch (error) {
-      setMessage({ error: true, text: error instanceof Error ? error.message : "Could not save. Check the record before retrying." });
+      setMessage({
+        error: true, reload: true,
+        text: error instanceof Error ? error.message : "Could not save. Check the record before retrying.",
+      });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
+  // The form holds a suggestion only while that suggestion is still the current one.
+  const suggested = lead.suggestion?.state === "ready" && lead.suggestion.id === seed.suggestionId ? lead.suggestion : null;
 
   return (
     <div className="space-y-5">
       {message && <p role={message.error ? "alert" : "status"}>
-        {message.text} {message.error && <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a>}
+        {message.text} {message.reload && <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a>}
       </p>}
       <section className={section} aria-labelledby="assessment">
         <h2 id="assessment" className="text-xl font-semibold">Assessment</h2>
@@ -130,13 +162,33 @@ export const LeadForms = ({ initial }: { initial: LeadView }) => {
               </button>
             </div>}
           </div>}
-          <form key={lead.draft?.id ?? "draft"} method="post" className="space-y-3" onSubmit={(event) => {
+          {aiDraft && <div className="space-y-2">
+            <button className={button} type="button" disabled={locked}
+              onClick={() => void mutate({ kind: "suggest" }, suggestionNotice, "Asking the model for a draft. This can take up to 30 seconds.")}>
+              Suggest a draft with AI
+            </button>
+            <p className="text-sm">Sends this lead&apos;s name, score and your reason to OpenAI. The contact email is not sent.</p>
+            {lead.suggestion?.state === "failed" && <p>
+              The last AI suggestion did not produce a usable draft. You can ask again or write the draft yourself.
+            </p>}
+            {lead.suggestion?.state === "requested" && <p>
+              The last AI suggestion has no result yet. <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a> in
+              a moment to check for it before making other changes.
+            </p>}
+          </div>}
+          <form key={seed.key} method="post" className="space-y-3" onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
-            void mutate({ kind: "draft", subject: value(form, "subject"), body: value(form, "body") }, "Draft revision saved for review.");
+            void mutate({
+              kind: "draft", subject: value(form, "subject"), body: value(form, "body"),
+              ...(suggested ? { suggestionId: suggested.id } : {}),
+            }, "Draft revision saved for review.");
           }}>
-            <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={lead.draft?.subject} /></label>
-            <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={lead.draft?.body} /></label>
+            {suggested && <p className="font-medium">
+              Suggested by {suggested.modelId}. Edit it, then save it as a draft revision. It is not saved or sent until you do.
+            </p>}
+            <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={seed.subject} /></label>
+            <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={seed.body} /></label>
             <button type="submit" className={button} disabled={locked}>Save draft revision</button>
           </form>
         </>}
@@ -146,16 +198,26 @@ export const LeadForms = ({ initial }: { initial: LeadView }) => {
         <ol className="list-decimal space-y-3 pl-5">
           <li>Lead created by {lead.created.actor} at <time dateTime={lead.created.at}>{lead.created.at}</time></li>
           {lead.history.map((event, i) => {
-            const item = event.kind === "assess" ? event.assessment : event.kind === "draft" ? event.draft : event.decision;
+            // A model result has no human actor: the Nurture teammate produced it.
+            const item = event.kind === "assess" ? event.assessment : event.kind === "draft" ? event.draft
+              : event.kind === "decide" ? event.decision : event.kind === "suggest" ? event.suggestion
+              : { actor: "Nurture teammate (AI)", at: event.at };
             return <li key={i} className="break-words">
               {event.kind === "assess" ? `Score ${event.assessment.score} (${event.assessment.route}): ${event.assessment.reason}`
                 : event.kind === "draft" ? `Draft saved: ${event.draft.subject}`
-                : decisionLabel(event.decision.outcome)}
+                : event.kind === "decide" ? decisionLabel(event.decision.outcome)
+                : event.kind === "suggest" ? `AI suggestion requested from ${event.suggestion.modelId}`
+                : event.outcome === "ready" ? `AI suggestion returned: ${event.subject}` : "AI suggestion returned no usable draft"}
               {" · "}{item.actor} · <time dateTime={item.at}>{item.at}</time>
               {event.kind === "draft" && <details>
                 <summary>Show saved message and revision ID</summary><p className="whitespace-pre-wrap">{event.draft.body}</p><p>Revision: {event.draft.id}</p>
+                {event.draft.basedOn && <p>Started from AI suggestion: {event.draft.basedOn}</p>}
               </details>}
               {event.kind === "decide" && <p>Reviewed revision: {event.decision.draftId}</p>}
+              {event.kind === "suggest" && <p>Suggestion: {event.suggestion.id} · Prompt: {event.suggestion.promptVersion}</p>}
+              {event.kind === "suggested" && event.outcome === "ready" && <details>
+                <summary>Show suggested message and suggestion ID</summary><p className="whitespace-pre-wrap">{event.body}</p><p>Suggestion: {event.suggestionId}</p>
+              </details>}
             </li>;
           })}
         </ol>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { pilotDraftAssistEnabled } from "@/lib/operator-pilot/config";
 import { getPilotStore } from "@/lib/operator-pilot/store";
 import { pilotPageAccess } from "./access";
 import { NewLeadForm } from "./pilot-forms";
@@ -15,7 +16,9 @@ const OperatorPilotPage = async () => {
       <header>
         <h1 className="text-3xl font-semibold">Operator pilot</h1>
         <p className="mt-2">Track a lead from first inquiry to an approved or declined draft.</p>
-        <p className="mt-2 font-medium">Email, payments and agent integrations: disconnected.</p>
+        <p className="mt-2 font-medium">{pilotDraftAssistEnabled()
+          ? "Email and payments: disconnected. AI draft suggestions: on, for fictional leads only."
+          : "Email, payments and agent integrations: disconnected."}</p>
         {rehearsal && <p>Rehearsal mode. Use fictional details only.</p>}
       </header>
       {leads === null ? <p role="alert">Pilot storage is unavailable. Nothing can be saved right now.</p> : <>
