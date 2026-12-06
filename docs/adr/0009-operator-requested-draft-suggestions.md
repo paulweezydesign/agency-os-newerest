@@ -1,6 +1,6 @@
 # Operator-requested draft suggestions in the pilot
 
-Status: implemented behind a default-off switch; live provider acceptance is pending.
+Status: implemented behind a default-off switch. The first live request succeeded on the hosted pilot Preview on 2026-12-06 (UTC), with a fictional lead.
 
 ## Decision
 

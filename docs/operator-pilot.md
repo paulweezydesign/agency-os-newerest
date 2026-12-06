@@ -46,7 +46,9 @@ Limits and behaviour:
 - Each suggestion uses two of the lead's 50 history entries: the request and its result.
 - These limits bound one request. They are **not a dollar spending cap**. Every click is a paid request, and a request that times out can still be charged. Set a budget limit in the OpenAI dashboard before the first use.
 
-Not proved yet: no live request has been made through this code. The automated tests intercept every HTTP request and check the exact request that the pinned Mastra and OpenAI code builds. Account access, billing and the quality of real suggestions remain to be checked on first use. If the switch is on but the server has no key, asking answers "not configured" and changes nothing.
+First live request: on 2026-12-06 (UTC) an operator asked for one suggestion on the hosted pilot Preview, for a fictional lead. `gpt-6-astra` returned a usable subject and message, the lead's history recorded the request and its result, and the operator saved the suggestion as a draft revision that names the suggestion it started from. That shows the provider accepts the request this code builds, and that the account, key and billing worked on that day.
+
+Not proved yet: one live suggestion says little about quality across different leads. Timeouts, provider errors and unusable output have only been exercised in automated tests, which intercept every HTTP request. If the switch is on but the server has no key, asking answers "not configured" and changes nothing.
 
 To turn it off, remove `AGENCYOS_OPERATOR_PILOT_AI_DRAFT` and redeploy. Earlier suggestions stay in each lead's history.
 
