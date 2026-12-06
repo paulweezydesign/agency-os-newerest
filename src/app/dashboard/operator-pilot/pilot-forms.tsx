@@ -74,8 +74,16 @@ const suggestionNotice = ({ suggestion }: LeadView): Notice => suggestion?.state
       : "The suggestion did not finish. Ask again in a minute or write the draft yourself.",
   };
 
+// What the draft form was last filled from. It changes only when a new suggestion arrives
+// or a draft is saved, so a failed request or a new score never discards unsaved edits.
+type Seed = { key: string; subject?: string; body?: string; suggestionId?: string };
+const seedOf = ({ suggestion, draft }: LeadView): Seed => suggestion?.state === "ready"
+  ? { key: suggestion.id, subject: suggestion.subject, body: suggestion.body, suggestionId: suggestion.id }
+  : { key: draft?.id ?? "draft", subject: draft?.subject, body: draft?.body };
+
 export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiDraft?: boolean }) => {
   const [lead, setLead] = useState(initial);
+  const [seed, setSeed] = useState(() => seedOf(initial));
   const [busy, setBusy] = useState(false);
   const locked = !useHydrated() || busy;
   const [message, setMessage] = useState<Notice>();
@@ -94,6 +102,9 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
         ...command, version: lead.version, requestId: pending.current.id,
       });
       setLead(next);
+      if (command.kind === "draft" || (next.suggestion?.state === "ready" && next.suggestion.id !== seed.suggestionId)) {
+        setSeed(seedOf(next));
+      }
       pending.current = null;
       setMessage(typeof success === "string" ? { error: false, text: success } : success(next));
     } catch (error) {
@@ -106,7 +117,8 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
       setBusy(false);
     }
   };
-  const suggested = lead.suggestion?.state === "ready" ? lead.suggestion : null;
+  // The form holds a suggestion only while that suggestion is still the current one.
+  const suggested = lead.suggestion?.state === "ready" && lead.suggestion.id === seed.suggestionId ? lead.suggestion : null;
 
   return (
     <div className="space-y-5">
@@ -158,12 +170,15 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
               Suggest a draft with AI
             </button>
             <p className="text-sm">Sends this lead&apos;s name, score and your reason to OpenAI. The contact email is not sent.</p>
-            {lead.suggestion && !suggested && <p>
-              The last AI suggestion {lead.suggestion.state === "failed" ? "did not produce a usable draft" : "has no result yet"}.
-              You can ask again or write the draft yourself.
+            {lead.suggestion?.state === "failed" && <p>
+              The last AI suggestion did not produce a usable draft. You can ask again or write the draft yourself.
+            </p>}
+            {lead.suggestion?.state === "requested" && <p>
+              The last AI suggestion has no result yet. <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a> in
+              a moment to check for it before making other changes.
             </p>}
           </div>}
-          <form key={suggested?.id ?? lead.draft?.id ?? "draft"} method="post" className="space-y-3" onSubmit={(event) => {
+          <form key={seed.key} method="post" className="space-y-3" onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             void mutate({
@@ -174,8 +189,8 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
             {suggested && <p className="font-medium">
               Suggested by {suggested.modelId}. Edit it, then save it as a draft revision. It is not saved or sent until you do.
             </p>}
-            <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={suggested?.subject ?? lead.draft?.subject} /></label>
-            <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={suggested?.body ?? lead.draft?.body} /></label>
+            <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={seed.subject} /></label>
+            <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={seed.body} /></label>
             <button type="submit" className={button} disabled={locked}>Save draft revision</button>
           </form>
         </>}

@@ -315,6 +315,43 @@ describe("operator pilot AI draft suggestions", () => {
     expect(model).toHaveBeenCalledTimes(1);
   });
 
+  it("does not start a second model call when another tab changes the lead mid-request", async () => {
+    await scoredLead();
+    let release = () => {};
+    model.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(suggestion); }));
+    const first = patch(ask(1));
+    await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1));
+    // The other tab saves a new assessment, which replaces the pending suggestion.
+    expect((await patch({ kind: "assess", requestId: decisionId, version: 2, score: 80, reason: "Budget confirmed" })).status).toBe(200);
+    const second = await patch(ask(3, "00000000-0000-4000-8000-000000000005"));
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: "A suggestion is already in progress. Wait a minute before asking again." });
+    release();
+    await first;
+    expect(model).toHaveBeenCalledTimes(1);
+    // With the first result on record, the operator can ask again.
+    expect((await patch(ask(4, "00000000-0000-4000-8000-000000000005"))).status).toBe(200);
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks a lead created in real-leads mode and never sends it to the model after the mode is switched back", async () => {
+    const realLeads = { ...env, AGENCYOS_OPERATOR_PILOT_REAL_LEADS: "true", NODE_ENV: "production", VERCEL_ENV: "preview" };
+    const created = await invoke("POST", { id, name: "A real prospect", email: "owner@realcompany.com" }, { env: realLeads });
+    expect(created.status).toBe(201);
+    expect(rows.get(id)).toMatchObject({ real: true });
+    // Real-leads mode is turned off and suggestions on, against the same database.
+    expect((await patch({ kind: "assess", requestId: assessmentId, version: 0, score: 80, reason })).status).toBe(200);
+    const response = await patch(ask(1));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "AI draft suggestions are for fictional leads only." });
+    expect(model).not.toHaveBeenCalled();
+    expect(rows.get(id)).toMatchObject({ version: 1, real: true, suggestion: null });
+    // A rehearsal lead carries no marker.
+    rows.clear();
+    await create();
+    expect(rows.get(id)).not.toHaveProperty("real");
+  });
+
   it("makes one model call when the same request arrives three times at once", async () => {
     await scoredLead();
     const responses = await Promise.all([patch(ask(1)), patch(ask(1)), patch(ask(1))]);

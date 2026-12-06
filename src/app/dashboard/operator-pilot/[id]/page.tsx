@@ -27,7 +27,7 @@ const PilotLeadPage = async ({ params }: { params: Promise<{ id: string }> }) =>
           <p className="mt-2 break-words">Contact: {result.lead.email ?? "Not recorded"}</p>
           <p className="mt-1 font-medium">Email disconnected. Approval does not send anything.</p>
         </header>
-        <LeadForms key={result.lead.id} initial={leadView(result.lead)} aiDraft={pilotDraftAssistEnabled()} />
+        <LeadForms key={result.lead.id} initial={leadView(result.lead)} aiDraft={pilotDraftAssistEnabled() && !result.lead.real} />
       </> : <p role="alert">Pilot storage is unavailable. Reload to check this lead.</p>}
     </main>
   );
