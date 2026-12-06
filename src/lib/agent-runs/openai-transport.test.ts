@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpenAIBoundedGenerator } from "./openai-bounded-generator";
-import { FIXTURE } from "./schemas";
+import { FIXTURE, briefSchema } from "./schemas";
 
 // Real pinned Mastra/OpenAI serialization and parsing, entirely intercepted HTTP.
 // This is not a test of account entitlement or live model quality.
@@ -62,6 +62,42 @@ describe("OpenAI Responses transport (offline)", () => {
       type: "json_schema", strict: true, schema: { type: "object", required: ["title", "body"], additionalProperties: false },
     } } });
     expect(requests[1]!.body.tools ?? []).toEqual([]);
+  });
+  it("sends only schema keywords the provider's strict mode supports on strings", async () => {
+    intercept(() => response(requests.length === 1 ? "task" : "brief"));
+    const generator = await createOpenAIBoundedGenerator(env);
+    const signal = new AbortController().signal;
+    await generator.orchestrate(FIXTURE.prompt, vi.fn().mockResolvedValue({ taskId: "task-synthetic" }), signal);
+    await generator.produceBrief(task, signal);
+    type Properties = Record<string, Record<string, unknown>>;
+    const [{ parameters }] = requests[0]!.body.tools as [{ parameters: { properties: Properties } }];
+    const { format } = requests[1]!.body.text as { format: { strict: boolean; schema: { properties: Properties } } };
+    expect(format.strict).toBe(true);
+    for (const properties of [parameters.properties, format.schema.properties]) {
+      for (const property of Object.values(properties)) {
+        expect(Object.keys(property).sort()).toEqual(["description", "type"]);
+        expect(property.type).toBe("string");
+      }
+    }
+    expect(Object.keys(format.schema.properties)).toEqual(["title", "body"]);
+    // The limits are still stated to the model, in words.
+    expect(format.schema.properties.title!.description).toContain("160");
+    expect(format.schema.properties.body!.description).toContain("16000");
+    expect(JSON.stringify(requests.map(({ body }) => body))).not.toMatch(/minLength|maxLength/);
+  });
+  it("returns an over-long or empty brief to the caller, which enforces the limits", async () => {
+    for (const body of ["", "x".repeat(16001)]) {
+      requests = [];
+      intercept(() => new Response(JSON.stringify({
+        id: "resp_test", created_at: 1, model: "gpt-6-astra", status: "completed", incomplete_details: null,
+        output: [{ type: "message", id: "msg_test", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ ...brief, body }), annotations: [] }] }],
+        usage: { input_tokens: 100, output_tokens: 50 },
+      }), { headers: { "Content-Type": "application/json" } }));
+      const generator = await createOpenAIBoundedGenerator(env);
+      const result = await generator.produceBrief(task, new AbortController().signal);
+      expect(briefSchema.safeParse(result).success).toBe(false);
+      expect(requests).toHaveLength(1);
+    }
   });
   it.each([401, 404, 429, 500])("does not retry or change models after HTTP %s", async status => {
     intercept(() => new Response(JSON.stringify({ error: { message: "Synthetic provider failure", type: "test_error" } }), {
