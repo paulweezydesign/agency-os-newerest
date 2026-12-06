@@ -1,10 +1,18 @@
 import type { MastraModelConfig } from "@mastra/core/llm";
 import type { AgentExecutionOptions } from "@mastra/core/agent";
 import { noopLogger } from "@mastra/core/logger";
+import { z } from "zod";
 import { createBoundedProjectManager } from "@/mastra/agents/bounded-project-manager";
 import { createBoundedTechLead } from "@/mastra/agents/bounded-tech-lead";
-import { briefSchema } from "./schemas";
 import type { BoundedGenerator } from "./agent-run-service";
+
+// OpenAI's strict structured output supports only `pattern` and `format` on strings and
+// rejects a schema that carries other string keywords. The request therefore asks for
+// plain strings; the run service checks briefSchema's length limits on the response.
+const briefResponseShape = z.strictObject({
+  title: z.string().describe("Brief title. At most 160 characters."),
+  body: z.string().describe("Plain-text brief body. At most 16000 characters."),
+});
 
 /** Only an explicitly approved, server-selected provider adapter may supply model. */
 export const createMastraBoundedGenerator = (
@@ -38,7 +46,7 @@ export const createMastraBoundedGenerator = (
       maxSteps: 1, maxProcessorRetries: 0, errorProcessors: [], abortSignal: signal,
       providerOptions,
       toolChoice: "none", modelSettings: { maxOutputTokens: 3000, maxRetries: 0 },
-      structuredOutput: { schema: briefSchema, errorStrategy: "strict" },
+      structuredOutput: { schema: briefResponseShape, errorStrategy: "strict" },
     });
     signal.throwIfAborted();
     if (result.error || result.tripwire || result.finishReason !== "stop") {
