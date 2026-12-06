@@ -95,7 +95,10 @@ describe("bounded agent run", () => {
     await h.service.start(input);
     expect(h.generator.orchestrate).toHaveBeenCalledTimes(1);
   });
-  it.each([null, { ...brief, body: "" }, { ...brief, body: "x".repeat(16001) }, { ...brief, send: true }])("rejects invalid artifact %j", async badBrief => {
+  it.each([
+    null, { ...brief, body: "" }, { ...brief, body: "x".repeat(16001) },
+    { ...brief, title: " " }, { ...brief, title: "x".repeat(161) }, { ...brief, send: true },
+  ])("rejects invalid artifact %j", async badBrief => {
     const h = harness();
     h.generator.produceBrief = async () => badBrief;
     expect((await h.service.start(input)).state).toBe("uncertain");

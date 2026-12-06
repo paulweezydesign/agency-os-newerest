@@ -86,11 +86,11 @@ describe("OpenAI Responses transport (offline)", () => {
     expect(JSON.stringify(requests.map(({ body }) => body))).not.toMatch(/minLength|maxLength/);
   });
   it("returns an over-long or empty brief to the caller, which enforces the limits", async () => {
-    for (const body of ["", "x".repeat(16001)]) {
+    for (const invalid of [{ body: "" }, { body: "x".repeat(16001) }, { title: " " }, { title: "x".repeat(161) }]) {
       requests = [];
       intercept(() => new Response(JSON.stringify({
         id: "resp_test", created_at: 1, model: "gpt-6-astra", status: "completed", incomplete_details: null,
-        output: [{ type: "message", id: "msg_test", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ ...brief, body }), annotations: [] }] }],
+        output: [{ type: "message", id: "msg_test", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ ...brief, ...invalid }), annotations: [] }] }],
         usage: { input_tokens: 100, output_tokens: 50 },
       }), { headers: { "Content-Type": "application/json" } }));
       const generator = await createOpenAIBoundedGenerator(env);
