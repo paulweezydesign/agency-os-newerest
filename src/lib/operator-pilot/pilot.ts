@@ -59,17 +59,34 @@ export type Lead = {
   decision: Decision | null;
   /** The latest AI suggestion not yet replaced. Absent on leads saved before suggestions existed. */
   suggestion?: Suggestion | null;
+  /** Set when the lead was created in real-leads mode. Such a lead is never sent to a model. */
+  real?: true;
   history: Audit[];
 };
 type Transition =
   | { kind: "write" | "replay"; lead: Lead }
   | { kind: "conflict"; message: string };
 
-export const newLead = (input: Create, actor: Actor, at: string): Lead => ({
+export const newLead = (input: Create, actor: Actor, at: string, real = false): Lead => ({
   id: input.id, tenantId: actor.tenantId, name: input.name, email: input.email ?? null,
   created: { actor: actor.userId, at }, updatedAt: at, version: 0,
   assessment: null, draft: null, decision: null, suggestion: null, history: [],
+  ...(real ? { real: true as const } : {}),
 });
+
+// A model call is cut off after 30 seconds and its request cannot outlive a minute, so a
+// request this old with no result will never get one.
+const IN_FLIGHT_MS = 60_000;
+/**
+ * Suggestion requests that may still be waiting on the model. This reads the history, not
+ * the current suggestion: an assessment or a draft replaces the current suggestion while
+ * the earlier model call is still running.
+ */
+const inFlight = (lead: Lead, at: string): number => lead.history.filter(({ event }) =>
+  event.kind === "suggest"
+  && Date.parse(at) - Date.parse(event.suggestion.at) < IN_FLIGHT_MS
+  && !lead.history.some(({ event: later }) => later.kind === "suggested" && later.suggestionId === event.suggestion.id),
+).length;
 
 const classify = (score: number): Route => score >= 70 ? "onboard" : score >= 40 ? "nurture" : "disqualified";
 
@@ -90,6 +107,11 @@ export const apply = (
   }
   if (lead.version !== change.version) return conflict("The lead changed. Review its latest version before trying again.");
   if (lead.history.length >= 50) return conflict("This pilot lead reached its 50-change audit limit.");
+  // Each request still waiting on the model keeps one entry free for its result.
+  const waiting = inFlight(lead, at);
+  if (lead.history.length + waiting >= 50) {
+    return conflict("An AI suggestion is still in progress and needs the last audit entry. Try again in a minute.");
+  }
 
   const stamp = { actor: actor.userId, at };
   let event: Event;
@@ -118,12 +140,12 @@ export const apply = (
     }
     case "suggest": {
       if (!drafter) return conflict("AI draft suggestions are unavailable.");
+      if (lead.real) return conflict("AI draft suggestions are for fictional leads only.");
       if (!lead.assessment) return conflict("Save an assessment before asking for a suggestion.");
+      // One model call per lead at a time, whatever else has changed on the lead since.
+      if (waiting > 0) return conflict("A suggestion is already in progress. Wait a minute before asking again.");
       // The request and its result are two audit entries.
       if (lead.history.length >= 49) return conflict("This pilot lead is too close to its 50-change audit limit for a suggestion.");
-      if (lead.suggestion?.state === "requested" && Date.parse(at) - Date.parse(lead.suggestion.at) < 60_000) {
-        return conflict("A suggestion is already in progress. Wait a minute before asking again.");
-      }
       const suggestion = { ...stamp, id: change.requestId, modelId: drafter.modelId, promptVersion: drafter.promptVersion };
       event = { kind: "suggest", suggestion };
       fields = { suggestion: { ...suggestion, state: "requested" } };

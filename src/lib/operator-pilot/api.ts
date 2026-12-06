@@ -102,8 +102,10 @@ export const handlePilot = async ({
     if (id === undefined) {
       const parsed = createInput.safeParse(body);
       if (!parsed.success) return error(400, "Enter a lead name and an optional valid email.");
-      const lead = newLead(parsed.data, actor, now());
-      if (env.AGENCYOS_OPERATOR_PILOT_REAL_LEADS !== "true" && lead.email && !lead.email.toLowerCase().endsWith(".test")) {
+      const realLeads = env.AGENCYOS_OPERATOR_PILOT_REAL_LEADS === "true";
+      // Recorded on the lead itself, so switching modes later cannot make it look fictional.
+      const lead = newLead(parsed.data, actor, now(), realLeads);
+      if (!realLeads && lead.email && !lead.email.toLowerCase().endsWith(".test")) {
         return error(400, "Use a fictional .test address in rehearsal mode.");
       }
       const store = await load();

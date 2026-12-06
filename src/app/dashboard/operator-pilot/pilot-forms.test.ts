@@ -77,7 +77,10 @@ describe("AI draft suggestions on the lead page", () => {
     expect(failed).toContain("The last AI suggestion did not produce a usable draft.");
     expect(failed).toContain('value="Design inquiry"');
     expect(failed).not.toContain("Suggested by");
-    expect(render({ ...withSuggestion, suggestion: { ...request, state: "requested" } }, true)).toContain("The last AI suggestion has no result yet.");
+    const pending = render({ ...withSuggestion, suggestion: { ...request, state: "requested" } }, true);
+    expect(pending).toContain("The last AI suggestion has no result yet.");
+    expect(pending).toMatch(new RegExp(`<a href="/dashboard/operator-pilot/${lead.id}"[^>]*>Reload lead</a>`));
+    expect(failed).not.toContain("Reload lead");
   });
 
   it("lists the request, the model and the result in the audit history, including a failure", () => {

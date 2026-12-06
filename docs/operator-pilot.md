@@ -40,10 +40,11 @@ What leaves the server: the lead's name, its score and suggested route, and the 
 
 Limits and behaviour:
 
-- Only a signed-in operator can ask, with one request in progress per lead. The browser cannot supply a prompt, a model or any text.
+- Only a signed-in operator can ask, with one request in progress per lead. That holds even if the lead is scored again or a draft is saved while the model is working. The browser cannot supply a prompt, a model or any text.
 - The request is written to the lead's history before the model is called, and the result is written after, usable or not. Repeating the same request reads the record. It never calls the model again.
 - One model, `gpt-6-astra`, with no fallback, no tools, one step, no automatic retry, at most 1,500 output tokens and a 30-second deadline. A failed, slow or malformed response is recorded as "no usable draft" with no provider text. The operator can ask again or write the draft by hand.
-- Each suggestion uses two of the lead's 50 history entries: the request and its result.
+- Each suggestion uses two of the lead's 50 history entries: the request and its result. While a request is waiting on the model, the entry for its result is held for it.
+- A lead created while `AGENCYOS_OPERATOR_PILOT_REAL_LEADS=true` is marked as real on its own record. It is never sent to the model, even if real-leads mode is later turned off against the same database.
 - These limits bound one request. They are **not a dollar spending cap**. Every click is a paid request, and a request that times out can still be charged. Set a budget limit in the OpenAI dashboard before the first use.
 
 First live request: on 2026-12-06 (UTC) an operator asked for one suggestion on the hosted pilot Preview, for a fictional lead. `gpt-6-astra` returned a usable subject and message, the lead's history recorded the request and its result, and the operator saved the suggestion as a draft revision that names the suggestion it started from. That shows the provider accepts the request this code builds, and that the account, key and billing worked on that day.
