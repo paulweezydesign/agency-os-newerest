@@ -37,7 +37,8 @@ export const createMastraDraftSuggester = (
     });
     signal.throwIfAborted();
     if (result.error || result.tripwire || result.finishReason !== "stop") {
-      throw new PilotFault("Nurture response did not complete");
+      // Keep the provider error as the cause: the server log names its class and status.
+      throw new PilotFault("Nurture response did not complete", { cause: result.error });
     }
     return result.object;
   },
