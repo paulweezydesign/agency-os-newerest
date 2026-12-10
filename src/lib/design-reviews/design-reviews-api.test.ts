@@ -5,7 +5,7 @@ import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
-import { createInMemoryFigmaClient } from "@/lib/figma/figma-client";
+import { createInMemoryFigmaClient } from "@/lib/figma/figma-client.fake";
 import { createInMemoryDesignReviewRepository } from "./design-review-repository";
 import { createDesignReviewService } from "./design-review-service";
 import {

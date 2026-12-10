@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
-import { createInMemoryFigmaClient } from "@/lib/figma/figma-client";
+import {
+  FigmaClientError,
+  type FigmaClient,
+} from "@/lib/figma/figma-client";
+import { createInMemoryFigmaClient } from "@/lib/figma/figma-client.fake";
+import {
+  findIntegrationError,
+  IntegrationNotConfiguredError,
+} from "@/lib/integrations/errors";
+import { notConfiguredError } from "@/lib/integrations/registry";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
@@ -13,15 +22,19 @@ import {
   FigmaAttachError,
 } from "./design-review-service";
 
-const setup = async () => {
+const seededFigma = () => {
+  const figma = createInMemoryFigmaClient();
+  figma.seedFile({ key: "AbCdEf123", name: "Homepage Frame" });
+  return figma;
+};
+
+const setup = async (figma: FigmaClient = seededFigma()) => {
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
     createInMemoryProjectRepository(),
     clients,
     createInMemoryBudgetAlertRepository(),
   );
-  const figma = createInMemoryFigmaClient();
-  figma.seedFile({ key: "AbCdEf123", name: "Homepage Frame" });
   const actionLogs = createInMemoryAgentActionLogRepository();
   const reviews = createDesignReviewService({
     reviews: createInMemoryDesignReviewRepository(),
@@ -143,5 +156,86 @@ describe("design review service", () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]?.status).toBe("error");
     expect(logs[0]?.toolName).toBe("figma.getFile");
+  });
+
+  it("tells the operator which Figma file was not found", async () => {
+    const { reviews, project } = await setup();
+
+    await expect(
+      reviews.create({
+        tenantId: "t1",
+        projectId: project.id,
+        title: "Broken Figma",
+        figmaUrl: "https://www.figma.com/design/MissingKey99/Broken",
+      }),
+    ).rejects.toThrow(
+      'Failed to attach Figma file: Figma file "MissingKey99" was not found. Check the link and token access. Fix the link or token and retry.',
+    );
+  });
+
+  it("asks Figma once and leaves retrying to the client", async () => {
+    let calls = 0;
+    const { reviews, project, actionLogs } = await setup({
+      getFile: async () => {
+        calls += 1;
+        throw new FigmaClientError(
+          "Figma deep-link request failed (429): Rate limit exceeded",
+          { status: 429, retryable: true },
+        );
+      },
+    });
+
+    await expect(
+      reviews.create({
+        tenantId: "t1",
+        projectId: project.id,
+        title: "Rate limited",
+        figmaUrl: "https://www.figma.com/design/AbCdEf123/Homepage",
+        correlationId: "corr-figma-429",
+      }),
+    ).rejects.toThrow(
+      "Failed to attach Figma file: Figma deep-link request failed (429): Rate limit exceeded. Fix the link or token and retry.",
+    );
+
+    expect(calls).toBe(1);
+    const logs = await actionLogs.listByCorrelationId("t1", "corr-figma-429");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      status: "error",
+      toolName: "figma.getFile",
+      output: {
+        error: "Figma deep-link request failed (429): Rate limit exceeded",
+      },
+    });
+  });
+
+  it("fails closed and saves no review while Figma is not connected", async () => {
+    const { reviews, project, actionLogs } = await setup({
+      getFile: async () => {
+        throw notConfiguredError("figma", {});
+      },
+    });
+
+    const error = await reviews
+      .create({
+        tenantId: "t1",
+        projectId: project.id,
+        title: "Not connected",
+        figmaUrl: "https://www.figma.com/design/AbCdEf123/Homepage",
+        correlationId: "corr-figma-off",
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(FigmaAttachError);
+    expect((error as FigmaAttachError).message).toBe(
+      "Failed to attach Figma file: Figma deep-link is not connected. Set FIGMA_ACCESS_TOKEN in the server environment. Fix the link or token and retry.",
+    );
+    expect(findIntegrationError(error)).toBeInstanceOf(
+      IntegrationNotConfiguredError,
+    );
+    expect(await reviews.listByProject("t1", project.id)).toEqual([]);
+    const logs = await actionLogs.listByCorrelationId("t1", "corr-figma-off");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.status).toBe("error");
   });
 });

@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import {
-  FigmaClientError,
   parseFigmaFileKey,
   type FigmaClient,
 } from "@/lib/figma/figma-client";
-import { withRetry } from "@/lib/http/with-retry";
 import {
   ProjectNotFoundError,
   type ProjectService,
@@ -33,8 +31,8 @@ export class DesignReviewStateError extends Error {
 }
 
 export class FigmaAttachError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "FigmaAttachError";
   }
 }
@@ -100,16 +98,8 @@ export const createDesignReviewService = (deps: {
 
       try {
         figmaFileKey = parseFigmaFileKey(figmaUrl);
-        const file = await withRetry(
-          () => deps.figma!.getFile({ fileKey: figmaFileKey! }),
-          {
-            retries: 2,
-            timeoutMs: 5_000,
-            shouldRetry: (error) =>
-              error instanceof FigmaClientError &&
-              /unavailable|rate limit|timeout/i.test(error.message),
-          },
-        );
+        // The Figma client sets its own deadline and retries (ADR-0007).
+        const file = await deps.figma.getFile({ fileKey: figmaFileKey });
         figmaFileName = file.name;
         assetUrl ??= figmaUrl;
 
@@ -125,9 +115,7 @@ export const createDesignReviewService = (deps: {
         });
       } catch (error) {
         const message =
-          error instanceof FigmaClientError || error instanceof Error
-            ? error.message
-            : "Unknown Figma error";
+          error instanceof Error ? error.message : "Unknown Figma error";
 
         await deps.actionLogs?.append({
           tenantId,
@@ -140,8 +128,10 @@ export const createDesignReviewService = (deps: {
           correlationId,
         });
 
+        // The cause lets findIntegrationError tell "not connected" from a refusal.
         throw new FigmaAttachError(
-          `Failed to attach Figma file: ${message}. Fix the link or token and retry.`,
+          `Failed to attach Figma file: ${message.replace(/\.$/, "")}. Fix the link or token and retry.`,
+          { cause: error },
         );
       }
     }

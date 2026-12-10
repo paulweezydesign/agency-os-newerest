@@ -1,23 +1,26 @@
 import {
-  createInMemoryFigmaClient,
-  type FigmaClient,
-  type InMemoryFigmaClient,
-} from "./figma-client";
+  notConfiguredError,
+  readIntegration,
+} from "@/lib/integrations/registry";
+import type { FigmaClient } from "./figma-client";
+import { createFigmaHttpClient } from "./figma-http-client";
 
-let shared: FigmaClient | null = null;
+const disconnectedFigmaClient: FigmaClient = {
+  getFile: async () => {
+    throw notConfiguredError("figma");
+  },
+};
 
-/** v1 demo Figma client; swap for HTTP Files API when FIGMA_ACCESS_TOKEN is set. */
+/**
+ * The Figma REST adapter once FIGMA_ACCESS_TOKEN is set. Until then every
+ * call fails with IntegrationNotConfiguredError and nothing leaves AgencyOS.
+ */
 export const getFigmaClient = (): FigmaClient => {
-  if (shared) {
-    return shared;
-  }
-
-  const client: InMemoryFigmaClient = createInMemoryFigmaClient();
-  client.seedFile({ key: "AbCdEf123", name: "Demo Homepage" });
-  shared = client;
-  return shared;
+  const figma = readIntegration("figma");
+  return figma.configured
+    ? createFigmaHttpClient(figma.values)
+    : disconnectedFigmaClient;
 };
 
-export const resetFigmaClientForTests = (): void => {
-  shared = null;
-};
+/** The factory keeps no client between calls, so there is nothing to reset. */
+export const resetFigmaClientForTests = (): void => {};

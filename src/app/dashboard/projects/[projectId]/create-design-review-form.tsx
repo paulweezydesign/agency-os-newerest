@@ -11,9 +11,7 @@ export const CreateDesignReviewForm = ({
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [assetUrl, setAssetUrl] = useState("");
-  const [figmaUrl, setFigmaUrl] = useState(
-    "https://www.figma.com/file/AbCdEf123/Homepage",
-  );
+  const [figmaUrl, setFigmaUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const onSubmit = async (event: FormEvent) => {
