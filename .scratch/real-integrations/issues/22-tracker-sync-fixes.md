@@ -18,6 +18,7 @@
 8. **Free text from a tracker reaches an agent with outside-write tools** (minor; agents-and-outside-reads). An inbound assignee is whatever a board editor typed, with no bound, and the Project Manager agent reads it. Accept an inbound assignee only when it is short and person-shaped (at most 254 characters, no line breaks or control characters); otherwise log a conflict and leave the Task unchanged. Apply the same rule to Linear.
 9. **Two copies of the notifying sync-log wrapper** (Copilot). `src/lib/linear/notifying-sync-log-repository.ts` copies the generic `src/lib/slack/notifying-sync-log-repository.ts`, which already takes `"linear"`. Use the generic one for Linear and delete the copy and its test, keeping every behaviour its test covered.
 
+- [ ] Every MongoDB suite in the owned directories passes with `MONGODB_TEST_URI` set, including `src/lib/monday-sync/monday-webhook-mongo.test.ts` ('applies a change once across racing and replayed deliveries' failed mid-edit): CI now runs these suites (package 23)
 - [ ] Each item has a test that fails without its fix
 - [ ] Tasks linked before this change (including stand-in ids such as "mon-3" and "lin-3") still save and sync as before
 - [ ] Own tests with `MONGODB_TEST_URI` set, `npx tsc --noEmit --incremental false` and `npx eslint` on the owned files pass
