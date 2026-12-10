@@ -624,8 +624,15 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
     const { request, deliver, newEventId, depositTotal, depositRequests } = await mongoSetup();
     const completed = checkoutEventFor(request, { eventId: newEventId(), paymentStatus: "unpaid" });
 
+    // With a real database the second delivery can arrive while the first holds
+    // the ledger claim (409) or after it finished (duplicate); either way the
+    // Deposit request is marked processing exactly once.
     const pending = await Promise.all([deliver(completed), deliver(completed)]);
-    expect(pending.map((result) => result.status).sort()).toEqual([200, 409]);
+    const outcomes = pending.map((result) => (result.status === 200 ? result.body.outcome : result.status));
+    expect(outcomes.filter((outcome) => outcome === "payment_processing")).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome !== "payment_processing")).toEqual([
+      expect.toBeOneOf([409, "duplicate"]),
+    ]);
     expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("processing");
 
     const failed = checkoutEventFor(request, {
