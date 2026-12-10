@@ -1,5 +1,6 @@
 import { getPolicyGateModel } from "@/lib/policy-gates/policy-gate-model";
 import { createHash } from "node:crypto";
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { connectMongo } from "@/lib/db/mongodb";
 import { getClientService } from "@/lib/clients/get-client-service";
 import { getClientModel } from "@/lib/clients/client-model";
@@ -103,7 +104,7 @@ export const prepareClientPipelineWorkflow = async (
   await connectMongo();
   const model = getClientPipelineRunModel();
   // The unique indexes are correctness requirements, including on a fresh DB.
-  await model.init();
+  await ensureModelIndexes(model);
   let record = await model.findOne(key(input)).exec();
   if (record) {
     return preparePersistedRun(record, input);
