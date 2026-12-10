@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SlackNotifier, SyncFailureLog } from "@/lib/slack/notify";
+import type { SlackNotifier } from "@/lib/slack/notify";
 import type { SyncLogRepository } from "./sync-log-repository";
 
 /** Posts every Linear sync log entry that is not a success to Slack. */
@@ -13,9 +13,7 @@ export const createNotifyingLinearSyncLogRepository = (
       await notifier.notifySyncFailure({
         tenantId: log.tenantId,
         tracker: "linear",
-        // SyncFailureLog in slack/notify.ts predates the "error" outcome. The
-        // notice prints the outcome as text, so an error posts as "linear sync error".
-        log: log as SyncFailureLog,
+        log,
         correlationId: randomUUID(),
       });
     }

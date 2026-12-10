@@ -6,7 +6,7 @@ import { SlackClientError, type SlackClient } from "./slack-client";
 
 export type SyncFailureLog = {
   taskId?: string;
-  outcome: "success" | "conflict" | "rejected-field";
+  outcome: "success" | "conflict" | "rejected-field" | "error";
   message: string;
   direction: "outbound" | "inbound";
   details?: unknown;
