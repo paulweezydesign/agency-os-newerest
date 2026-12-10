@@ -8,6 +8,9 @@ import { syncTaskToMonday } from "./push-task-to-monday";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { createNumericMondayClient } from "./testing/numeric-monday-client";
 
+const MAY_EXIST =
+  "The item may already exist in Monday.com. If it does, delete it there, because AgencyOS creates another item on the first save of this Task more than 5 minutes after this attempt.";
+
 const setup = async (
   monday: MondayClient | null,
   taskOverrides: { mondayItemId?: string | null; title?: string; description?: string } = {},
@@ -146,7 +149,28 @@ describe("syncTaskToMonday", () => {
       expect.objectContaining({
         outcome: "error",
         mondayItemId: "1999999999",
+        message:
+          "Monday.com item 1999999999 no longer exists, and a new item could not be created: Monday.com refused create_item: Board not found.",
         details: expect.objectContaining({ code: "InvalidBoardIdException" }),
+      }),
+    ]);
+  });
+
+  it("warns that the replacement may exist when Monday.com may have created it", async () => {
+    const monday = createNumericMondayClient();
+    monday.client.createItem = async () => {
+      throw new MondayClientError("Monday.com did not answer within 10000ms", { outcome: "unknown" });
+    };
+    const { sync, task, logs } = await setup(monday.client, { mondayItemId: "1999999999" });
+
+    const result = await sync(task);
+
+    expect(result).toEqual({ status: "failed", task });
+    expect(await logs()).toEqual([
+      expect.objectContaining({
+        outcome: "error",
+        mondayItemId: "1999999999",
+        message: `Monday.com item 1999999999 no longer exists, and a new item could not be created: Monday.com did not answer within 10000ms. ${MAY_EXIST}`,
       }),
     ]);
   });
@@ -217,7 +241,7 @@ describe("syncTaskToMonday", () => {
 
     const [log] = await logs();
     expect(log?.message).toBe(
-      "Could not create the Monday.com item: an unexpected error stopped the sync.",
+      `Could not create the Monday.com item: an unexpected error stopped the sync. ${MAY_EXIST}`,
     );
     expect(JSON.stringify(log)).not.toContain("secret");
   });
@@ -353,7 +377,11 @@ describe("syncTaskToMonday when saves race", () => {
     expect(second).toEqual({ status: "superseded", task });
     expect(creates).toBe(1);
     expect(await logs()).toEqual([
-      expect.objectContaining({ outcome: "error", details: expect.objectContaining({ outcome: "unknown" }) }),
+      expect.objectContaining({
+        outcome: "error",
+        message: `Could not create the Monday.com item: Monday.com answered with 502. ${MAY_EXIST}`,
+        details: expect.objectContaining({ outcome: "unknown" }),
+      }),
     ]);
   });
 
@@ -427,5 +455,31 @@ describe("syncTaskToMonday with the Monday.com adapter", () => {
     ]);
     expect(scripted.requests[1]?.body).toContain("create_item");
     expect((await stored())?.mondayItemId).toBe(NEW_ITEM_ID);
+  });
+
+  it("warns that the item may exist when create_item comes back with a 5xx", async () => {
+    // A transport-layer 500 with an errors array, as the Error handling guide describes:
+    // https://developer.monday.com/api-reference/docs/error-handling
+    const scripted = createScriptedFetch([
+      { status: 500, json: { errors: [{ message: "Internal server error" }] } },
+    ]);
+    const monday = createMondayHttpClient(
+      { MONDAY_API_TOKEN: "test-token", MONDAY_BOARD_ID: "1234567890" },
+      { fetch: scripted.fetch, sleep: async () => undefined },
+    );
+    const { sync, task, stored, logs } = await setup(monday);
+
+    const result = await sync(task);
+
+    expect(result).toEqual({ status: "failed", task });
+    expect(scripted.remaining()).toBe(0);
+    expect((await stored())?.mondayItemId).toBeNull();
+    const [log] = await logs();
+    expect(log).toMatchObject({
+      outcome: "error",
+      message: `Could not create the Monday.com item: Tracker mirror (Monday.com) request failed (500): Internal server error. ${MAY_EXIST}`,
+      details: { outcome: "unknown", status: 500 },
+    });
+    expect(JSON.stringify(log)).not.toContain("test-token");
   });
 });

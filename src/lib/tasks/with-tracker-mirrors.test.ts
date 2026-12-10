@@ -17,14 +17,15 @@ import { createTaskService } from "./task-service";
 
 const request = vi.hoisted(() => ({
   active: false,
-  scheduled: [] as Array<() => Promise<void>>,
+  handed: [] as unknown[],
 }));
+// Inside a request after() takes a promise or a function; outside one, it throws.
 vi.mock("next/server", () => ({
-  after: (work: () => Promise<void>) => {
+  after: (task: Promise<unknown> | (() => unknown)) => {
     if (!request.active) {
       throw new Error("`after` was called outside a request scope.");
     }
-    request.scheduled.push(work);
+    request.handed.push(task);
   },
 }));
 
@@ -69,9 +70,25 @@ const setup = async (monday: MondayClient) => {
   return { tasks, taskRepo, mondayLogs, linearLogs, linear, create };
 };
 
+/** Holds every createItem until `release`, as a slow Monday.com would. */
+const slowToCreate = (monday: MondayClient) => {
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const client: MondayClient = {
+    ...monday,
+    createItem: async (input) => {
+      await gate;
+      return monday.createItem(input);
+    },
+  };
+  return { client, release: () => release() };
+};
+
 afterEach(() => {
   request.active = false;
-  request.scheduled = [];
+  request.handed = [];
 });
 
 describe("withTrackerMirrors", () => {
@@ -105,19 +122,21 @@ describe("withTrackerMirrors", () => {
     });
   });
 
-  it("answers before any tracker is called while a request is handled, then mirrors after the response", async () => {
+  it("starts the mirrors and answers without waiting for a tracker while a request is handled", async () => {
     request.active = true;
     const monday = createNumericMondayClient();
-    const { taskRepo, linear, create } = await setup(monday.client);
+    const slow = slowToCreate(monday.client);
+    const { taskRepo, create } = await setup(slow.client);
 
     const created = await create();
 
     expect(created).toMatchObject({ mondayItemId: null, linearIssueId: null });
     expect(monday.calls).toEqual([]);
-    expect(linear.calls).toEqual([]);
-    expect(request.scheduled).toHaveLength(1);
+    expect(request.handed).toHaveLength(1);
+    expect(typeof request.handed[0]).not.toBe("function");
 
-    await request.scheduled[0]!();
+    slow.release();
+    await request.handed[0];
 
     expect(await taskRepo.getByTenantAndId("tenant-a", created.id)).toMatchObject({
       mondayItemId: "2000000001",
@@ -125,10 +144,11 @@ describe("withTrackerMirrors", () => {
     });
   });
 
-  it("mirrors the Task as stored when the mirrors run, so an older save cannot win", async () => {
+  it("mirrors a save made while an earlier mirror is still creating, so an older save cannot win", async () => {
     request.active = true;
     const monday = createNumericMondayClient();
-    const { tasks, create } = await setup(monday.client);
+    const slow = slowToCreate(monday.client);
+    const { tasks, create } = await setup(slow.client);
     const created = await create();
     await tasks.update({
       tenantId: "tenant-a",
@@ -138,9 +158,8 @@ describe("withTrackerMirrors", () => {
       actorName: "agent-operator",
     });
 
-    // The later save's mirror happens to run first.
-    await request.scheduled[1]!();
-    await request.scheduled[0]!();
+    slow.release();
+    await Promise.all(request.handed);
 
     expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
     expect(monday.calls.filter((call) => call.method === "createItem")).toHaveLength(1);

@@ -5,34 +5,38 @@ import type { Task } from "./schemas";
 export type TaskMirror = (task: Task) => Promise<unknown>;
 
 /**
- * Runs `work` once the response has been sent while a request is being
- * handled, and right away otherwise (tests, scripts), resolving when it has
- * finished. `after` can be called from Route Handlers and Server Actions and
- * throws outside a request scope:
+ * Starts `work` at once and, while a request is being handled, returns
+ * without waiting for it: `after` keeps the running promise alive through
+ * `waitUntil` beside the response. Outside a request (tests, scripts) `after`
+ * throws, so the call waits for the work instead. A function given to `after`
+ * would only run on the response's `close` event, which never comes for a
+ * client that has already gone, so the work is never handed over unstarted:
  * https://nextjs.org/docs/15/app/api-reference/functions/after
  */
-export const runAfterResponse = async (work: () => Promise<void>): Promise<void> => {
+export const runBesideResponse = async (work: () => Promise<void>): Promise<void> => {
+  const running = work();
   try {
-    after(work);
+    after(running);
     return;
   } catch {
-    // Not in a request, so nothing was scheduled.
+    // Not in a request, so nothing keeps the work alive but this call.
   }
-  await work();
+  await running;
 };
 
 /**
- * Mirrors a saved Task to trackers after the response, side by side. Each
- * mirror writes only its own tracker id, so neither can undo the other.
- * `reread` gives the Task as stored when the mirrors start, so a later save
- * that finished first is not overwritten by this older copy. Never throws.
+ * Mirrors a saved Task to trackers side by side, starting at once and running
+ * beside the response. Each mirror writes only its own tracker id, so neither
+ * can undo the other. `reread` gives the Task as stored when the mirrors
+ * start, so a later save that finished first is not overwritten by this older
+ * copy. Never throws.
  */
 export const mirrorTask = (
   task: Task,
   mirrors: readonly TaskMirror[],
   reread?: (task: Task) => Promise<Task | null>,
 ): Promise<void> =>
-  runAfterResponse(async () => {
+  runBesideResponse(async () => {
     let latest: Task | null = task;
     if (reread) {
       latest = await reread(task).catch(() => task);

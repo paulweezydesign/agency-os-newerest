@@ -20,13 +20,19 @@ const TRACKER_ASSIGNEE_MAX_LENGTH = 254;
 
 /**
  * An assignee typed in Linear or Monday.com. The value reaches agents through
- * the Task, so only a short, single-line name or email is accepted.
+ * the Task, so it is accepted only with 1 to 254 characters (code points) and
+ * none of these: a control character (Unicode category Cc, which includes
+ * line feed and tab), a line or paragraph separator (Zl, Zp), or a
+ * bidirectional embedding, override or isolate control (U+202A to U+202E,
+ * U+2066 to U+2069), which makes text read differently from what it is. Every
+ * other character is allowed, so real names and Monday.com people columns
+ * naming several people keep working.
  */
 const trackerAssigneeSchema = z
   .string()
   .min(1)
   .refine((value) => [...value].length <= TRACKER_ASSIGNEE_MAX_LENGTH)
-  .refine((value) => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value));
+  .refine((value) => !/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/u.test(value));
 
 export const taskSchema = z.object({
   id: z.string().min(1),

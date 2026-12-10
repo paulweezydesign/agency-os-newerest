@@ -29,7 +29,7 @@ export const POST = async (request: Request) => {
     signature: request.headers.get(LINEAR_SIGNATURE_HEADER),
     secret: webhook.values.LINEAR_WEBHOOK_SECRET,
     getRuntime: getLinearRuntime,
-    // After the response: Linear stops waiting after 5 seconds.
+    // Runs beside the response: Linear stops waiting after 5 seconds.
     mirrorElsewhere: (task) =>
       mirrorTask(task, [async (changed) => (await getMondayRuntime()).syncTask(changed)]),
   });

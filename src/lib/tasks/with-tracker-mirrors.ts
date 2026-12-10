@@ -2,10 +2,11 @@ import { mirrorTask, type TaskMirror } from "./mirror-task";
 import type { TaskService } from "./task-service";
 
 /**
- * Mirrors each saved Task to every tracker in `mirrors` after the response,
- * so a save never waits on a tracker. Fail-open: the save has already
- * happened, and each mirror logs its own failures. The Task comes back as it
- * was saved; a tracker link made by the mirror shows on the next read.
+ * Mirrors each saved Task to every tracker in `mirrors`, starting at once and
+ * running beside the response, so a save never waits on a tracker. Fail-open:
+ * the save has already happened, and each mirror logs its own failures. The
+ * Task comes back as it was saved; a tracker link made by the mirror shows on
+ * the next read.
  */
 export const withTrackerMirrors = (
   service: TaskService,

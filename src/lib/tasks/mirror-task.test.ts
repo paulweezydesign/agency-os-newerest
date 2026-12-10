@@ -1,21 +1,24 @@
+import { AfterContext } from "next/dist/server/after/after-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "./schemas";
 
 const request = vi.hoisted(() => ({
   active: false,
-  scheduled: [] as Array<() => Promise<void>>,
+  handed: [] as unknown[],
+  context: null as AfterContext | null,
 }));
-// Inside a request Next.js keeps the callback for later; outside one, after() throws.
+// Inside a request after() takes a promise or a function; outside one, it throws.
 vi.mock("next/server", () => ({
-  after: (work: () => Promise<void>) => {
+  after: (task: Promise<unknown> | (() => unknown)) => {
     if (!request.active) {
       throw new Error("`after` was called outside a request scope.");
     }
-    request.scheduled.push(work);
+    request.handed.push(task);
+    request.context?.after(task);
   },
 }));
 
-import { mirrorTask, runAfterResponse } from "./mirror-task";
+import { mirrorTask, runBesideResponse } from "./mirror-task";
 
 const task: Task = {
   id: "task-1",
@@ -31,31 +34,74 @@ const task: Task = {
   updatedAt: "2026-12-10T12:00:00.000Z",
 };
 
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  typeof (value as PromiseLike<unknown> | null)?.then === "function";
+
 afterEach(() => {
   request.active = false;
-  request.scheduled = [];
+  request.handed = [];
+  request.context = null;
 });
 
-describe("runAfterResponse", () => {
-  it("schedules the work for after the response while a request is handled", async () => {
+describe("runBesideResponse", () => {
+  it("starts the work at once and hands the running promise to after() while a request is handled", async () => {
     request.active = true;
-    const work = vi.fn(async () => undefined);
+    let finish = () => undefined as void;
+    let finished = false;
+    const work = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      finished = true;
+    });
 
-    await runAfterResponse(work);
+    await runBesideResponse(work);
 
-    expect(work).not.toHaveBeenCalled();
-    expect(request.scheduled).toHaveLength(1);
-    await request.scheduled[0]!();
     expect(work).toHaveBeenCalledOnce();
+    expect(finished).toBe(false);
+    expect(request.handed).toHaveLength(1);
+    expect(typeof request.handed[0]).not.toBe("function");
+    expect(isThenable(request.handed[0])).toBe(true);
+    finish();
+    await request.handed[0];
+    expect(finished).toBe(true);
   });
 
-  it("runs the work right away outside a request", async () => {
-    const work = vi.fn(async () => undefined);
+  it("runs the work inline and waits for it outside a request", async () => {
+    let finished = false;
+    const work = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      finished = true;
+    });
 
-    await runAfterResponse(work);
+    await runBesideResponse(work);
 
     expect(work).toHaveBeenCalledOnce();
-    expect(request.scheduled).toEqual([]);
+    expect(finished).toBe(true);
+    expect(request.handed).toEqual([]);
+  });
+
+  it("still runs the work when the client disconnected before the call", async () => {
+    request.active = true;
+    const kept: Array<Promise<unknown>> = [];
+    // Next.js listens for the response's `close` event; it has already fired, so it never comes again.
+    request.context = new AfterContext({
+      waitUntil: (promise) => {
+        kept.push(promise);
+      },
+      onClose: () => undefined,
+      onTaskError: undefined,
+    });
+    const mirror = vi.fn(async (_task: Task) => undefined);
+
+    await mirrorTask(task, [mirror]);
+    const outcome = await Promise.race([
+      Promise.all(kept).then(() => "settled"),
+      new Promise((resolve) => setTimeout(() => resolve("stranded"), 50)),
+    ]);
+
+    expect(outcome).toBe("settled");
+    expect(mirror).toHaveBeenCalledExactlyOnceWith(task);
   });
 });
 
@@ -87,7 +133,7 @@ describe("mirrorTask", () => {
     const latest = { ...task, status: "done" as const };
 
     await mirrorTask(task, [mirror], async () => latest);
-    await request.scheduled[0]!();
+    await request.handed[0];
 
     expect(mirror).toHaveBeenCalledExactlyOnceWith(latest);
   });

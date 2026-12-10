@@ -52,6 +52,9 @@ const createdBody = (stateType: string) => ({
   },
 });
 
+const MAY_EXIST =
+  "The issue may already exist in Linear. If it does, delete it there, because AgencyOS creates another issue on the first save of this Task more than 5 minutes after this attempt.";
+
 const setup = async (overrides: Partial<Task> = {}) => {
   const tasks = createInMemoryTaskRepository();
   const syncLogs = createInMemorySyncLogRepository();
@@ -188,7 +191,7 @@ describe("syncTaskToLinear", () => {
       taskId: task.id,
       direction: "outbound",
       outcome: "error",
-      message: expect.stringMatching(/^Could not create the Linear issue: Tracker mirror \(Linear\) request failed \(500\)/),
+      message: `Could not create the Linear issue: Tracker mirror (Linear) request failed (500): Internal server error. ${MAY_EXIST}`,
       details: { outcome: "unknown", status: 500 },
     });
     expect(JSON.stringify(log)).not.toContain("test-token");
@@ -209,8 +212,7 @@ describe("syncTaskToLinear", () => {
     const [log] = await syncLogs.listByTenant("tenant-a");
     expect(log).toMatchObject({
       outcome: "error",
-      message:
-        'Could not create the Linear issue: Linear saved issue ENG-123, but its status is of type "canceled", which AgencyOS does not mirror.',
+      message: `Could not create the Linear issue: Linear saved issue ENG-123, but its status is of type "canceled", which AgencyOS does not mirror. ${MAY_EXIST}`,
       details: { outcome: "unknown" },
     });
   });
@@ -250,7 +252,7 @@ describe("syncTaskToLinear", () => {
     const [log] = await syncLogs.listByTenant("tenant-a");
     expect(log).toMatchObject({
       outcome: "error",
-      message: "Could not create the Linear issue: an unexpected error stopped the sync.",
+      message: `Could not create the Linear issue: an unexpected error stopped the sync. ${MAY_EXIST}`,
       details: { error: "TypeError" },
     });
     expect(JSON.stringify(log)).not.toContain("secret");
@@ -411,6 +413,25 @@ describe("syncTaskToLinear when the linked issue is gone", () => {
     ]);
   });
 
+  it("warns that the replacement may exist when Linear may have created it", async () => {
+    const linear = createUuidLinearClient();
+    linear.client.createIssue = async () => {
+      throw new LinearClientError("Linear did not answer within 10000ms", { outcome: "unknown" });
+    };
+    const { tasks, syncLogs, task } = await setup({ linearIssueId: ISSUE_ID });
+
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client })(task);
+
+    expect(result).toEqual({ status: "failed", task });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([
+      expect.objectContaining({
+        outcome: "error",
+        linearIssueId: ISSUE_ID,
+        message: `Linear issue ${ISSUE_ID} no longer exists, and a new issue could not be created: Linear did not answer within 10000ms. ${MAY_EXIST}`,
+      }),
+    ]);
+  });
+
   it("does not replace an issue for any other failure", async () => {
     const createIssue = vi.fn(async (): Promise<LinearIssue> => {
       throw new Error("not called");
@@ -493,6 +514,11 @@ describe("syncTaskToLinear when saves race", () => {
     const { tasks, syncLogs, task } = await setup();
     const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
     expect((await sync(task)).status).toBe("failed");
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([
+      expect.objectContaining({
+        message: "Could not create the Linear issue: Linear refused issueCreate: Team not found.",
+      }),
+    ]);
 
     linear.client.createIssue = create;
     const retry = await sync(task);
@@ -524,7 +550,11 @@ describe("syncTaskToLinear when saves race", () => {
     expect(second).toEqual({ status: "superseded", task });
     expect(creates).toBe(1);
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([
-      expect.objectContaining({ outcome: "error", details: expect.objectContaining({ outcome: "unknown" }) }),
+      expect.objectContaining({
+        outcome: "error",
+        message: `Could not create the Linear issue: Linear request failed (502). ${MAY_EXIST}`,
+        details: expect.objectContaining({ outcome: "unknown" }),
+      }),
     ]);
   });
 });

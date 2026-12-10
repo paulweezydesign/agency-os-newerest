@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { findIntegrationError } from "@/lib/integrations/errors";
 import { sanitizeProviderText } from "@/lib/integrations/http";
 import type { Task } from "@/lib/tasks/schemas";
-import type { TaskRepository } from "@/lib/tasks/task-repository";
+import {
+  TRACKER_LINK_CLAIM_TTL_MS,
+  type TaskRepository,
+} from "@/lib/tasks/task-repository";
 import {
   LinearClientError,
   LinearIssueNotFoundError,
@@ -83,6 +86,19 @@ const failureMessage = (error: unknown): string =>
 /** Only a failure Linear reports as not carried out leaves no issue behind. */
 const mayHaveCreated = (error: unknown): boolean =>
   findIntegrationError(error)?.outcome !== "not_performed";
+
+/**
+ * Why a create failed, for the sync log. When the issue may exist anyway, the
+ * claim on the Task is kept until it expires, and the first save after that
+ * creates another issue, so the entry says so.
+ */
+const createFailureMessage = (prefix: string, error: unknown): string => {
+  const reason = failureMessage(error);
+  if (!mayHaveCreated(error)) return `${prefix}: ${reason}`;
+  const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  const minutes = TRACKER_LINK_CLAIM_TTL_MS / 60_000;
+  return `${prefix}: ${sentence} The issue may already exist in Linear. If it does, delete it there, because AgencyOS creates another issue on the first save of this Task more than ${minutes} minutes after this attempt.`;
+};
 
 const sameIssue = (left: LinearOutboundIssue, right: LinearOutboundIssue): boolean =>
   left.title === right.title &&
@@ -210,9 +226,12 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
       await log({
         ...(replaced ? { linearIssueId: replaced } : {}),
         outcome: "error",
-        message: replaced
-          ? `Linear issue ${replaced} no longer exists, and a new issue could not be created: ${failureMessage(error)}`
-          : `Could not create the Linear issue: ${failureMessage(error)}`,
+        message: createFailureMessage(
+          replaced
+            ? `Linear issue ${replaced} no longer exists, and a new issue could not be created`
+            : "Could not create the Linear issue",
+          error,
+        ),
         details: { ...failureDetails(error), mapped },
       });
       return { status: "failed", task };

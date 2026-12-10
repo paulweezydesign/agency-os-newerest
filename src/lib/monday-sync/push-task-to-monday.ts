@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { findIntegrationError } from "@/lib/integrations/errors";
 import type { Task } from "@/lib/tasks/schemas";
-import type { TaskRepository } from "@/lib/tasks/task-repository";
+import {
+  TRACKER_LINK_CLAIM_TTL_MS,
+  type TaskRepository,
+} from "@/lib/tasks/task-repository";
 import { mapAgencyTaskToMonday, type MondayOutboundItem } from "./map-task";
 import {
   MondayClientError,
@@ -94,6 +97,19 @@ const isDeletedItem = (error: unknown): boolean => {
 /** Only a failure Monday.com reports as not carried out leaves no item behind. */
 const mayHaveCreated = (error: unknown): boolean =>
   findIntegrationError(error)?.outcome !== "not_performed";
+
+/**
+ * Why a create failed, for the sync log. When the item may exist anyway, the
+ * claim on the Task is kept until it expires, and the first save after that
+ * creates another item, so the entry says so.
+ */
+const createFailureMessage = (prefix: string, error: unknown): string => {
+  const reason = failureMessage(error);
+  if (!mayHaveCreated(error)) return `${prefix}: ${reason}`;
+  const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  const minutes = TRACKER_LINK_CLAIM_TTL_MS / 60_000;
+  return `${prefix}: ${sentence} The item may already exist in Monday.com. If it does, delete it there, because AgencyOS creates another item on the first save of this Task more than ${minutes} minutes after this attempt.`;
+};
 
 const sameItem = (left: MondayOutboundItem, right: MondayOutboundItem): boolean =>
   left.title === right.title &&
@@ -200,9 +216,12 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
       await log({
         ...(replaced ? { mondayItemId: replaced } : {}),
         outcome: "error",
-        message: replaced
-          ? `Monday.com item ${replaced} no longer exists, and a new item could not be created: ${failureMessage(error)}`
-          : `Could not create the Monday.com item: ${failureMessage(error)}`,
+        message: createFailureMessage(
+          replaced
+            ? `Monday.com item ${replaced} no longer exists, and a new item could not be created`
+            : "Could not create the Monday.com item",
+          error,
+        ),
         details: { ...failureDetails(error), mapped },
       });
       return { status: "failed", task };
