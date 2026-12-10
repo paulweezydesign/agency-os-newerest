@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Owns:** `src/lib/linear/linear-client.ts`, `linear-http-client.ts`, `linear-http-client.test.ts`, `linear-client.fake.ts`, `get-linear-client.ts`, and the fake's import lines in `src/lib/linear/push-task-to-linear.test.ts` and `with-linear-task-sync.test.ts`. Do not change the runtime, sync log, webhook or mapping files; a later package owns them.
+**Owns:** `src/lib/linear/linear-client.ts`, `linear-http-client.ts`, `linear-http-client.test.ts`, `linear-client.fake.ts`, `get-linear-client.ts`, and the fake's import lines in `src/lib/linear/push-task-to-linear.test.ts` and `with-linear-task-sync.test.ts`. Also the single import line in `get-linear-runtime.ts` that names the in-memory client: point it at the new `.fake` file so the tree still compiles. That is a stop-gap; the mirroring package replaces it with the real factory. Change nothing else in the runtime, sync log, webhook or mapping files.
 
 - `createIssue` and `updateIssue` in the team `LINEAR_TEAM_ID`. Status maps to the team's workflow state of the matching type (`unstarted`, `started`, `completed`); look the states up once per client.
 - Assignee is an AgencyOS name. Assign the issue only when it matches exactly one Linear user by name, display name or email, ignoring case. Otherwise leave the Linear assignee alone. A `null` assignee unassigns.

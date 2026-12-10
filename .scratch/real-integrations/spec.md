@@ -70,6 +70,7 @@ Per service directory `src/lib/<dir>/`:
 - **Retries.** Reads retry automatically. A write is `retry: "safe"` only when it carries an idempotency key the provider documents; otherwise leave the default.
 - **Provider-level failures inside a 2xx** (Slack `ok: false`, GraphQL `errors`) are turned into the client error class with `outcome: "not_performed"` unless the provider documents otherwise.
 - **`verify<Name>Connection`** makes one read-only identity call (for example Slack `auth.test`) and returns `{ account: string }`. It must not send, create or bill anything. Where every call is billed (Exa), return `{ account }` only if the provider documents a free identity endpoint; otherwise export nothing and say so in the report.
+- **Test-only helpers** (contract suites shared by an in-memory and a Mongoose repository, scripted fetch) live in a `testing/` directory. Runtime code never imports from one.
 - **Official documentation is the source of truth** for endpoints, headers, body encoding, response and error shapes, idempotency and limits. Fetch it; do not rely on memory. Put the documentation URL in a comment above each call.
 
 Reading documentation from the sandbox:

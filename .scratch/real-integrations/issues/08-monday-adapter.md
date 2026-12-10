@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-**Owns:** `src/lib/monday-sync/monday-client.ts`, `monday-http-client.ts`, `monday-http-client.test.ts`, `monday-client.fake.ts`, `get-monday-client.ts`, and the fake's import lines in `src/lib/monday-sync/push-task-to-monday.test.ts` and `with-monday-task-sync.test.ts`. Do not change the runtime, sync log, webhook or mapping files; a later package owns them.
+**Owns:** `src/lib/monday-sync/monday-client.ts`, `monday-http-client.ts`, `monday-http-client.test.ts`, `monday-client.fake.ts`, `get-monday-client.ts`, and the fake's import lines in `src/lib/monday-sync/push-task-to-monday.test.ts` and `with-monday-task-sync.test.ts`. Also the single import line in `get-monday-runtime.ts` that names the in-memory client: point it at the new `.fake` file so the tree still compiles. That is a stop-gap; the mirroring package replaces it with the real factory. Change nothing else in the runtime, sync log, webhook or mapping files.
 
 - `createItem` and `updateItem` on board `MONDAY_BOARD_ID`, with the API version header Monday documents.
 - Status goes to the status column (`MONDAY_STATUS_COLUMN_ID`, default `status`) using the labels in `MONDAY_STATUS_LABEL_TODO`, `_IN_PROGRESS` and `_DONE` (defaults `Not started`, `Working on it`, `Done`).
