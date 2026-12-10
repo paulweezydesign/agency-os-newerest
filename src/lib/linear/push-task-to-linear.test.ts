@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { createInMemoryLinearClient } from "./linear-client";
+import { createInMemoryLinearClient } from "./linear-client.fake";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { pushTaskToLinear, syncTaskToLinear } from "./push-task-to-linear";
 

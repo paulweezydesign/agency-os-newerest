@@ -7,7 +7,7 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
-import { createInMemoryLinearClient } from "./linear-client";
+import { createInMemoryLinearClient } from "./linear-client.fake";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { syncTaskToLinear } from "./push-task-to-linear";
 import { withLinearTaskSync } from "./with-linear-task-sync";
