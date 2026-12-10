@@ -125,11 +125,12 @@ Each has a ticket in `issues/`. A package owns the files its ticket lists and ed
 | 11 | UAT checklists in MongoDB | foundation |
 | 12 | Knowledge base: OpenAI embeddings and MongoDB | 04 |
 | 13 | Policy gate effects | 01, 02, 05 |
-| 14 | Stripe webhook and Deposit records | 13 |
-| 15 | Linear mirroring and webhook | 02, 07, 14 |
+| 14 | Stripe webhook and Deposit records | 13, 15 |
+| 15 | Linear mirroring and webhook, webhook event ledger | 02, 07 |
 | 16 | Monday.com mirroring and webhook | 08, 15 |
-| 17 | Connections page and approval queue | 13 and every adapter |
+| 17 | Connections page | every adapter |
 | 18 | Guard test, seed and demo scripts, documentation | all |
+| 19 | Approval queue and Deposit display | 13 |
 
 ## Checks
 

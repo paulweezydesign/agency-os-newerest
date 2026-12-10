@@ -2,7 +2,7 @@
 
 **What to build:** The rule is enforced and written down.
 
-**Blocked by:** all other packages
+**Blocked by:** all other packages (01–17, 19)
 
 **Status:** ready-for-agent
 
