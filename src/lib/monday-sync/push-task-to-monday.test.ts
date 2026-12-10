@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { createInMemoryMondayClient } from "./monday-client";
+import { createInMemoryMondayClient } from "./monday-client.fake";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { pushTaskToMonday, syncTaskToMonday } from "./push-task-to-monday";
 

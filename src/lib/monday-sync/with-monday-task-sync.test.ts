@@ -7,7 +7,7 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
-import { createInMemoryMondayClient } from "./monday-client";
+import { createInMemoryMondayClient } from "./monday-client.fake";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { syncTaskToMonday } from "./push-task-to-monday";
 import { withMondayTaskSync } from "./with-monday-task-sync";
