@@ -10,7 +10,7 @@
 
 - `get-monday-runtime.ts` uses `getMondayClient()` and `getSlackNotifier`.
 - Outbound mirroring is fail-open. A provider failure is written to the sync log with a new outcome `error` and the Task save still succeeds. When Monday is not connected, nothing is mirrored and nothing is logged.
-- Answer Monday's challenge request, and verify the token Monday signs with the app's signing secret on every event.
+- Answer Monday's challenge request, and verify the token Monday signs with the app's signing secret on every event. Monday's documentation says only that "some" webhook requests carry a JWT (https://developer.monday.com/api-reference/reference/webhooks). Establish which webhooks are signed: if a webhook created on a board without an app is not signed, the route must still refuse unsigned events, and the documentation in package 18 must tell the owner how to create a signed one. Never accept an unsigned event.
 - `get-task-service.ts` mirrors to each tracker that is connected: none, either, or both.
 - The webhook route answers 503 when its secret is not set, refuses a bad or stale signature before parsing, de-duplicates through the event ledger, and applies only the fields that changed in Monday. A status with no AgencyOS equivalent is logged as a conflict and changes nothing. A title or description edit is logged as `rejected-field`, as today.
 - Applying an inbound change must not push back to Monday.
