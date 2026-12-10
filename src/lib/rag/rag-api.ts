@@ -1,6 +1,10 @@
 import { ZodError } from "zod";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
+import {
+  IntegrationError,
+  IntegrationNotConfiguredError,
+} from "@/lib/integrations/errors";
 import type { KnowledgeBase, KnowledgeDocument } from "./knowledge-base";
 import {
   ingestDocumentInputSchema,
@@ -12,7 +16,21 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 502 | 503; body: ErrorBody };
+
+// Integration messages name the service and never carry a credential.
+const toFailure = (error: unknown): ApiResult<never> => {
+  if (error instanceof ZodError) {
+    return { status: 400, body: { error: "Invalid request" } };
+  }
+  if (error instanceof IntegrationNotConfiguredError) {
+    return { status: 503, body: { error: error.message } };
+  }
+  if (error instanceof IntegrationError) {
+    return { status: 502, body: { error: error.message } };
+  }
+  throw error;
+};
 
 const toAuthError = (
   status: "unauthenticated" | "forbidden",
@@ -61,10 +79,7 @@ export const handleIngestDocument = async (input: {
       body: { id: doc.id, sourceId: doc.sourceId, title: doc.title },
     };
   } catch (error) {
-    if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
-    }
-    throw error;
+    return toFailure(error);
   }
 };
 
@@ -95,9 +110,6 @@ export const handleQueryKnowledge = async (input: {
     );
     return { status: 200, body: result };
   } catch (error) {
-    if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
-    }
-    throw error;
+    return toFailure(error);
   }
 };

@@ -33,10 +33,10 @@ describe("seed teammate agents", () => {
       "@/lib/exa/exa-client.fake"
     );
     const { createHashEmbeddingClient } = await import(
-      "@/lib/rag/embeddings"
+      "@/lib/rag/embeddings.fake"
     );
     const { createInMemoryKnowledgeBase } = await import(
-      "@/lib/rag/knowledge-base"
+      "@/lib/rag/knowledge-base.fake"
     );
 
     const agent = createTeammateAgent("research", {
