@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { IntegrationNotConfiguredError } from "@/lib/integrations/errors";
 import {
   parseFigmaFileKey,
   type FigmaClient,
@@ -153,7 +154,9 @@ export const createDesignReviewService = (deps: {
 
         // The cause lets findIntegrationError tell "not connected" from a refusal.
         throw new FigmaAttachError(
-          `Failed to attach Figma file: ${message.replace(/\.$/, "")}. Fix the link or token and retry.`,
+          error instanceof IntegrationNotConfiguredError
+            ? `Failed to attach Figma file: ${message}`
+            : `Failed to attach Figma file: ${message.replace(/\.$/, "")}. Fix the link or token and retry.`,
           { cause: error },
         );
       }

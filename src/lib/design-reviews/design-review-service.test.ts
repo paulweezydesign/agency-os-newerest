@@ -271,7 +271,7 @@ describe("design review service", () => {
 
     expect(error).toBeInstanceOf(FigmaAttachError);
     expect((error as FigmaAttachError).message).toBe(
-      "Failed to attach Figma file: Figma deep-link is not connected. Set FIGMA_ACCESS_TOKEN in the server environment. Fix the link or token and retry.",
+      "Failed to attach Figma file: Figma deep-link is not connected. Set FIGMA_ACCESS_TOKEN in the server environment.",
     );
     expect(findIntegrationError(error)).toBeInstanceOf(
       IntegrationNotConfiguredError,

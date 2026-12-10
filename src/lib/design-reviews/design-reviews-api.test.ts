@@ -5,7 +5,9 @@ import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
+import { FigmaClientError, type FigmaClient } from "@/lib/figma/figma-client";
 import { createInMemoryFigmaClient } from "@/lib/figma/figma-client.fake";
+import { notConfiguredError } from "@/lib/integrations/registry";
 import { createInMemoryDesignReviewRepository } from "./design-review-repository";
 import { createDesignReviewService } from "./design-review-service";
 import {
@@ -13,7 +15,7 @@ import {
   handleDecideDesignReview,
 } from "./design-reviews-api";
 
-const setup = async () => {
+const setup = async (figmaOverride?: FigmaClient) => {
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
     createInMemoryProjectRepository(),
@@ -25,7 +27,7 @@ const setup = async () => {
   const service = createDesignReviewService({
     reviews: createInMemoryDesignReviewRepository(),
     projects,
-    figma,
+    figma: figmaOverride ?? figma,
   });
   await clients.create({
     tenantId: "tenant-default",
@@ -163,5 +165,62 @@ describe("design-reviews-api", () => {
     if (decided.status === 200) {
       expect(decided.body.status).toBe("rejected");
     }
+  });
+
+  const operator = {
+    user: { id: "user-operator", role: "agent-operator", tenantId: "tenant-default" },
+  };
+
+  it("answers 503 while Figma is not connected", async () => {
+    const { service, project } = await setup({
+      getFile: async () => {
+        throw notConfiguredError("figma", {});
+      },
+    });
+
+    const created = await handleCreateDesignReview({
+      session: operator,
+      service,
+      projectId: project.id,
+      body: { title: "Hero", figmaUrl: "https://www.figma.com/file/AbCdEf123/Hero" },
+    });
+
+    expect(created).toEqual({
+      status: 503,
+      body: {
+        error:
+          "Failed to attach Figma file: Figma deep-link is not connected. Set FIGMA_ACCESS_TOKEN in the server environment.",
+      },
+    });
+  });
+
+  it("answers 400 when Figma refuses the file or the link is not a Figma file", async () => {
+    const { service, project } = await setup({
+      getFile: async () => {
+        throw new FigmaClientError("Figma deep-link request failed (404): Not found", { status: 404 });
+      },
+    });
+
+    const refused = await handleCreateDesignReview({
+      session: operator,
+      service,
+      projectId: project.id,
+      body: { title: "Hero", figmaUrl: "https://www.figma.com/file/AbCdEf123/Hero" },
+    });
+    expect(refused).toMatchObject({
+      status: 400,
+      body: { error: expect.stringContaining("request failed (404)") },
+    });
+
+    const invalid = await handleCreateDesignReview({
+      session: operator,
+      service,
+      projectId: project.id,
+      body: { title: "Hero", figmaUrl: "https://www.figma.com/" },
+    });
+    expect(invalid).toMatchObject({
+      status: 400,
+      body: { error: expect.stringContaining("Invalid Figma URL") },
+    });
   });
 });
