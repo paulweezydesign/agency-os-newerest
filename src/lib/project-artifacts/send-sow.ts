@@ -2,9 +2,9 @@ import type { PolicyGateService } from "@/lib/policy-gates/policy-gate-service";
 import type { PolicyGate } from "@/lib/policy-gates/schemas";
 
 /**
- * Queues a SOW send behind the policy gate. Does not deliver to the Client
- * until an operator approves; approve runs the existing demo effect for
- * `sow_send` (no real email).
+ * Queues a SOW send behind the policy gate. Nothing reaches the Client until
+ * an Agent operator approves; approving emails the SOW through Resend to the
+ * Client's contact email.
  */
 export const requestSowSendGate = (input: {
   policyGates: Pick<PolicyGateService, "request">;

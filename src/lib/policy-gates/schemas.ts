@@ -14,6 +14,13 @@ export const policyGateStatusSchema = z.enum([
 
 export const policyGatePayloadSchema = z.record(z.string(), z.unknown());
 
+/** What the provider returned for a performed effect: a Resend email id, or a Stripe Checkout Session id and link. */
+export const policyGateEffectReferenceSchema = z.object({
+  provider: z.enum(["resend", "stripe"]),
+  id: z.string().min(1),
+  url: z.string().min(1).optional(),
+});
+
 export const policyGateSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -31,6 +38,7 @@ export const policyGateSchema = z.object({
   requestKey: z.string().min(1).optional(),
   effectStatus: z.enum(["idle", "running", "succeeded", "failed", "unknown"]).optional(),
   effectError: z.string().optional(),
+  effectReference: policyGateEffectReferenceSchema.optional(),
   effectReceipt: z.object({
     key: z.string(),
     mode: z.literal("dry-run"),
@@ -55,6 +63,9 @@ export const decidePolicyGateInputSchema = z.object({
 export type PolicyGateActionType = z.infer<typeof policyGateActionTypeSchema>;
 export type PolicyGateStatus = z.infer<typeof policyGateStatusSchema>;
 export type PolicyGate = z.infer<typeof policyGateSchema>;
+export type PolicyGateEffectReference = z.infer<
+  typeof policyGateEffectReferenceSchema
+>;
 export type RequestPolicyGateInput = z.infer<
   typeof requestPolicyGateInputSchema
 >;

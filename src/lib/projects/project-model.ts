@@ -8,6 +8,8 @@ const projectSchema = new Schema(
     budget: { type: Number, required: true, min: 0 },
     spend: { type: Number, required: true, min: 0, default: 0 },
     depositTotal: { type: Number, required: true, min: 0, default: 0 },
+    /** The Checkout Sessions already added to depositTotal, so none is added twice. */
+    creditedDepositSessionIds: { type: [String], default: [] },
     timelineStart: { type: String, required: true },
     timelineEnd: { type: String, required: true },
     githubRepo: { type: String, required: false, default: null },

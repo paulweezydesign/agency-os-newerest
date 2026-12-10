@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { IntegrationNotConfiguredError } from "@/lib/integrations/errors";
 import {
-  FigmaClientError,
   parseFigmaFileKey,
   type FigmaClient,
 } from "@/lib/figma/figma-client";
-import { withRetry } from "@/lib/http/with-retry";
 import {
   ProjectNotFoundError,
   type ProjectService,
@@ -33,8 +32,8 @@ export class DesignReviewStateError extends Error {
 }
 
 export class FigmaAttachError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "FigmaAttachError";
   }
 }
@@ -66,6 +65,29 @@ export type DesignReviewService = {
     annotation?: string;
     decidedBy: string;
   }) => Promise<DesignReview>;
+};
+
+// The compare-and-set update in the repository only applies from these.
+const undecided = ["pending", "annotated"] as const;
+
+const assertUndecided = (review: DesignReview, message: string) => {
+  if (!undecided.some((status) => status === review.status)) {
+    throw new DesignReviewStateError(message);
+  }
+};
+
+// The update matched nothing: either the review is gone or another request
+// moved it on between the read and the write.
+const readAfterMiss = async (
+  reviews: DesignReviewRepository,
+  tenantId: string,
+  reviewId: string,
+): Promise<DesignReview> => {
+  const current = await reviews.getByTenantAndId(tenantId, reviewId);
+  if (!current) {
+    throw new DesignReviewNotFoundError();
+  }
+  return current;
 };
 
 export const createDesignReviewService = (deps: {
@@ -100,16 +122,8 @@ export const createDesignReviewService = (deps: {
 
       try {
         figmaFileKey = parseFigmaFileKey(figmaUrl);
-        const file = await withRetry(
-          () => deps.figma!.getFile({ fileKey: figmaFileKey! }),
-          {
-            retries: 2,
-            timeoutMs: 5_000,
-            shouldRetry: (error) =>
-              error instanceof FigmaClientError &&
-              /unavailable|rate limit|timeout/i.test(error.message),
-          },
-        );
+        // The Figma client sets its own deadline and retries (ADR-0007).
+        const file = await deps.figma.getFile({ fileKey: figmaFileKey });
         figmaFileName = file.name;
         assetUrl ??= figmaUrl;
 
@@ -125,9 +139,7 @@ export const createDesignReviewService = (deps: {
         });
       } catch (error) {
         const message =
-          error instanceof FigmaClientError || error instanceof Error
-            ? error.message
-            : "Unknown Figma error";
+          error instanceof Error ? error.message : "Unknown Figma error";
 
         await deps.actionLogs?.append({
           tenantId,
@@ -140,8 +152,12 @@ export const createDesignReviewService = (deps: {
           correlationId,
         });
 
+        // The cause lets findIntegrationError tell "not connected" from a refusal.
         throw new FigmaAttachError(
-          `Failed to attach Figma file: ${message}. Fix the link or token and retry.`,
+          error instanceof IntegrationNotConfiguredError
+            ? `Failed to attach Figma file: ${message}`
+            : `Failed to attach Figma file: ${message.replace(/\.$/, "")}. Fix the link or token and retry.`,
+          { cause: error },
         );
       }
     }
@@ -169,18 +185,17 @@ export const createDesignReviewService = (deps: {
     if (!existing) {
       throw new DesignReviewNotFoundError();
     }
-    if (existing.status === "approved" || existing.status === "rejected") {
-      throw new DesignReviewStateError(
-        `Cannot annotate a ${existing.status} review`,
-      );
-    }
+    assertUndecided(existing, `Cannot annotate a ${existing.status} review`);
 
-    const updated = await deps.reviews.update(tenantId, reviewId, {
+    const updated = await deps.reviews.update(tenantId, reviewId, undecided, {
       status: "annotated",
       annotation: parsed.annotation,
     });
     if (!updated) {
-      throw new DesignReviewNotFoundError();
+      const current = await readAfterMiss(deps.reviews, tenantId, reviewId);
+      throw new DesignReviewStateError(
+        `Cannot annotate a ${current.status} review`,
+      );
     }
     return updated;
   },
@@ -194,20 +209,19 @@ export const createDesignReviewService = (deps: {
     if (!existing || existing.projectId !== projectId) {
       throw new DesignReviewNotFoundError();
     }
-    if (existing.status === "approved" || existing.status === "rejected") {
-      throw new DesignReviewStateError(
-        `Review already ${existing.status}`,
-      );
-    }
+    assertUndecided(existing, `Review already ${existing.status}`);
 
-    const updated = await deps.reviews.update(tenantId, reviewId, {
+    // An absent annotation keeps the stored one, including one written
+    // after the read above.
+    const updated = await deps.reviews.update(tenantId, reviewId, undecided, {
       status: parsed.decision === "approve" ? "approved" : "rejected",
-      annotation: parsed.annotation ?? existing.annotation,
+      annotation: parsed.annotation,
       decidedBy,
       decidedAt: new Date().toISOString(),
     });
     if (!updated) {
-      throw new DesignReviewNotFoundError();
+      const current = await readAfterMiss(deps.reviews, tenantId, reviewId);
+      throw new DesignReviewStateError(`Review already ${current.status}`);
     }
     return updated;
   },

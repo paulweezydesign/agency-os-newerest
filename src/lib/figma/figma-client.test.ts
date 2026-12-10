@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  createInMemoryFigmaClient,
-  FigmaClientError,
-  parseFigmaFileKey,
-} from "./figma-client";
+import { FigmaClientError, parseFigmaFileKey } from "./figma-client";
+import { createInMemoryFigmaClient } from "./figma-client.fake";
 
 describe("parseFigmaFileKey", () => {
   it("extracts keys from file and design URLs", () => {

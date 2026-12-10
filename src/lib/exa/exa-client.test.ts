@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createInMemoryExaClient, ExaClientError } from "./exa-client";
+import { IntegrationError } from "@/lib/integrations/errors";
+import { ExaClientError } from "./exa-client";
+import { createInMemoryExaClient } from "./exa-client.fake";
 
 describe("createInMemoryExaClient", () => {
   it("returns seeded results and records queries", async () => {
@@ -23,5 +25,20 @@ describe("createInMemoryExaClient", () => {
     await expect(exa.search({ query: "   " })).rejects.toBeInstanceOf(
       ExaClientError,
     );
+  });
+});
+
+describe("ExaClientError", () => {
+  it("is an integration error for Exa that defaults to not performed", () => {
+    const error = new ExaClientError("query is required");
+
+    expect(error).toBeInstanceOf(IntegrationError);
+    expect(error).toMatchObject({
+      name: "ExaClientError",
+      message: "query is required",
+      service: "exa",
+      outcome: "not_performed",
+      retryable: false,
+    });
   });
 });

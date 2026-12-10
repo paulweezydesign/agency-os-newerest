@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { copyDemoSource, browserLaunchOptions, cleanupRuntime, stopApp, ownedProcessGroup, bounded } from "../../../scripts/workflow-demo/lifecycle.mjs";
 
-describe("demo lifecycle regressions", () => {
+// These tests copy real files and spawn real processes. Under a busy CI runner
+// a 15 ms copy has stalled past vitest's 5 s default, so allow more time.
+describe("demo lifecycle regressions", { timeout: 30_000 }, () => {
   it("copies tracked inputs without generated declarations, cache or env files", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "demo-copy-test-"));
     const destination = path.join(root, "output");

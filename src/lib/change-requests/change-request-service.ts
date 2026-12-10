@@ -7,6 +7,7 @@ import {
   createChangeRequestInputSchema,
   decideChangeRequestInputSchema,
   type ChangeRequest,
+  type ChangeRequestStatus,
 } from "./schemas";
 
 export class ChangeRequestNotFoundError extends Error {
@@ -46,6 +47,36 @@ export type ChangeRequestService = {
     actorId: string;
     actorRole: "agency" | "client";
   }) => Promise<ChangeRequest>;
+};
+
+type Decision = Pick<
+  Parameters<ChangeRequestService["decide"]>[0],
+  "decision" | "actorRole"
+>;
+
+// The statuses a decision may act on. The repository update expects the same
+// statuses, so a decision that lost a race is refused there as well.
+const actionableStatuses = ({
+  decision,
+  actorRole,
+}: Decision): ChangeRequestStatus[] => {
+  if (decision === "reject") {
+    return ["draft", "pending_agency", "pending_client"];
+  }
+  return [actorRole === "agency" ? "pending_agency" : "pending_client"];
+};
+
+const assertActionable = (status: ChangeRequestStatus, decision: Decision) => {
+  if (status === "approved" || status === "rejected") {
+    throw new ChangeRequestStateError(`Already ${status}`);
+  }
+  if (!actionableStatuses(decision).includes(status)) {
+    throw new ChangeRequestStateError(
+      decision.actorRole === "agency"
+        ? "Agency can only approve when pending_agency"
+        : "Client can only approve when pending_client",
+    );
+  }
 };
 
 export const createChangeRequestService = (deps: {
@@ -88,76 +119,41 @@ export const createChangeRequestService = (deps: {
     actorRole,
   }) => {
     decideChangeRequestInputSchema.parse({ decision });
-    const existing = await deps.changeRequests.getByTenantAndId(
-      tenantId,
-      changeRequestId,
-    );
-    // Check the authorized URL project before any state validation or mutation.
-    if (!existing || existing.projectId !== projectId) {
-      throw new ChangeRequestNotFoundError();
-    }
 
-    if (existing.status === "approved" || existing.status === "rejected") {
-      throw new ChangeRequestStateError(`Already ${existing.status}`);
-    }
-
-    if (decision === "reject") {
-      const updated = await deps.changeRequests.update(
+    const assertDecidable = async () => {
+      const existing = await deps.changeRequests.getByTenantAndId(
         tenantId,
         changeRequestId,
-        {
-          status: "rejected",
-          decidedAt: new Date().toISOString(),
-          ...(actorRole === "agency"
-            ? { agencyApprovedBy: actorId }
-            : { clientApprovedBy: actorId }),
-        },
       );
-      if (!updated) {
+      // Check the authorized URL project before any state validation or mutation.
+      if (!existing || existing.projectId !== projectId) {
         throw new ChangeRequestNotFoundError();
       }
-      return updated;
-    }
+      assertActionable(existing.status, { decision, actorRole });
+    };
 
-    if (actorRole === "agency") {
-      if (existing.status !== "pending_agency") {
-        throw new ChangeRequestStateError(
-          "Agency can only approve when pending_agency",
-        );
-      }
-      const updated = await deps.changeRequests.update(
-        tenantId,
-        changeRequestId,
-        {
-          status: "approved",
-          agencyApprovedBy: actorId,
-          decidedAt: new Date().toISOString(),
-        },
-      );
-      if (!updated) {
-        throw new ChangeRequestNotFoundError();
-      }
-      return updated;
-    }
-
-    if (existing.status !== "pending_client") {
-      throw new ChangeRequestStateError(
-        "Client can only approve when pending_client",
-      );
-    }
-
+    await assertDecidable();
     const updated = await deps.changeRequests.update(
       tenantId,
       changeRequestId,
+      { projectId, status: actionableStatuses({ decision, actorRole }) },
       {
-        status: "approved",
-        clientApprovedBy: actorId,
+        status: decision === "approve" ? "approved" : "rejected",
         decidedAt: new Date().toISOString(),
+        ...(actorRole === "agency"
+          ? { agencyApprovedBy: actorId }
+          : { clientApprovedBy: actorId }),
       },
     );
-    if (!updated) {
-      throw new ChangeRequestNotFoundError();
+    if (updated) {
+      return updated;
     }
-    return updated;
+
+    // The update matched nothing, so the request was decided or removed after
+    // the check above. Report what is stored now, as a later caller would see it.
+    await assertDecidable();
+    throw new ChangeRequestStateError(
+      "Change request changed during the decision; try again",
+    );
   },
 });

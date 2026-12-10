@@ -33,11 +33,21 @@ export const bindGithubRepoInputSchema = z.object({
     .regex(
       /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
       "GitHub repo must be owner/name",
+    )
+    .refine(
+      (repo) => repo.split("/").every((segment) => segment !== "." && segment !== ".."),
+      "GitHub repo must be owner/name",
     ),
 });
 
 export const recordProjectSpendInputSchema = z.object({
   amount: z.coerce.number().positive("Spend amount must be greater than zero"),
+});
+
+/** A paid Checkout Session credited to a Project, in US dollars. */
+export const creditDepositInputSchema = z.object({
+  sessionId: z.string().min(1),
+  amount: z.number().positive().finite(),
 });
 
 export const budgetAlertSchema = z.object({
@@ -57,3 +67,4 @@ export type RecordProjectSpendInput = z.infer<
   typeof recordProjectSpendInputSchema
 >;
 export type BudgetAlert = z.infer<typeof budgetAlertSchema>;
+export type CreditDepositInput = z.infer<typeof creditDepositInputSchema>;

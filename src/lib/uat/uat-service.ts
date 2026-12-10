@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   ProjectNotFoundError,
   type ProjectService,
@@ -8,6 +7,7 @@ import {
   createUatChecklistInputSchema,
   type UatChecklist,
 } from "./schemas";
+import type { UatRepository } from "./uat-repository";
 
 export class UatChecklistNotFoundError extends Error {
   constructor(message = "UAT checklist not found") {
@@ -46,72 +46,78 @@ export type UatService = {
   }) => Promise<UatChecklist>;
 };
 
-export const createInMemoryUatService = (deps: {
+export const createUatService = (deps: {
+  checklists: UatRepository;
   projects: Pick<ProjectService, "get">;
-}): UatService => {
-  const byProject = new Map<string, UatChecklist>();
-  const key = (tenantId: string, projectId: string) =>
-    `${tenantId}:${projectId}`;
+}): UatService => ({
+  createChecklist: async ({ tenantId, projectId, labels }) => {
+    const parsed = createUatChecklistInputSchema.parse({ labels });
+    const project = await deps.projects.get(tenantId, projectId);
+    if (!project) {
+      throw new ProjectNotFoundError();
+    }
 
-  return {
-    createChecklist: async ({ tenantId, projectId, labels }) => {
-      const parsed = createUatChecklistInputSchema.parse({ labels });
-      const project = await deps.projects.get(tenantId, projectId);
-      if (!project) {
-        throw new ProjectNotFoundError();
-      }
+    const checklist = await deps.checklists.createOrReplaceUnsigned({
+      tenantId,
+      projectId,
+      labels: parsed.labels,
+    });
+    if (!checklist) {
+      throw new UatStateError("Checklist already signed off");
+    }
+    return checklist;
+  },
+  getByProject: (tenantId, projectId) =>
+    deps.checklists.getByTenantAndProject(tenantId, projectId),
+  completeItem: async ({ tenantId, projectId, itemId, actorId }) => {
+    const parsed = completeUatItemInputSchema.parse({ itemId });
+    const completed = await deps.checklists.completeItem(tenantId, projectId, {
+      itemId: parsed.itemId,
+      completedBy: actorId,
+    });
+    if (completed) {
+      return completed;
+    }
 
-      const checklist: UatChecklist = {
-        id: randomUUID(),
-        tenantId,
-        projectId,
-        items: parsed.labels.map((label) => ({
-          id: randomUUID(),
-          label,
-          completed: false,
-        })),
-        createdAt: new Date().toISOString(),
-      };
-      byProject.set(key(tenantId, projectId), checklist);
-      return checklist;
-    },
-    getByProject: async (tenantId, projectId) =>
-      byProject.get(key(tenantId, projectId)) ?? null,
-    completeItem: async ({ tenantId, projectId, itemId, actorId }) => {
-      completeUatItemInputSchema.parse({ itemId });
-      const checklist = byProject.get(key(tenantId, projectId));
-      if (!checklist) {
-        throw new UatChecklistNotFoundError();
-      }
-      if (checklist.signedOffAt) {
-        throw new UatStateError("Checklist already signed off");
-      }
+    // The compare-and-set matched nothing. Read the checklist to say why.
+    const current = await deps.checklists.getByTenantAndProject(
+      tenantId,
+      projectId,
+    );
+    if (!current) {
+      throw new UatChecklistNotFoundError();
+    }
+    if (current.signedOffAt) {
+      throw new UatStateError("Checklist already signed off");
+    }
+    const item = current.items.find((entry) => entry.id === parsed.itemId);
+    if (!item) {
+      throw new UatChecklistNotFoundError("UAT item not found");
+    }
+    if (!item.completed) {
+      throw new UatStateError("UAT item could not be completed");
+    }
+    // The item was already complete. The first completion stands.
+    return current;
+  },
+  signOff: async ({ tenantId, projectId, actorId }) => {
+    const signed = await deps.checklists.signOff(tenantId, projectId, {
+      signedOffBy: actorId,
+    });
+    if (signed) {
+      return signed;
+    }
 
-      const item = checklist.items.find((entry) => entry.id === itemId);
-      if (!item) {
-        throw new UatChecklistNotFoundError("UAT item not found");
-      }
-
-      item.completed = true;
-      item.completedBy = actorId;
-      item.completedAt = new Date().toISOString();
-      return checklist;
-    },
-    signOff: async ({ tenantId, projectId, actorId }) => {
-      const checklist = byProject.get(key(tenantId, projectId));
-      if (!checklist) {
-        throw new UatChecklistNotFoundError();
-      }
-      if (checklist.signedOffAt) {
-        throw new UatStateError("Already signed off");
-      }
-      if (!checklist.items.every((item) => item.completed)) {
-        throw new UatStateError("All UAT items must be completed first");
-      }
-
-      checklist.signedOffAt = new Date().toISOString();
-      checklist.signedOffBy = actorId;
-      return checklist;
-    },
-  };
-};
+    const current = await deps.checklists.getByTenantAndProject(
+      tenantId,
+      projectId,
+    );
+    if (!current) {
+      throw new UatChecklistNotFoundError();
+    }
+    if (current.signedOffAt) {
+      throw new UatStateError("Already signed off");
+    }
+    throw new UatStateError("All UAT items must be completed first");
+  },
+});

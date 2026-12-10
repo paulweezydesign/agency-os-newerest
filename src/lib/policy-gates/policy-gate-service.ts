@@ -1,14 +1,23 @@
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
+import {
+  findIntegrationError,
+  IntegrationNotConfiguredError,
+  type IntegrationError,
+} from "@/lib/integrations/errors";
+import { sanitizeProviderText } from "@/lib/integrations/http";
+import type { IntegrationId } from "@/lib/integrations/registry";
 import type { SlackNotifier } from "@/lib/slack/notify";
 import type { PolicyGateRepository } from "./policy-gate-repository";
 import {
   historicalGateBlockReason,
   decidePolicyGateInputSchema,
+  policyGateEffectReferenceSchema,
   requestPolicyGateInputSchema,
   type PolicyGate,
   type PolicyGateActionType,
+  type PolicyGateEffectReference,
 } from "./schemas";
 
 export class PolicyGateNotFoundError extends Error {
@@ -40,10 +49,47 @@ export class PolicyGateExecutionError extends Error {
   }
 }
 
+const sentence = (text: string): string =>
+  /[.!?…]$/.test(text) ? text : `${text}.`;
+
+/** The saved action cannot be performed. Found before the claim, it leaves the gate pending. */
 export class InvalidPolicyGateEffectError extends Error {
-  constructor(cause: unknown) {
-    super("Approval not recorded. The saved action is invalid; deny it and request a corrected action.", { cause });
+  constructor(readonly reason: string) {
+    super(`Approval not recorded. The saved action is invalid: ${sentence(reason)} Deny it and request a corrected action.`);
     this.name = "InvalidPolicyGateEffectError";
+  }
+}
+
+/** The action's provider has no credentials here. Found before the claim, it leaves the gate pending. */
+/** The provider is not connected, or its settings are set but unusable. */
+export class PolicyGateNotConnectedError extends Error {
+  readonly service: IntegrationId;
+  readonly missing: readonly string[];
+
+  constructor(cause: IntegrationError) {
+    super(`Approval not recorded. ${cause.message}`, { cause });
+    this.name = "PolicyGateNotConnectedError";
+    this.service = cause.service;
+    this.missing = cause instanceof IntegrationNotConfiguredError ? cause.missing : [];
+  }
+}
+
+/** The provider refused the approved action, so nothing left AgencyOS. */
+export class PolicyGateEffectFailedError extends Error {
+  constructor(readonly reason: string, cause: unknown) {
+    super(`Nothing left AgencyOS. ${sentence(reason)} The action can be requested again.`, { cause });
+    this.name = "PolicyGateEffectFailedError";
+  }
+}
+
+/**
+ * A runner throws this when the provider acted but AgencyOS could not record
+ * the result. The gate is left unknown and keeps the reference for reconciliation.
+ */
+export class PolicyGateEffectUnrecordedError extends Error {
+  constructor(readonly effectReference: PolicyGateEffectReference, cause: unknown) {
+    super("The provider acted but AgencyOS could not record the result", { cause });
+    this.name = "PolicyGateEffectUnrecordedError";
   }
 }
 
@@ -54,12 +100,40 @@ export class PolicyGateRequestConflictError extends Error {
   }
 }
 
-export type PolicyGateEffectRunner = (input: {
+export type PolicyGateEffectInput = {
+  gateId: string;
+  /** The gate's own correlation id, not the decision's. */
+  correlationId: string;
   actionType: PolicyGateActionType;
   payload: Record<string, unknown>;
   projectId?: string;
   tenantId: string;
-}) => Promise<unknown>;
+};
+
+/**
+ * Performs an approved effect. It may resolve to the provider's reference
+ * (`{ provider, id, url? }`), which the gate stores as `effectReference`.
+ * A failure whose integration outcome is `not_performed`, or an
+ * InvalidPolicyGateEffectError, is recorded as `failed`; anything else as `unknown`.
+ */
+export type PolicyGateEffectRunner = (input: PolicyGateEffectInput) => Promise<unknown>;
+
+/**
+ * Runs before a live gate is claimed and never contacts a provider. Throws
+ * InvalidPolicyGateEffectError or PolicyGateNotConnectedError to refuse the approval.
+ */
+export type PolicyGateEffectPreparer = (input: PolicyGateEffectInput) => Promise<void>;
+
+const UNCONFIRMED = "effect_completion_unconfirmed";
+
+const notPerformedReason = (error: unknown): string | null => {
+  if (error instanceof PolicyGateEffectUnrecordedError) return null;
+  if (error instanceof InvalidPolicyGateEffectError) return error.reason;
+  const integration = findIntegrationError(error);
+  return integration?.outcome === "not_performed"
+    ? sanitizeProviderText(integration.message)
+    : null;
+};
 
 export type PolicyGateService = {
   request: (input: {
@@ -100,12 +174,88 @@ const validateDryRun = (gate: { actionType: PolicyGateActionType; payload: Recor
     "Dry-run effects require a synthetic .test address").parse(gate.payload.to);
 };
 
+type Approval = {
+  repository: PolicyGateRepository;
+  actionLogs: AgentActionLogRepository;
+  claimed: PolicyGate;
+  decidedBy: string;
+  decisionCorrelationId: string;
+};
+
+const logApprovalFailure = (
+  { actionLogs, claimed, decidedBy, decisionCorrelationId }: Approval,
+  output: Record<string, unknown>,
+) =>
+  actionLogs.append({ tenantId: claimed.tenantId, agentName: decidedBy,
+    toolName: "policyGates.approve", input: { gateId: claimed.id, decisionCorrelationId },
+    output, status: "error", correlationId: claimed.correlationId, projectId: claimed.projectId });
+
+// Dry runs have a single atomic, recoverable DB effect.
+const completeDryRun = async (approval: Approval): Promise<PolicyGate> => {
+  const { repository, claimed } = approval;
+  try {
+    // Another explicit dry-run recovery may already have committed the receipt.
+    const gate = await repository.completeDryRun(claimed.tenantId, claimed.id)
+      ?? await repository.getByTenantAndId(claimed.tenantId, claimed.id);
+    if (!gate?.effectRan) throw new Error("Effect completion was not recorded");
+    return gate;
+  } catch (error) {
+    await repository.failEffect(claimed.tenantId, claimed.id, "failed", UNCONFIRMED);
+    await logApprovalFailure(approval, { completionUnconfirmed: true, recoverable: true });
+    throw new PolicyGateExecutionError(true, error);
+  }
+};
+
+// The effect may have happened. Never retry it automatically.
+const recordUnknown = async (
+  approval: Approval,
+  error: unknown,
+  effectReference?: PolicyGateEffectReference,
+): Promise<never> => {
+  const { repository, claimed } = approval;
+  const integration = findIntegrationError(error);
+  await repository.failEffect(claimed.tenantId, claimed.id, "unknown",
+    integration ? sanitizeProviderText(integration.message) : UNCONFIRMED, effectReference);
+  await logApprovalFailure(approval,
+    { completionUnconfirmed: true, recoverable: false, ...(effectReference ? { effectReference } : {}) });
+  throw new PolicyGateExecutionError(false, error);
+};
+
+const performEffect = async (approval: Approval, runEffect: PolicyGateEffectRunner): Promise<PolicyGate> => {
+  const { repository, claimed } = approval;
+  let outcome: unknown;
+  try {
+    outcome = await runEffect({ gateId: claimed.id, correlationId: claimed.correlationId,
+      actionType: claimed.actionType, payload: claimed.payload,
+      projectId: claimed.projectId, tenantId: claimed.tenantId });
+  } catch (error) {
+    const reason = notPerformedReason(error);
+    if (reason === null) {
+      return recordUnknown(approval, error,
+        error instanceof PolicyGateEffectUnrecordedError ? error.effectReference : undefined);
+    }
+    await repository.failEffect(claimed.tenantId, claimed.id, "failed", reason);
+    await logApprovalFailure(approval, { effectStatus: "failed", error: reason });
+    throw new PolicyGateEffectFailedError(reason, error);
+  }
+
+  const effectReference = policyGateEffectReferenceSchema.safeParse(outcome).data;
+  try {
+    const gate = await repository.completeEffect(claimed.tenantId, claimed.id, effectReference)
+      ?? await repository.getByTenantAndId(claimed.tenantId, claimed.id);
+    if (!gate?.effectRan) throw new Error("Effect completion was not recorded");
+    return gate;
+  } catch (error) {
+    return recordUnknown(approval, error, effectReference);
+  }
+};
+
 export const createPolicyGateService = (
   repository: PolicyGateRepository,
   actionLogs: AgentActionLogRepository,
   runEffect: PolicyGateEffectRunner,
   notifier?: Pick<SlackNotifier, "notifyPolicyGate">,
-  validateEffect?: (input: Parameters<PolicyGateEffectRunner>[0]) => void,
+  prepareEffect?: PolicyGateEffectPreparer,
 ): PolicyGateService => ({
   request: async ({
     tenantId,
@@ -191,9 +341,10 @@ export const createPolicyGateService = (
     if (existing.dryRun) {
       validateDryRun(existing);
     } else {
-      // Validate stored input without constructing a provider or claiming the gate.
-      validateEffect?.({ actionType: existing.actionType, payload: existing.payload,
-        projectId: existing.projectId, tenantId });
+      // Refuses an invalid action or a provider that is not connected before
+      // the claim, so the gate stays pending and nothing is recorded.
+      await prepareEffect?.({ gateId, correlationId, actionType: existing.actionType,
+        payload: existing.payload, projectId: existing.projectId, tenantId });
     }
     const claimed = await repository.applyDecision(tenantId, gateId, {
       status: "approved",
@@ -202,29 +353,10 @@ export const createPolicyGateService = (
     });
     if (!claimed) throw new PolicyGateNotPendingError();
 
-    let gate: PolicyGate | null;
-    try {
-      if (claimed.dryRun) {
-        gate = await repository.completeDryRun(tenantId, gateId);
-      } else {
-        await runEffect({ actionType: claimed.actionType, payload: claimed.payload,
-          projectId: claimed.projectId, tenantId });
-        gate = await repository.completeEffect(tenantId, gateId);
-      }
-      // Another explicit dry-run recovery may already have committed the receipt.
-      gate ??= await repository.getByTenantAndId(tenantId, gateId);
-      if (!gate?.effectRan) throw new Error("Effect completion was not recorded");
-    } catch (error) {
-      // Generic adapters can fail after remote acceptance. Never automatically retry
-      // that ambiguous state. Dry runs have a single atomic, recoverable DB effect.
-      await repository.failEffect(tenantId, gateId, claimed.dryRun ? "failed" : "unknown",
-        "effect_completion_unconfirmed");
-      await actionLogs.append({ tenantId, agentName: decidedBy,
-        toolName: "policyGates.approve", input: { gateId, decisionCorrelationId },
-        output: { completionUnconfirmed: true, recoverable: Boolean(claimed.dryRun) }, status: "error",
-        correlationId, projectId: claimed.projectId });
-      throw new PolicyGateExecutionError(Boolean(claimed.dryRun), error);
-    }
+    const approval = { repository, actionLogs, claimed, decidedBy, decisionCorrelationId };
+    const gate = claimed.dryRun
+      ? await completeDryRun(approval)
+      : await performEffect(approval, runEffect);
 
     await actionLogs.append({
       tenantId,
@@ -311,7 +443,7 @@ export const createPolicyGateService = (
         status: "success", correlationId, projectId: gate.projectId });
       return gate;
     } catch (error) {
-      await repository.failEffect(tenantId, gateId, "failed", "effect_completion_unconfirmed");
+      await repository.failEffect(tenantId, gateId, "failed", UNCONFIRMED);
       throw new PolicyGateExecutionError(true, error);
     }
   },

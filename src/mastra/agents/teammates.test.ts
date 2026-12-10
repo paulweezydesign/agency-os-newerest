@@ -29,12 +29,14 @@ describe("seed teammate agents", () => {
 
   it("registers Exa and RAG tools on the research teammate when deps provided", async () => {
     const actionLogs = createInMemoryAgentActionLogRepository();
-    const { createInMemoryExaClient } = await import("@/lib/exa/exa-client");
+    const { createInMemoryExaClient } = await import(
+      "@/lib/exa/exa-client.fake"
+    );
     const { createHashEmbeddingClient } = await import(
-      "@/lib/rag/embeddings"
+      "@/lib/rag/embeddings.fake"
     );
     const { createInMemoryKnowledgeBase } = await import(
-      "@/lib/rag/knowledge-base"
+      "@/lib/rag/knowledge-base.fake"
     );
 
     const agent = createTeammateAgent("research", {

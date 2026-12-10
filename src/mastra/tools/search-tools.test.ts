@@ -1,9 +1,9 @@
 import { RequestContext } from "@mastra/core/request-context";
 import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
-import { createInMemoryExaClient } from "@/lib/exa/exa-client";
-import { createHashEmbeddingClient } from "@/lib/rag/embeddings";
-import { createInMemoryKnowledgeBase } from "@/lib/rag/knowledge-base";
+import { createInMemoryExaClient } from "@/lib/exa/exa-client.fake";
+import { createHashEmbeddingClient } from "@/lib/rag/embeddings.fake";
+import { createInMemoryKnowledgeBase } from "@/lib/rag/knowledge-base.fake";
 import { createResearchTools } from "./search-tools";
 
 const toolContext = (tenantId: string, correlationId: string) => {

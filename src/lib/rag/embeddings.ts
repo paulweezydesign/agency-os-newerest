@@ -1,43 +1,32 @@
-/**
- * Deterministic bag-of-words embedding stand-in for text-embedding-3-small.
- * Swap for a real OpenAI embedding client when OPENAI_API_KEY is configured.
- */
+import {
+  IntegrationError,
+  type IntegrationErrorDetails,
+} from "@/lib/integrations/errors";
+
 export type EmbeddingClient = {
+  /** The model id stored with every vector, so vectors from different models are never compared. */
+  model: string;
   embed: (text: string) => Promise<number[]>;
 };
 
-const tokenize = (text: string): string[] =>
-  text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 0);
-
-export const createHashEmbeddingClient = (
-  dimensions = 64,
-): EmbeddingClient => ({
-  embed: async (text) => {
-    const vector = Array.from({ length: dimensions }, () => 0);
-    for (const token of tokenize(text)) {
-      let hash = 0;
-      for (let i = 0; i < token.length; i += 1) {
-        hash = (hash * 31 + token.charCodeAt(i)) >>> 0;
-      }
-      const index = hash % dimensions;
-      vector[index] = (vector[index] ?? 0) + 1;
-    }
-    const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
-    if (norm === 0) {
-      return vector;
-    }
-    return vector.map((value) => value / norm);
-  },
-});
-
-export const cosineSimilarity = (a: number[], b: number[]): number => {
-  const length = Math.min(a.length, b.length);
-  let dot = 0;
-  for (let i = 0; i < length; i += 1) {
-    dot += (a[i] ?? 0) * (b[i] ?? 0);
+export class EmbeddingClientError extends IntegrationError {
+  constructor(message: string, details: IntegrationErrorDetails = {}) {
+    super("openai", message, details);
+    this.name = "EmbeddingClientError";
   }
-  return dot;
+}
+
+/** Cosine of the angle between two vectors of the same length; 0 when either has no length. */
+export const cosineSimilarity = (a: number[], b: number[]): number => {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  return normA === 0 || normB === 0 ? 0 : dot / Math.sqrt(normA * normB);
 };

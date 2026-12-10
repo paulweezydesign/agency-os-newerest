@@ -11,3 +11,16 @@ describe("Task schema indexes", () => {
     expect(indexes[0]![1].sparse).not.toBe(true);
   });
 });
+
+describe("Task schema validation", () => {
+  it("accepts a Task with an empty description", async () => {
+    const task = new (getTaskModel())({
+      tenantId: "tenant-a",
+      projectId: "project-a",
+      title: "No description",
+      description: "",
+    });
+    await expect(task.validate()).resolves.toBeUndefined();
+    expect(task.description).toBe("");
+  });
+});

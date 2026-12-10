@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const mock = vi.hoisted(() => ({ provider: vi.fn(() => { throw new Error("DIAGNOSTIC_PROVIDER_FACTORY_REACHED"); }) }));
 vi.mock("@/lib/email/get-resend-client", () => ({ getResendClient: mock.provider }));
 vi.mock("@/lib/stripe/get-stripe-client", () => ({ getStripeClient: mock.provider }));
-vi.mock("@/lib/slack/get-slack-client", () => ({ getSlackClient: mock.provider }));
+vi.mock("@/lib/slack/get-slack-notifier", () => ({ getSlackNotifier: mock.provider }));
 import { getPolicyGateModel } from "@/lib/policy-gates/policy-gate-model";
 import { createMongoosePolicyGateRepository } from "@/lib/policy-gates/mongoose-policy-gate-repository";
 import { handleDecidePolicyGate } from "@/lib/policy-gates/policy-gates-api";

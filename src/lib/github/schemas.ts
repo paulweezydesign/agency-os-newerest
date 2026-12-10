@@ -7,6 +7,10 @@ export const bindGithubRepoInputSchema = z.object({
     .regex(
       /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
       "GitHub repo must be owner/name",
+    )
+    .refine(
+      (repo) => repo.split("/").every((segment) => segment !== "." && segment !== ".."),
+      "GitHub repo must be owner/name",
     ),
 });
 

@@ -2,19 +2,27 @@
 
 Hybrid agency CRM/PM with an internal AI agent workforce (Mastra-in-Next + MongoDB).
 
+## Where it stands
+
+A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, OpenAI) has a real adapter but stays disconnected until its server environment variables are set. Until then a requested action fails with a message that names the missing variables, and nothing is sent, charged or opened. None of these adapters has made a live call yet. [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open.
+
 ## Setup
 
 ```bash
 cp .env.example .env.local
-# start MongoDB locally, then:
-npm install
+# In .env.local: replace AUTH_SECRET, and set AGENCYOS_ENABLE_DEMO_AUTH=true
+# to use the seed accounts below. Start MongoDB locally, then:
+npm ci
 npm run dev
 ```
 
-Seed sign-in accounts:
+Seed sign-in accounts, offered only when `npm run dev` runs with `AGENCYOS_ENABLE_DEMO_AUTH=true`:
 
 - `admin@agencyos.local` / `admin-dev`
 - `operator@agencyos.local` / `operator-dev`
+- `client@agencyos.local` / `client-dev` (client portal)
+
+Without that setting the sign-in page offers GitHub only, and it needs the OAuth settings in [private-beta sign-in](docs/private-beta-auth.md). Deployed builds never accept the seed passwords.
 
 ## Scripts
 
@@ -22,18 +30,22 @@ Seed sign-in accounts:
 - `npm run test` — Vitest unit/smoke tests
 - `npm run typecheck` — TypeScript
 - `npm run lint` — ESLint
-- `npm run build` — production build
+- `npm run build` — lint, typecheck, tests, then the production build
+- `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
 
 ## Docs
 
 - `CONTEXT.md` — domain glossary
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
+- `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
+- `docs/v1-release-readiness.md` — release evidence and the remaining gates
+- `docs/operator-pilot.md` — the opt-in, no-send operator pilot
 - `.scratch/agencyos-v1/issues/` — tickets
 
 ## Local durable workflow demonstration
 
-See [the repeatable local demo](docs/local-workflow-demo.md) for `npm run demo:workflow`: isolated Mongo, existing local-demo sign-in, synthetic approval/denial and real Mastra resume, with browser and persisted evidence. The older `demo`/`seed` scripts run test stand-ins.
+See [the repeatable local demo](docs/local-workflow-demo.md) for `npm run demo:workflow`: isolated Mongo, existing local-demo sign-in, synthetic approval/denial and real Mastra resume, with browser and persisted evidence.
 
 ## OpenAI synthetic agent run
 

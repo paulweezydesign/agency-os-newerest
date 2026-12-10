@@ -4,6 +4,7 @@ export const syncLogOutcomeSchema = z.enum([
   "success",
   "conflict",
   "rejected-field",
+  "error",
 ]);
 
 export const syncLogDirectionSchema = z.enum(["outbound", "inbound"]);

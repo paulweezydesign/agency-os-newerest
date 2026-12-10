@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
-import { createInMemoryGitHubClient } from "@/lib/github/github-client";
+import { createInMemoryGitHubClient } from "@/lib/github/github-client.fake";
 import { createSpawnService } from "@/lib/agents/spawn-service";
 import { createInMemorySpawnedAgentRepository } from "@/lib/agents/spawned-agent-repository";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";

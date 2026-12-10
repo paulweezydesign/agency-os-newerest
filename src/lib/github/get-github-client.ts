@@ -1,16 +1,29 @@
-import { createInMemoryGitHubClient, type GitHubClient } from "./github-client";
+import {
+  notConfiguredError,
+  readIntegration,
+} from "@/lib/integrations/registry";
+import type { GitHubClient } from "./github-client";
+import { createGitHubHttpClient } from "./github-http-client";
 
-let shared: GitHubClient | null = null;
+const disconnectedGitHubClient: GitHubClient = {
+  createBranch: async () => {
+    throw notConfiguredError("github");
+  },
+  openPullRequest: async () => {
+    throw notConfiguredError("github");
+  },
+};
 
 /**
- * v1 default: in-memory GitHub client (mocked for tests / local).
- * A thin Octokit adapter can replace this behind the same GitHubClient interface.
+ * The GitHub REST adapter once AGENCYOS_GITHUB_TOKEN is set. Until then every
+ * call fails with IntegrationNotConfiguredError and nothing leaves AgencyOS.
  */
 export const getGitHubClient = (): GitHubClient => {
-  shared ??= createInMemoryGitHubClient();
-  return shared;
+  const github = readIntegration("github");
+  return github.configured
+    ? createGitHubHttpClient(github.values)
+    : disconnectedGitHubClient;
 };
 
-export const resetGitHubClientForTests = (): void => {
-  shared = null;
-};
+/** The factory keeps no client between calls, so there is nothing to reset. */
+export const resetGitHubClientForTests = (): void => {};

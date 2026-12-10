@@ -3,6 +3,10 @@ import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import { findSeedClientIdForUser } from "@/lib/auth/seed-users";
 import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import type { AuthSession } from "@/lib/auth/session-context";
+import {
+  IntegrationNotConfiguredError,
+  findIntegrationError,
+} from "@/lib/integrations/errors";
 import { ProjectNotFoundError } from "@/lib/projects/project-service";
 import type { ProjectService } from "@/lib/projects/project-service";
 import {
@@ -21,7 +25,7 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403 | 404; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 503; body: ErrorBody };
 
 const toAuthError = (
   status: "unauthenticated" | "forbidden",
@@ -73,7 +77,9 @@ export const handleCreateDesignReview = async (input: {
       return { status: 404, body: { error: "Project not found" } };
     }
     if (error instanceof FigmaAttachError) {
-      return { status: 400, body: { error: error.message } };
+      const notConnected =
+        findIntegrationError(error) instanceof IntegrationNotConfiguredError;
+      return { status: notConnected ? 503 : 400, body: { error: error.message } };
     }
     throw error;
   }

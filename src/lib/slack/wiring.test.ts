@@ -5,7 +5,7 @@ import { createClientService } from "@/lib/clients/client-service";
 import {
   createDemoEffectRunner,
   createDemoEffectStore,
-} from "@/lib/policy-gates/demo-effects";
+} from "@/lib/policy-gates/effects.fake";
 import { createInMemoryPolicyGateRepository } from "@/lib/policy-gates/policy-gate-repository";
 import { createPolicyGateService } from "@/lib/policy-gates/policy-gate-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
@@ -14,7 +14,7 @@ import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemorySyncLogRepository } from "@/lib/monday-sync/sync-log-repository";
 import { createSlackNotifier } from "./notify";
 import { createNotifyingSyncLogRepository } from "./notifying-sync-log-repository";
-import { createInMemorySlackClient } from "./slack-client";
+import { createInMemorySlackClient } from "./slack-client.fake";
 
 describe("Slack notification wiring", () => {
   it("notifies on policy gate request/approve/deny", async () => {

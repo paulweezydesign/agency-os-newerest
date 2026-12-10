@@ -14,10 +14,13 @@ import { getProjectService } from "@/lib/projects/get-project-service";
 import { handleListTasksForProject } from "@/lib/tasks/tasks-api";
 import { getTaskService } from "@/lib/tasks/get-task-service";
 import { getDesignReviewService } from "@/lib/design-reviews/get-design-review-service";
+import { describeIntegration } from "@/lib/integrations/registry";
+import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
 import { BindGithubForm } from "./bind-github-form";
 import { CreateArtifactForm } from "./create-artifact-form";
 import { CreateDesignReviewForm } from "./create-design-review-form";
 import { CreateTaskForm } from "./create-task-form";
+import { DepositRequests } from "./deposit-requests";
 import { RecordSpendForm } from "./record-spend-form";
 import { SendSowButton } from "./send-sow-button";
 import { TaskBoard } from "./task-board";
@@ -77,6 +80,10 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
     projectId,
   });
   const artifacts = artifactsResult.status === 200 ? artifactsResult.body : [];
+  const depositRequests = await createMongooseDepositRequestRepository().listByProject(
+    context!.tenantId,
+    project.id,
+  );
   const burnPercent =
     project.budget > 0
       ? Math.round((project.spend / project.budget) * 100)
@@ -135,6 +142,13 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
         </div>
       </section>
 
+      <DepositRequests
+        requests={depositRequests}
+        depositTotal={project.depositTotal}
+        now={new Date()}
+        webhookMissing={describeIntegration("stripeWebhook").missing}
+      />
+
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-medium text-slate-900">Budget alerts</h2>
         {alerts.length === 0 ? (
@@ -162,8 +176,8 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
         </h2>
         <p className="mt-2 text-sm text-slate-600">
           Brief, SOW, and MVP scaffold for this project. Sending a SOW to the
-          Client opens a pending policy gate; approve on the policy gates page
-          to run the demo send effect.
+          Client opens a pending policy gate; approving it on the policy gates
+          page emails the SOW to the Client&apos;s contact email through Resend.
         </p>
         <div className="mt-4">
           <CreateArtifactForm projectId={projectId} />

@@ -1,15 +1,9 @@
-import { randomUUID } from "node:crypto";
-import {
-  cosineSimilarity,
-  type EmbeddingClient,
-} from "./embeddings";
-import {
-  ingestDocumentInputSchema,
-  queryKnowledgeInputSchema,
-  type IngestDocumentInput,
-  type KnowledgeQueryResult,
-  type KnowledgeSource,
-  type QueryKnowledgeInput,
+import { cosineSimilarity } from "./embeddings";
+import type {
+  IngestDocumentInput,
+  KnowledgeQueryResult,
+  KnowledgeSource,
+  QueryKnowledgeInput,
 } from "./schemas";
 
 export type KnowledgeDocument = {
@@ -20,10 +14,14 @@ export type KnowledgeDocument = {
   text: string;
   url?: string;
   embedding: number[];
+  /** The model that produced `embedding`. */
+  embeddingModel: string;
   createdAt: string;
+  updatedAt: string;
 };
 
 export type KnowledgeBase = {
+  /** Ingesting a sourceId the Tenant already has replaces that document. */
   ingest: (
     tenantId: string,
     input: IngestDocumentInput,
@@ -34,59 +32,48 @@ export type KnowledgeBase = {
   ) => Promise<KnowledgeQueryResult>;
 };
 
-export const createInMemoryKnowledgeBase = (
-  embeddings: EmbeddingClient,
-): KnowledgeBase => {
-  const documents: KnowledgeDocument[] = [];
+/** What a query needs from a stored document, already limited to the query's Tenant and model. */
+export type RankableDocument = {
+  sourceId: string;
+  title: string;
+  url?: string;
+  excerpt: string;
+  embedding: number[];
+};
 
-  return {
-    ingest: async (tenantId, input) => {
-      const parsed = ingestDocumentInputSchema.parse(input);
-      const embedding = await embeddings.embed(
-        `${parsed.title}\n${parsed.text}`,
-      );
-      const doc: KnowledgeDocument = {
-        id: randomUUID(),
-        tenantId,
-        sourceId: parsed.sourceId,
-        title: parsed.title,
-        text: parsed.text,
-        url: parsed.url,
-        embedding,
-        createdAt: new Date().toISOString(),
-      };
-      documents.push(doc);
-      return doc;
-    },
-    query: async (tenantId, input) => {
-      const parsed = queryKnowledgeInputSchema.parse(input);
-      const limit = parsed.limit ?? 5;
-      const queryEmbedding = await embeddings.embed(parsed.query);
-      const ranked = documents
-        .filter((doc) => doc.tenantId === tenantId)
-        .map((doc) => ({
-          doc,
-          score: cosineSimilarity(queryEmbedding, doc.embedding),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit);
+const EXCERPT_LENGTH = 240;
 
-      const sources: KnowledgeSource[] = ranked.map(({ doc, score }) => ({
-        sourceId: doc.sourceId,
-        title: doc.title,
-        url: doc.url,
-        score,
-        excerpt: doc.text.slice(0, 240),
-      }));
+export const excerptOf = (text: string): string =>
+  text.slice(0, EXCERPT_LENGTH);
 
-      const answer =
-        sources.length === 0
-          ? "No sources found for this query."
-          : `Based on ${sources.length} source(s): ${sources
-              .map((source) => source.title)
-              .join("; ")}. ${sources[0]?.excerpt ?? ""}`;
+export const embeddingTextOf = (
+  input: Pick<IngestDocumentInput, "title" | "text">,
+): string => `${input.title}\n${input.text}`;
 
-      return { answer, sources };
-    },
-  };
+export const rankKnowledge = (
+  queryEmbedding: number[],
+  documents: readonly RankableDocument[],
+  limit: number,
+): KnowledgeQueryResult => {
+  const sources: KnowledgeSource[] = documents
+    // A vector of another length cannot be compared, even from the same model.
+    .filter((doc) => doc.embedding.length === queryEmbedding.length)
+    .map((doc) => ({
+      sourceId: doc.sourceId,
+      title: doc.title,
+      url: doc.url,
+      score: cosineSimilarity(queryEmbedding, doc.embedding),
+      excerpt: doc.excerpt,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+
+  const answer =
+    sources.length === 0
+      ? "No sources found for this query."
+      : `Based on ${sources.length} source(s): ${sources
+          .map((source) => source.title)
+          .join("; ")}. ${sources[0]?.excerpt ?? ""}`;
+
+  return { answer, sources };
 };

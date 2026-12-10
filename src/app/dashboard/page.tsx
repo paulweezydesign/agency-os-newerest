@@ -73,6 +73,12 @@ const DashboardPage = async () => {
             Policy gates
           </Link>
           <Link
+            href="/dashboard/connections"
+            className="inline-flex h-8 items-center rounded-lg border border-teal-800 px-2.5 text-sm font-medium text-teal-900 hover:bg-teal-50"
+          >
+            Connections
+          </Link>
+          <Link
             href="/dashboard/clients"
             className="inline-flex h-8 items-center rounded-lg bg-teal-800 px-2.5 text-sm font-medium text-white hover:bg-teal-700"
           >

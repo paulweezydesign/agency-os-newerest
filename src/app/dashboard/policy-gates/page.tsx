@@ -9,6 +9,8 @@ import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
 import { handleListPolicyGates } from "@/lib/policy-gates/policy-gates-api";
 import { PolicyGateDecisionButtons } from "./decision-buttons";
+import { describeGateConnection, describeGateOutcome } from "./gate-display";
+import { GateConnectionNote, GateOutcomeView } from "./gate-outcome";
 import { RequestClientEmailForm } from "./request-client-email-form";
 
 export const dynamic = "force-dynamic";
@@ -62,12 +64,16 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-medium text-slate-900">
-          Request demo client email gate
+          Request a client email
         </h2>
         <p className="mt-2 text-sm text-slate-600">
-          Creates a pending `client_email` gate. Approve runs a demo effect
-          (no Resend send).
+          Queues a <code>client_email</code> gate. Nothing is sent until an
+          Agent operator approves it; approving sends the email through Resend.
         </p>
+        <GateConnectionNote
+          id="request-email-connection"
+          connection={describeGateConnection({ actionType: "client_email" })}
+        />
         <div className="mt-4">
           <RequestClientEmailForm />
         </div>
@@ -95,9 +101,24 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
                 <pre className="mt-2 overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
                   {JSON.stringify(gate.payload, null, 2)}
                 </pre>
-                <div className="mt-3">
-                  {historicalGateBlockReason(gate) ? <p role="status">{historicalGateBlockReason(gate)}</p> : <PolicyGateDecisionButtons gateId={gate.id} />}
-                </div>
+                {historicalGateBlockReason(gate) ? (
+                  <p className="mt-3 text-sm text-slate-700" role="status">
+                    {historicalGateBlockReason(gate)}
+                  </p>
+                ) : (
+                  <>
+                    <GateConnectionNote
+                      id={`gate-${gate.id}-connection`}
+                      connection={describeGateConnection(gate)}
+                    />
+                    <div className="mt-3">
+                      <PolicyGateDecisionButtons
+                        gateId={gate.id}
+                        describedBy={`gate-${gate.id}-connection`}
+                      />
+                    </div>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -110,21 +131,44 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
           <p className="mt-4 text-sm text-slate-600">No decisions yet.</p>
         ) : (
           <ul className="mt-4 grid gap-2">
-            {decided.map((gate) => (
-              <li
-                key={gate.id}
-                id={`gate-${gate.id}`}
-                className="rounded-md border border-slate-100 px-3 py-2 text-sm text-slate-700"
-              >
-                {gate.status} · {gate.actionType} · decided by{" "}
-                {gate.decidedBy ?? "unknown"}
-                {historicalGateBlockReason(gate) ? <p role="status">{historicalGateBlockReason(gate)}</p> : null}
-                {gate.dryRun ? " · dry run" : ""}
-                {` · execution: ${gate.effectStatus ?? (gate.effectRan ? "succeeded" : "idle")}`}
-                {!historicalGateBlockReason(gate) && gate.dryRun && gate.status === "approved" && gate.effectStatus !== "succeeded" ?
-                  <div className="mt-2"><PolicyGateDecisionButtons gateId={gate.id} recovery /></div> : null}
-              </li>
-            ))}
+            {decided.map((gate) => {
+              const outcome = describeGateOutcome(gate);
+              return (
+                <li
+                  key={gate.id}
+                  id={`gate-${gate.id}`}
+                  className="rounded-md border border-slate-100 px-3 py-2 text-sm text-slate-700"
+                >
+                  <p>
+                    <span className="font-medium text-slate-900">
+                      {gate.actionType}
+                    </span>{" "}
+                    · {gate.status} by {gate.decidedBy ?? "unknown"}
+                    {gate.decidedAt
+                      ? ` at ${new Date(gate.decidedAt).toLocaleString()}`
+                      : ""}
+                    {gate.dryRun ? " · dry run" : ""}
+                    {gate.projectId ? (
+                      <>
+                        {" · "}
+                        <Link
+                          href={`/dashboard/projects/${encodeURIComponent(gate.projectId)}`}
+                          className="text-teal-800 underline"
+                        >
+                          Project
+                        </Link>
+                      </>
+                    ) : null}
+                  </p>
+                  <GateOutcomeView outcome={outcome} />
+                  {outcome.recoverable ? (
+                    <div className="mt-2">
+                      <PolicyGateDecisionButtons gateId={gate.id} recovery />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

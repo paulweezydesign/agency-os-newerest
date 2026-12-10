@@ -64,6 +64,14 @@ _Avoid_: Unlimited spawn in v1
 A client payment recorded via Stripe Checkout to start or continue work; e-sign vendors are out of v1.
 _Avoid_: DocuSign, Adobe Sign (deferred)
 
+**Deposit request**:
+The stored Stripe Checkout link and amount for an approved Deposit policy gate. It stays open until the Stripe webhook confirms payment, which credits the Project exactly once with the amount recorded here.
+_Avoid_: Calling it paid before the webhook confirms it (the Client's return from Checkout is not proof of payment)
+
+**Connections page**:
+The operator page (`/dashboard/connections`) that lists each outside service, whether its server environment variables are set, and which are still missing, with a read-only connection test where the service offers one. It shows variable names, never values.
+_Avoid_: Integrations settings (nothing is configured from the page; variables are set in the server environment)
+
 **Figma deep-link**:
 A design review attachment that stores a Figma file/design URL and resolved file metadata for the Client approve/reject loop.
 _Avoid_: Treating Figma as the design-review system of record

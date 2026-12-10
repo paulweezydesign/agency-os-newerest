@@ -2,10 +2,8 @@
 
 import { useActionState } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  requestClientEmailGateAction,
-  type PolicyGateActionState,
-} from "./actions";
+import { requestClientEmailGateAction } from "./actions";
+import type { PolicyGateActionState } from "./gate-display";
 
 const initialState: PolicyGateActionState = {};
 
@@ -21,7 +19,9 @@ export const RequestClientEmailForm = () => {
         <span className="text-slate-600">To</span>
         <input
           name="to"
-          defaultValue="client@example.com"
+          type="email"
+          required
+          autoComplete="off"
           className="rounded-md border border-slate-300 px-3 py-2"
         />
       </label>
@@ -29,6 +29,7 @@ export const RequestClientEmailForm = () => {
         <span className="text-slate-600">Subject</span>
         <input
           name="subject"
+          required
           defaultValue="AgencyOS update"
           className="rounded-md border border-slate-300 px-3 py-2"
         />
@@ -37,21 +38,23 @@ export const RequestClientEmailForm = () => {
         <span className="text-slate-600">Body</span>
         <textarea
           name="body"
-          defaultValue="Demo gated client email."
+          required
           rows={3}
           className="rounded-md border border-slate-300 px-3 py-2"
         />
       </label>
       <div className="md:col-span-2">
         <Button type="submit" disabled={pending}>
-          {pending ? "Queuing…" : "Request client email"}
+          {pending ? "Queuing…" : "Queue email for approval"}
         </Button>
-        {state.error ? (
-          <p className="mt-2 text-sm text-red-700">{state.error}</p>
-        ) : null}
-        {state.success ? (
-          <p className="mt-2 text-sm text-teal-800">{state.success}</p>
-        ) : null}
+        <div role="status" aria-live="polite">
+          {state.error ? (
+            <p className="mt-2 text-sm text-red-700">{state.error}</p>
+          ) : null}
+          {state.success ? (
+            <p className="mt-2 text-sm text-teal-800">{state.success}</p>
+          ) : null}
+        </div>
       </div>
     </form>
   );

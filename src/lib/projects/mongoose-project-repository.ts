@@ -1,6 +1,6 @@
 import type { ProjectRepository, ProjectCreateRecord } from "./project-repository";
 import { getProjectModel } from "./project-model";
-import type { Project } from "./schemas";
+import { creditDepositInputSchema, type Project } from "./schemas";
 
 const toProject = (doc: {
   _id: { toString: () => string };
@@ -76,16 +76,33 @@ export const createMongooseProjectRepository = (): ProjectRepository => ({
       .exec();
     return doc ? toProject(doc) : null;
   },
-  updateDepositTotalByTenantAndId: async (tenantId, id, depositTotal) => {
+  creditDepositByTenantAndId: async (tenantId, id, deposit) => {
+    const { sessionId, amount } = creditDepositInputSchema.parse(deposit);
     const model = getProjectModel();
 
     if (!id.match(/^[a-f\d]{24}$/i)) {
       return null;
     }
 
-    const doc = await model
-      .findOneAndUpdate({ _id: id, tenantId }, { depositTotal }, { new: true })
+    // The filter and both changes apply to one document atomically, so of two
+    // racing credits of the same session only one matches:
+    // https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
+    // https://www.mongodb.com/docs/manual/reference/operator/query/ne/
+    const credited = await model
+      .findOneAndUpdate(
+        { _id: id, tenantId, creditedDepositSessionIds: { $ne: sessionId } },
+        {
+          $inc: { depositTotal: amount },
+          $push: { creditedDepositSessionIds: sessionId },
+        },
+        { returnDocument: "after" },
+      )
       .exec();
-    return doc ? toProject(doc) : null;
+    if (credited) {
+      return { project: toProject(credited), credited: true };
+    }
+
+    const doc = await model.findOne({ _id: id, tenantId }).exec();
+    return doc ? { project: toProject(doc), credited: false } : null;
   },
 });

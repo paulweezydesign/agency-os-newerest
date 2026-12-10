@@ -1,3 +1,7 @@
+import {
+  IntegrationError,
+  type IntegrationErrorDetails,
+} from "@/lib/integrations/errors";
 import type { LinearOutboundIssue } from "./map-task";
 
 export type LinearIssue = LinearOutboundIssue & {
@@ -12,28 +16,17 @@ export type LinearClient = {
   ) => Promise<LinearIssue>;
 };
 
-export const createInMemoryLinearClient = (): LinearClient & {
-  issues: Map<string, LinearIssue>;
-} => {
-  const issues = new Map<string, LinearIssue>();
-  let seq = 0;
-
-  return {
-    issues,
-    createIssue: async (input) => {
-      seq += 1;
-      const issue: LinearIssue = { id: `lin-${seq}`, ...input };
-      issues.set(issue.id, issue);
-      return issue;
-    },
-    updateIssue: async (id, input) => {
-      const current = issues.get(id);
-      if (!current) {
-        throw new Error(`Linear issue not found: ${id}`);
-      }
-      const updated: LinearIssue = { ...current, ...input, id };
-      issues.set(id, updated);
-      return updated;
-    },
-  };
+export type LinearClientErrorDetails = IntegrationErrorDetails & {
+  /** Linear's `extensions.code` of the first GraphQL error, for example `RATELIMITED`. */
+  code?: string;
 };
+
+export class LinearClientError extends IntegrationError {
+  readonly code?: string;
+
+  constructor(message: string, details: LinearClientErrorDetails = {}) {
+    super("linear", message, details);
+    this.name = "LinearClientError";
+    this.code = details.code;
+  }
+}

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Project } from "./schemas";
+import {
+  creditDepositInputSchema,
+  type CreditDepositInput,
+  type Project,
+} from "./schemas";
 
 export type ProjectCreateRecord = {
   tenantId: string;
@@ -30,15 +34,21 @@ export type ProjectRepository = {
     id: string,
     githubRepo: string,
   ) => Promise<Project | null>;
-  updateDepositTotalByTenantAndId: (
+  /**
+   * Adds a paid Checkout Session's amount to the Deposit total in one atomic
+   * update, at most once per session. `credited` is false when the session was
+   * already credited. Null when the Project is not in the Tenant.
+   */
+  creditDepositByTenantAndId: (
     tenantId: string,
     id: string,
-    depositTotal: number,
-  ) => Promise<Project | null>;
+    deposit: CreditDepositInput,
+  ) => Promise<{ project: Project; credited: boolean } | null>;
 };
 
 export const createInMemoryProjectRepository = (): ProjectRepository => {
   const projects: Project[] = [];
+  const creditedSessionIds = new Map<string, Set<string>>();
 
   return {
     create: async (input) => {
@@ -86,7 +96,8 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
       project.githubRepo = githubRepo;
       return project;
     },
-    updateDepositTotalByTenantAndId: async (tenantId, id, depositTotal) => {
+    creditDepositByTenantAndId: async (tenantId, id, deposit) => {
+      const { sessionId, amount } = creditDepositInputSchema.parse(deposit);
       const project = projects.find(
         (entry) => entry.tenantId === tenantId && entry.id === id,
       );
@@ -95,8 +106,14 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
         return null;
       }
 
-      project.depositTotal = depositTotal;
-      return project;
+      const credited = creditedSessionIds.get(project.id) ?? new Set<string>();
+      if (credited.has(sessionId)) {
+        return { project, credited: false };
+      }
+      credited.add(sessionId);
+      creditedSessionIds.set(project.id, credited);
+      project.depositTotal += amount;
+      return { project, credited: true };
     },
   };
 };

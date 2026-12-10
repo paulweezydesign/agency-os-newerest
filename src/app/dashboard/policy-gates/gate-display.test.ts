@@ -1,0 +1,304 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { handleDecidePolicyGate } from "@/lib/policy-gates/policy-gates-api";
+import type { PolicyGate } from "@/lib/policy-gates/schemas";
+import {
+  decisionChangesQueue,
+  describeDecisionResult,
+  describeGateConnection,
+  describeGateOutcome,
+  httpsUrl,
+} from "./gate-display";
+import {
+  checkoutSession,
+  createGateWorld,
+  email,
+  lostResponse,
+  operator,
+  produceEveryOutcome,
+  RESEND_REFUSED,
+  RESEND_SENT,
+  SESSION_ID,
+  SESSION_URL,
+} from "./testing/gate-world";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("describeGateOutcome for every state the service leaves a gate in", () => {
+  it("never says a gate succeeded unless the provider's reference was saved", async () => {
+    const world = createGateWorld();
+    const gates = await produceEveryOutcome(world);
+
+    expect(describeGateOutcome(gates.denied)).toEqual({
+      tone: "neutral", title: "Denied. Nothing was sent or charged." });
+    expect(describeGateOutcome(gates.sent)).toEqual({
+      tone: "success",
+      title: "Sent through Resend.",
+      reference: { label: "Resend message id", id: RESEND_SENT.json.id },
+    });
+    expect(describeGateOutcome(gates.checkout)).toEqual({
+      tone: "success",
+      title: "Stripe Checkout Session created.",
+      next: "The Deposit is credited to the Project once Stripe confirms the payment.",
+      reference: { label: "Checkout Session id", id: SESSION_ID, href: SESSION_URL },
+    });
+    expect(describeGateOutcome(gates.failed)).toEqual({
+      tone: "failure",
+      title: "Failed. Nothing left AgencyOS.",
+      reason: expect.stringContaining("The domain example.test is not verified."),
+      next: "The action can be requested again.",
+      reference: undefined,
+    });
+    expect(describeGateOutcome(gates.unknown)).toEqual({
+      tone: "attention",
+      title: "Outcome unknown. Resend may have acted.",
+      reason: expect.stringContaining("could not be reached"),
+      next: "Look in Resend's sent emails for this email to lead@client.test before requesting it again.",
+      reference: undefined,
+    });
+    expect(describeGateOutcome(gates.unrecorded)).toEqual({
+      tone: "attention",
+      title: "Outcome unknown. Stripe may have acted.",
+      reason: "AgencyOS could not record the result.",
+      next: `Look in the Stripe Dashboard for a Checkout Session whose metadata has gateId ${gates.unrecorded.id}, and at the Project's Deposits, before requesting this Deposit again.`,
+      reference: { label: "Checkout Session id", id: SESSION_ID, href: SESSION_URL },
+    });
+    expect(gates.interrupted.effectStatus).toBe("running");
+    expect(describeGateOutcome(gates.interrupted)).toEqual({
+      tone: "attention",
+      title: "Possibly interrupted.",
+      next: "Approved, but the result was never recorded. If this does not change within a minute, AgencyOS stopped between calling Resend and recording what happened. Look in Resend's sent emails for this email to lead@client.test before requesting it again.",
+      reference: undefined,
+    });
+    expect(describeGateOutcome(gates.dryRun)).toEqual({
+      tone: "success", title: "Dry run recorded. Nothing was sent." });
+    expect(describeGateOutcome(gates.dryRunUnrecorded)).toEqual({
+      tone: "attention",
+      title: "Dry run receipt not recorded. Nothing was sent.",
+      next: "Recover the dry run to record its receipt.",
+      recoverable: true,
+    });
+    expect(describeGateOutcome(gates.pendingEmail).title).toBe(
+      "Waiting for a decision. Nothing has been sent or charged.");
+
+    const successes = Object.values(gates)
+      .filter((gate): gate is PolicyGate => "actionType" in gate)
+      .filter((gate) => describeGateOutcome(gate).tone === "success");
+    expect(successes.map((gate) => gate.id).sort()).toEqual(
+      [gates.sent.id, gates.checkout.id, gates.dryRun.id].sort());
+  });
+
+  it("does not call a completion without a provider reference a success", async () => {
+    const world = createGateWorld();
+    const gate = await world.request("client_email", email);
+    await world.gates.applyDecision("tenant-default", gate.id,
+      { status: "approved", decidedBy: "operator", effectRan: false });
+    await world.gates.completeEffect("tenant-default", gate.id);
+
+    expect(describeGateOutcome(await world.stored(gate))).toEqual({
+      tone: "attention",
+      title: "Recorded as done, but no Resend reference was saved.",
+      next: "Approvals made before AgencyOS was connected to Resend sent nothing. Look in Resend's sent emails for this email to lead@client.test before requesting it again.",
+    });
+  });
+
+  it("links a Checkout Session only when its URL is https", () => {
+    const gate = (url: string | undefined): PolicyGate => ({
+      id: "gate-1", tenantId: "tenant-default", actionType: "invoice_or_deposit", status: "approved",
+      payload: {}, requestedBy: "operator", correlationId: "corr", effectRan: true,
+      effectStatus: "succeeded", effectReference: { provider: "stripe", id: "cs_test_1", url },
+      createdAt: "2026-12-10T00:00:00.000Z",
+    });
+
+    for (const url of ["javascript:alert(1)", "http://checkout.stripe.com/c/pay/cs_test_1", "not a url", undefined]) {
+      expect(describeGateOutcome(gate(url)).reference).toEqual({ label: "Checkout Session id", id: "cs_test_1", href: undefined });
+    }
+    expect(describeGateOutcome(gate(SESSION_URL)).reference?.href).toBe(SESSION_URL);
+    expect(httpsUrl("https://checkout.stripe.com/x")).toBe("https://checkout.stripe.com/x");
+  });
+
+  it("shows the historical block reason instead of an outcome", async () => {
+    const world = createGateWorld();
+    const gate = await world.gates.create({ tenantId: "tenant-default", actionType: "client_email",
+      payload: { executionMode: "dry-run" }, requestedBy: "operator", correlationId: "old" });
+
+    expect(describeGateOutcome(gate)).toEqual({ tone: "attention",
+      title: "Historical synthetic gate is undecided; format review is required before a decision. No effect was performed." });
+  });
+});
+
+describe("describeGateConnection", () => {
+  it("names the missing variables of the gate's service and never a value", () => {
+    const connection = describeGateConnection({ actionType: "client_email" },
+      { AGENCYOS_EMAIL_FROM: "studio@example.test" });
+
+    expect(connection).toEqual({
+      kind: "not-connected",
+      text: "Email delivery (Resend) is not connected, so approving is refused and the gate stays pending.",
+      missing: ["RESEND_API_KEY"],
+    });
+    expect(JSON.stringify(connection)).not.toContain("studio@example.test");
+  });
+
+  it("says what approving does when the service is connected", () => {
+    const env = { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test" };
+
+    expect(describeGateConnection({ actionType: "invoice_or_deposit" }, env)).toEqual({
+      kind: "connected",
+      text: "Deposits (Stripe Checkout) is connected. Approving creates a Stripe Checkout link for this Deposit.",
+    });
+    expect(describeGateConnection({ actionType: "sow_send" }, {})).toMatchObject({
+      kind: "not-connected", missing: ["RESEND_API_KEY", "AGENCYOS_EMAIL_FROM"] });
+    expect(JSON.stringify(describeGateConnection({ actionType: "invoice_or_deposit" }, env)))
+      .not.toContain("test-token");
+  });
+
+  it("says approving is refused when a variable is set but unusable, naming it and not its value", () => {
+    const resend = describeGateConnection({ actionType: "client_email" },
+      { RESEND_API_KEY: "test-token", AGENCYOS_EMAIL_FROM: "not an address" });
+    const stripe = describeGateConnection({ actionType: "invoice_or_deposit" },
+      { STRIPE_SECRET_KEY: "pk_test_placeholder", AGENCYOS_APP_URL: "https://agencyos.example.test" });
+
+    expect(resend).toEqual({
+      kind: "unusable",
+      text: expect.stringMatching(
+        /^Email delivery \(Resend\) is set up, but approving is refused and the gate stays pending: AGENCYOS_EMAIL_FROM is set but cannot be used\./),
+    });
+    expect(stripe).toMatchObject({ kind: "unusable", text: expect.stringContaining("STRIPE_SECRET_KEY is set but cannot be used.") });
+    for (const text of [JSON.stringify(resend), JSON.stringify(stripe)]) {
+      expect(text).not.toMatch(/not an address|test-token|pk_test_placeholder/);
+    }
+  });
+
+  it("matches what approval does for every connection state", async () => {
+    const world = createGateWorld();
+    const gate = await world.request("client_email", email);
+
+    world.env.AGENCYOS_EMAIL_FROM = "not an address";
+    const unusable = await world.decide(gate.id, "approve");
+    expect(describeGateConnection(gate, world.env).kind).toBe("unusable");
+    expect(unusable.result.status).toBe(409);
+    expect(unusable.requests).toBe(0);
+
+    world.env.AGENCYOS_EMAIL_FROM = "studio@example.test";
+    expect(describeGateConnection(gate, world.env).kind).toBe("connected");
+    expect((await world.decide(gate.id, "approve", [RESEND_SENT])).result.status).toBe(200);
+  });
+
+  it("needs no service for a dry run", () => {
+    expect(describeGateConnection({ actionType: "client_email", dryRun: true }, {})).toMatchObject({ kind: "dry-run" });
+  });
+});
+
+describe("describeDecisionResult for every answer of handleDecidePolicyGate", () => {
+  it("reports a send, a Checkout Session and a denial with what the provider returned", async () => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const sent = await world.request("client_email", email);
+    const deposit = await world.request("invoice_or_deposit",
+      { kind: "deposit", amount: 500, projectId: project.id }, { projectId: project.id });
+    const denied = await world.request("client_email", email);
+
+    const approvedEmail = await world.decide(sent.id, "approve", [RESEND_SENT]);
+    const approvedDeposit = await world.decide(deposit.id, "approve", [checkoutSession(50000)]);
+    const deniedResult = await world.decide(denied.id, "deny");
+
+    expect(describeDecisionResult("approve", approvedEmail.result)).toEqual({
+      success: `Sent through Resend. Resend message id: ${RESEND_SENT.json.id}.` });
+    expect(describeDecisionResult("approve", approvedDeposit.result)).toEqual({
+      success: `Stripe Checkout Session created. Checkout Session id: ${SESSION_ID}.` });
+    expect(describeDecisionResult("deny", deniedResult.result)).toEqual({
+      success: "Denied. Nothing was sent or charged." });
+    expect([approvedEmail, approvedDeposit, deniedResult].map(({ result }) => decisionChangesQueue(result.status)))
+      .toEqual([true, true, true]);
+  });
+
+  it("passes on a refusal before the claim, which leaves the gate pending", async () => {
+    const world = createGateWorld();
+    delete world.env.RESEND_API_KEY;
+    const gate = await world.request("client_email", email);
+    const invalid = await world.request("client_email", { ...email, to: "Lead <lead@client.test>" });
+
+    const notConnected = await world.decide(gate.id, "approve");
+    world.env.RESEND_API_KEY = "test-token";
+    const refused = await world.decide(invalid.id, "approve");
+
+    expect(notConnected.result.status).toBe(409);
+    expect(describeDecisionResult("approve", notConnected.result)).toEqual({
+      error: "Approval not recorded. Email delivery (Resend) is not connected. Set RESEND_API_KEY in the server environment.",
+    });
+    expect(refused.result.status).toBe(400);
+    expect(describeDecisionResult("approve", refused.result).error).toMatch(
+      /^Approval not recorded\. The saved action is invalid: The recipient must be one email address/);
+    expect(decisionChangesQueue(refused.result.status)).toBe(false);
+    expect((await world.stored(gate)).status).toBe("pending");
+    expect((await world.stored(invalid)).status).toBe("pending");
+    expect(notConnected.requests + refused.requests).toBe(0);
+  });
+
+  it("says nothing left AgencyOS when the provider refused after the claim", async () => {
+    const world = createGateWorld();
+    const gate = await world.request("client_email", email);
+
+    const { result } = await world.decide(gate.id, "approve", [RESEND_REFUSED]);
+
+    expect(result.status).toBe(502);
+    expect(describeDecisionResult("approve", result).error).toMatch(
+      /^Approved, but the action failed\. Nothing left AgencyOS\. .*not verified\. The action can be requested again\.$/);
+    expect(decisionChangesQueue(result.status)).toBe(true);
+  });
+
+  it("never claims success when the outcome is unknown", async () => {
+    const world = createGateWorld();
+    const gate = await world.request("client_email", email);
+
+    const { result } = await world.decide(gate.id, "approve", [lostResponse(), lostResponse(), lostResponse()]);
+
+    expect(result.status).toBe(503);
+    expect(describeDecisionResult("approve", result)).toEqual({
+      error: "Outcome unknown: AgencyOS could not confirm what happened, and nothing will be retried. See Recent decisions for what to check.",
+    });
+    expect(decisionChangesQueue(result.status)).toBe(true);
+  });
+
+  it("reports a dry run and its recovery", async () => {
+    const world = createGateWorld();
+    const recorded = await world.request("client_email", { to: "lead@example.test" }, { dryRun: true });
+    const unrecorded = await world.request("client_email", { to: "other@example.test" }, { dryRun: true });
+    vi.spyOn(world.gates, "completeDryRun").mockRejectedValueOnce(new Error("Database unavailable"));
+
+    const failedFirst = await world.decide(unrecorded.id, "approve");
+    const approved = await world.decide(recorded.id, "approve");
+    const recovered = await world.decide(unrecorded.id, "recover");
+
+    expect(failedFirst.result.status).toBe(503);
+    expect(describeDecisionResult("approve", failedFirst.result)).toEqual({
+      error: "Dry run approved, but its receipt was not recorded. Nothing was sent. Recover the dry run under Recent decisions.",
+    });
+    expect(describeDecisionResult("approve", approved.result)).toEqual({ success: "Dry run recorded. Nothing was sent." });
+    expect(describeDecisionResult("recover", recovered.result)).toEqual({ success: "Dry run receipt recorded. Nothing was sent." });
+    expect(describeDecisionResult("recover", { status: 503, body: { error: "Dry-run effect requires explicit recovery" } }))
+      .toEqual({ error: "Dry run receipt still not recorded. Nothing was sent; try again." });
+  });
+
+  it("passes on already decided, not found and access refusals", async () => {
+    const world = createGateWorld();
+    const gate = await world.request("client_email", email);
+    await world.decide(gate.id, "deny");
+
+    const again = await world.decide(gate.id, "approve");
+    const missing = await world.decide("no-such-gate", "approve");
+    const anonymous = await handleDecidePolicyGate({ session: null, service: world.service,
+      gateId: gate.id, body: { decision: "approve" } });
+    const client = await handleDecidePolicyGate({
+      session: { user: { ...operator.user, role: "client" } }, service: world.service,
+      gateId: gate.id, body: { decision: "approve" } });
+
+    expect(describeDecisionResult("approve", again.result)).toEqual({ error: "Policy gate already decided" });
+    expect(decisionChangesQueue(again.result.status)).toBe(true);
+    expect(describeDecisionResult("approve", missing.result)).toEqual({ error: "Policy gate not found" });
+    expect(describeDecisionResult("approve", anonymous)).toEqual({ error: "Unauthorized" });
+    expect(describeDecisionResult("approve", client)).toEqual({ error: "Forbidden" });
+  });
+});

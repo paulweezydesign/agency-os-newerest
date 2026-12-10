@@ -3,46 +3,52 @@
 ## Local bootstrap
 
 ```bash
-npm install
-cp .env.example .env   # if present; set MONGODB_URI for persisted paths
-npm run seed           # in-memory seed smoke via vitest
-npm run demo           # pipeline + artifact demo paths
-npm run lint && npm run typecheck && npm run test && npm run build
+npm ci
+cp .env.example .env.local   # set MONGODB_URI; outside services stay off until their variables are set
+npm run test:scenarios       # pipeline, artifact and seed scenarios as tests (in-memory, no outside calls)
+npm run build                # lint, typecheck, tests, production build
 ```
 
 Seed users (Credentials): `admin@agencyos.local` / `admin-dev`, `operator@agencyos.local` / `operator-dev`, `client@agencyos.local` / `client-dev` (portal client id `SEED_CLIENT_ID`).
 
 ## External API resilience
 
-| Integration | v1 seam | Retries / timeouts |
+Every outside service adapter goes through `integrationRequest` (`src/lib/integrations/http.ts`), which uses the shared `withRetry` helper (`src/lib/http/with-retry.ts`: timeout, exponential backoff, `Retry-After`). Reads retry automatically, and so do Exa searches and OpenAI embedding requests, which change nothing. A write retries only when it carries an idempotency key the provider honours (Resend and Stripe, key `policy-gate/<gateId>`). Once any attempt of a write may have reached the provider, a failure is reported as `unknown`, never as "not sent".
+
+| Integration | When it is not connected | When the provider fails |
 | --- | --- | --- |
-| Resend | in-memory client | Fail on invalid recipient; HTTP adapter should use `withRetry` |
-| Slack | in-memory client | Fail-open notifier; errors logged to AgentActionLog |
-| Stripe | in-memory fixture; deployed webhook unavailable | Test signature only, not live provider verification; see [webhook safety](webhook-safety.md) |
-| Figma | in-memory client | Design-review attach uses `withRetry` for rate-limit/unavailable |
-| Exa / Linear / Monday / GitHub | in-memory clients | Sync logs record conflicts; HTTP adapters should set 10s timeout + 2 retries |
-| Shared helper | `src/lib/http/with-retry.ts` | Exponential backoff, TimeoutError, configurable `shouldRetry` |
+| Resend, Stripe (approval effects) | Approval refused with 409 before the gate is claimed; it stays pending | Refused by the provider: gate `failed` (502), nothing left AgencyOS; fix the cause and request the action again. Ambiguous: gate `unknown` (503); check the provider before acting |
+| Slack | Notices skipped | Written to AgentActionLog as an error; never fails the triggering operation |
+| Linear, Monday.com (Task mirror) | Mirror skipped | Written to the sync log with outcome `error`; the Task save still succeeds |
+| GitHub, Exa, knowledge base (agent tools) | The tool call fails and names the missing variables | The tool call fails with the provider's scrubbed message |
+| Figma (design review attach) | 503 | Logged to AgentActionLog; 400 with an actionable message |
 
-Circuit breaker: v1 does not trip a global breaker; prefer fail-open notifications and logged sync rejects. Add per-client breakers when live HTTP clients land.
+`/dashboard/connections` shows which services are connected and runs a read-only connection test. A changed variable takes effect after a restart or redeploy. Setup for each service is in [Connecting outside services](integrations.md).
 
-## Webhook availability
+Circuit breaker: there is no global breaker; side-channels fail open and sync failures are logged.
 
-Linear, Monday, and Stripe webhook routes are synthetic-only and return 503 in production and every Vercel runtime. Local fixture routes remain unauthenticated: bind development servers to `127.0.0.1` and use only an isolated fictional database. See [webhook safety](webhook-safety.md) before running fixtures or implementing real provider delivery.
+## Webhooks
+
+The Stripe, Linear and Monday.com webhook routes answer 503 until their signing secret is set, then verify the provider's signature over the raw body before parsing, and apply each event once through a ledger in MongoDB. [Webhook safety](webhook-safety.md) lists every response; [Connecting outside services](integrations.md) says how to subscribe each one.
 
 ## Correlation IDs
 
-Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Query AgentActionLog by `tenantId` + `correlationId` when debugging a failed demo effect or Figma attach.
+Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Query AgentActionLog by `tenantId` + `correlationId` when debugging a failed approval effect or Figma attach.
 
 ## Common failures
 
-- **Figma attach 400** — invalid URL or mocked file missing; seed key `AbCdEf123` exists in the demo client.
-- **Policy gate stuck pending** — approve/deny as operator; check Slack/#agencyos-ops mock messages in tests.
+- **Figma attach 400** — the link is not a `figma.com/file/<key>` or `/design/<key>` URL, or Figma refused it (the token's account cannot view the file, or the token expired). **503** means `FIGMA_ACCESS_TOKEN` is not set.
+- **Approval refused with 409** — the gate's provider is not connected, or a variable is set but unusable (for example a publishable Stripe key or a relative `AGENCYOS_APP_URL`); the message names the variable and the gate stays pending. Fix it, restart, and approve again. A 409 also means the gate was already decided.
+- **Approval refused with 400** — the saved action is not valid (for example a recipient with a display name, or a non-USD deposit); the gate stays pending.
+- **Gate `failed` (502)** — the provider refused the call and nothing left AgencyOS. Fix the cause and request the action again.
+- **Gate `unknown` (503)** — AgencyOS cannot tell whether the provider acted. Check the Resend log or the Stripe Dashboard for the gate's idempotency key `policy-gate/<gateId>` before doing anything else.
 - **Portal 404** — ensure Client id matches `SEED_CLIENT_ID` for the seed client user.
-- **Stripe webhook reject** — signature/verification failure in `webhook-api`; use test helper client.
+- **Deposit paid but not credited** — check the Stripe event destination's delivery log. 401 means `STRIPE_WEBHOOK_SECRET` does not match the destination; 503 means it is not set; an `ignored` thin event means the destination uses thin payloads instead of snapshot; `mismatch` or `unknown_session` means the session does not match a stored Deposit request.
+- **Tracker change not applied** — read the sync log (`/api/sync-logs`, `/api/monday-sync-logs`). A Monday.com 401 usually means the webhook was not created by the monday app, or a proxy rewrote the `Host` header.
 
 ## Incident checklist
 
 1. Capture `correlationId` from the failing request.
 2. List AgentActionLog entries for that id.
-3. Confirm which external seam failed (Slack/Figma/Stripe/tracker).
-4. Retry only idempotent writes; do not re-approve already decided gates.
+3. Confirm which outside service failed (Resend, Stripe, Slack, Figma, a tracker) and whether it is connected on `/dashboard/connections`.
+4. Retry only idempotent writes; do not re-approve already decided gates. Resolve an `unknown` gate against the provider's own records first.

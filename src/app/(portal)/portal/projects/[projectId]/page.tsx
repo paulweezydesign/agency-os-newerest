@@ -9,15 +9,18 @@ import { getDesignReviewService } from "@/lib/design-reviews/get-design-review-s
 import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
 import { handleGetPortalProject } from "@/lib/portal/portal-api";
 import { getProjectService } from "@/lib/projects/get-project-service";
+import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
 import { DesignReviewActions } from "./design-review-actions";
+import { PortalDeposits, readCheckoutReturn } from "./portal-deposits";
 
 export const dynamic = "force-dynamic";
 
 type PortalProjectPageProps = {
   params: Promise<{ projectId: string }>;
+  searchParams: Promise<{ deposit?: string | string[] }>;
 };
 
-const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
+const PortalProjectPage = async ({ params, searchParams }: PortalProjectPageProps) => {
   const { projectId } = await params;
   const session = toAuthSession(await auth());
   const access = resolvePortalAccess(session, findSeedClientIdForUser);
@@ -46,6 +49,11 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
   const designReviews = await (
     await getDesignReviewService()
   ).listByProject(access.context.tenantId, projectId);
+  // Only after handleGetPortalProject found the Project for this Client.
+  const depositRequests = await createMongooseDepositRequestRepository().listByProject(
+    access.context.tenantId,
+    project.id,
+  );
 
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-8 px-6 py-10">
@@ -81,6 +89,12 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
           <p className="mt-1 font-medium">{project.spend}</p>
         </div>
       </section>
+
+      <PortalDeposits
+        requests={depositRequests}
+        now={new Date()}
+        returned={readCheckoutReturn((await searchParams).deposit)}
+      />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <h2 className="text-lg font-medium text-slate-900">Design reviews</h2>
