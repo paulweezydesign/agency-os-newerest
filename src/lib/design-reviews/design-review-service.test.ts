@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -18,9 +18,11 @@ import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDesignReviewRepository } from "./design-review-repository";
 import {
   createDesignReviewService,
+  DesignReviewNotFoundError,
   DesignReviewStateError,
   FigmaAttachError,
 } from "./design-review-service";
+import type { DesignReview } from "./schemas";
 
 const seededFigma = () => {
   const figma = createInMemoryFigmaClient();
@@ -110,6 +112,47 @@ describe("design review service", () => {
         decidedBy: "user-client",
       }),
     ).rejects.toBeInstanceOf(DesignReviewStateError);
+  });
+
+  it("refuses a decided review before attempting a write", async () => {
+    const { project } = await setup();
+    const repository = createInMemoryDesignReviewRepository();
+    const reviews = createDesignReviewService({
+      reviews: repository,
+      projects: { get: async () => null },
+    });
+    const created = await repository.create({
+      tenantId: "t1",
+      projectId: project.id,
+      title: "Logo",
+      assetUrl: "https://cdn.example.com/logo.png",
+    });
+    await reviews.decide({
+      tenantId: "t1",
+      projectId: project.id,
+      reviewId: created.id,
+      decision: "approve",
+      decidedBy: "user-client",
+    });
+    const update = vi.spyOn(repository, "update");
+
+    await expect(
+      reviews.decide({
+        tenantId: "t1",
+        projectId: project.id,
+        reviewId: created.id,
+        decision: "reject",
+        decidedBy: "user-client",
+      }),
+    ).rejects.toThrow("Review already approved");
+    await expect(
+      reviews.annotate({
+        tenantId: "t1",
+        reviewId: created.id,
+        annotation: "Too late",
+      }),
+    ).rejects.toThrow("Cannot annotate a approved review");
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("attaches a Figma deep-link and still supports approve", async () => {
@@ -237,5 +280,154 @@ describe("design review service", () => {
     const logs = await actionLogs.listByCorrelationId("t1", "corr-figma-off");
     expect(logs).toHaveLength(1);
     expect(logs[0]?.status).toBe("error");
+  });
+
+  it("lets only one of two concurrent decisions succeed", async () => {
+    const { reviews, project } = await setup();
+    const created = await reviews.create({
+      tenantId: "t1",
+      projectId: project.id,
+      title: "Homepage",
+      assetUrl: "https://cdn.example.com/home.png",
+    });
+    const decide = (decision: "approve" | "reject") =>
+      reviews.decide({
+        tenantId: "t1",
+        projectId: project.id,
+        reviewId: created.id,
+        decision,
+        decidedBy: `user-${decision}`,
+      });
+
+    // Both read the review as pending before either writes.
+    const [approved, rejected] = await Promise.allSettled([
+      decide("approve"),
+      decide("reject"),
+    ]);
+
+    expect(approved).toMatchObject({
+      status: "fulfilled",
+      value: { status: "approved", decidedBy: "user-approve" },
+    });
+    expect(rejected.status).toBe("rejected");
+    const reason = (rejected as PromiseRejectedResult).reason as Error;
+    expect(reason).toBeInstanceOf(DesignReviewStateError);
+    expect(reason.message).toBe("Review already approved");
+    expect(await reviews.listByProject("t1", project.id)).toEqual([
+      (approved as PromiseFulfilledResult<DesignReview>).value,
+    ]);
+  });
+
+  it("refuses an annotation that arrives after a decision", async () => {
+    const { reviews, project } = await setup();
+    const created = await reviews.create({
+      tenantId: "t1",
+      projectId: project.id,
+      title: "Homepage",
+      assetUrl: "https://cdn.example.com/home.png",
+    });
+
+    const [, annotated] = await Promise.allSettled([
+      reviews.decide({
+        tenantId: "t1",
+        projectId: project.id,
+        reviewId: created.id,
+        decision: "reject",
+        annotation: "Wrong palette",
+        decidedBy: "user-client",
+      }),
+      reviews.annotate({
+        tenantId: "t1",
+        reviewId: created.id,
+        annotation: "Tighten spacing",
+      }),
+    ]);
+
+    expect(annotated.status).toBe("rejected");
+    const reason = (annotated as PromiseRejectedResult).reason as Error;
+    expect(reason).toBeInstanceOf(DesignReviewStateError);
+    expect(reason.message).toBe("Cannot annotate a rejected review");
+    const [stored] = await reviews.listByProject("t1", project.id);
+    expect(stored).toMatchObject({
+      status: "rejected",
+      annotation: "Wrong palette",
+    });
+    await expect(
+      reviews.annotate({
+        tenantId: "t1",
+        reviewId: created.id,
+        annotation: "Still too late",
+      }),
+    ).rejects.toThrow("Cannot annotate a rejected review");
+  });
+
+  it("keeps an annotation written while the Client was deciding", async () => {
+    const { reviews, project } = await setup();
+    const created = await reviews.create({
+      tenantId: "t1",
+      projectId: project.id,
+      title: "Homepage",
+      assetUrl: "https://cdn.example.com/home.png",
+    });
+    await reviews.annotate({
+      tenantId: "t1",
+      reviewId: created.id,
+      annotation: "First note",
+    });
+
+    // The decision reads the review before the annotation is written and
+    // writes after it.
+    const [, decided] = await Promise.all([
+      reviews.annotate({
+        tenantId: "t1",
+        reviewId: created.id,
+        annotation: "Tighten spacing",
+      }),
+      reviews.decide({
+        tenantId: "t1",
+        projectId: project.id,
+        reviewId: created.id,
+        decision: "approve",
+        decidedBy: "user-client",
+      }),
+    ]);
+
+    const [stored] = await reviews.listByProject("t1", project.id);
+    expect(decided).toEqual(stored);
+    expect(stored).toMatchObject({
+      status: "approved",
+      annotation: "Tighten spacing",
+    });
+  });
+
+  it("reports a review that disappeared before the decision was written as not found", async () => {
+    const { project } = await setup();
+    const repository = createInMemoryDesignReviewRepository();
+    const created = await repository.create({
+      tenantId: "t1",
+      projectId: project.id,
+      title: "Homepage",
+      assetUrl: "https://cdn.example.com/home.png",
+    });
+    let reads = 0;
+    const reviews = createDesignReviewService({
+      reviews: {
+        ...repository,
+        getByTenantAndId: async (tenantId, id) =>
+          (reads += 1) === 1 ? repository.getByTenantAndId(tenantId, id) : null,
+        update: async () => null,
+      },
+      projects: { get: async () => null },
+    });
+
+    await expect(
+      reviews.decide({
+        tenantId: "t1",
+        projectId: project.id,
+        reviewId: created.id,
+        decision: "approve",
+        decidedBy: "user-client",
+      }),
+    ).rejects.toBeInstanceOf(DesignReviewNotFoundError);
   });
 });

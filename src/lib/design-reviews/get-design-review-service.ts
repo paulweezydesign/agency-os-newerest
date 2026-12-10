@@ -1,26 +1,24 @@
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
+import { connectMongo } from "@/lib/db/mongodb";
 import { getFigmaClient } from "@/lib/figma/get-figma-client";
 import { getProjectService } from "@/lib/projects/get-project-service";
-import { createInMemoryDesignReviewRepository } from "./design-review-repository";
 import {
   createDesignReviewService,
   type DesignReviewService,
 } from "./design-review-service";
+import { createMongooseDesignReviewRepository } from "./mongoose-design-review-repository";
 
-let shared: DesignReviewService | null = null;
-
-/** v1 in-memory design reviews with optional mocked Figma deep-link. */
+/**
+ * Design reviews in MongoDB. Built on every call, like getFigmaClient(), so
+ * nothing is held between requests.
+ */
 export const getDesignReviewService = async (): Promise<DesignReviewService> => {
-  if (shared) {
-    return shared;
-  }
-
+  await connectMongo();
   const projects = await getProjectService();
-  shared = createDesignReviewService({
-    reviews: createInMemoryDesignReviewRepository(),
+  return createDesignReviewService({
+    reviews: createMongooseDesignReviewRepository(),
     projects,
     figma: getFigmaClient(),
-    actionLogs: createInMemoryAgentActionLogRepository(),
+    actionLogs: createMongooseAgentActionLogRepository(),
   });
-  return shared;
 };
