@@ -12,7 +12,12 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "./deposit-request-repository";
 import { depositAmountSchema } from "./deposit-request-schemas";
-import { applyCheckoutCompleted, createDepositService } from "./deposit-service";
+import {
+  applyCheckoutCompleted,
+  applyCheckoutFailed,
+  applyCheckoutPending,
+  createDepositService,
+} from "./deposit-service";
 import { STRIPE_MAX_AMOUNT_CENTS } from "./stripe-client";
 import { createInMemoryStripeClient } from "./stripe-client.fake";
 
@@ -34,7 +39,8 @@ const setup = () => {
     projects: projectRepository,
     clients: clientRepository,
     depositRequests,
-    env: { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test" },
+    env: { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test",
+      STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" },
   });
   const policyGates = createPolicyGateService(
     createInMemoryPolicyGateRepository(),
@@ -217,5 +223,31 @@ describe("deposit service", () => {
       await applyCheckoutCompleted(deps, { ...session, payment_status: "paid", amount_total: 1000 }),
     ).toEqual({ outcome: "mismatch" });
     expect((await depositRequests.getBySessionId(session.id))?.status).toBe("open");
+  });
+
+  it("marks a delayed payment processing, then failed, and credits nothing", async () => {
+    const { depositRequests } = setup();
+    const request = await depositRequests.create({ tenantId: "t1", projectId: "p1", gateId: "g1",
+      sessionId: "cs_test_delayed", url: "https://checkout.stripe.com/c/pay/cs_test_delayed",
+      amount: 1000, currency: "usd" });
+    const session = {
+      id: request.sessionId,
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "unpaid" as const,
+      metadata: { tenantId: "t1", projectId: "p1", gateId: "g1" },
+    };
+    const deps = { depositRequests };
+    const scope = { tenantId: "t1", projectId: "p1" };
+
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
+    expect(await applyCheckoutFailed(deps, session)).toEqual({ outcome: "payment_failed", ...scope });
+    expect(await applyCheckoutFailed(deps, session)).toEqual({ outcome: "payment_failed", ...scope });
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "already_settled", ...scope });
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("failed");
+    expect(await applyCheckoutFailed(deps, { ...session, id: "cs_test_other" }))
+      .toEqual({ outcome: "unknown_session" });
+    expect(await applyCheckoutPending(deps, { ...session, amount_total: 1 })).toEqual({ outcome: "mismatch" });
   });
 });

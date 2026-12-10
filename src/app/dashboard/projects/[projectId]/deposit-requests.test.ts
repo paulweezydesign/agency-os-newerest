@@ -100,6 +100,30 @@ describe("Deposits on the Project page", () => {
     expect(render([request], new Date())).not.toContain("javascript:");
   });
 
+  it("shows a delayed payment as processing and a failed one as failed, never as expired", async () => {
+    const repository = createInMemoryDepositRequestRepository();
+    const base = { tenantId: "tenant-default", projectId: "project-1", currency: "usd" as const };
+    await repository.create({ ...base, gateId: "gate-processing", sessionId: "cs_test_processing",
+      url: "https://checkout.stripe.com/c/pay/cs_test_processing", amount: 300 });
+    await repository.markProcessing("cs_test_processing");
+    await repository.create({ ...base, gateId: "gate-failed", sessionId: "cs_test_failed",
+      url: "https://checkout.stripe.com/c/pay/cs_test_failed", amount: 400 });
+    await repository.markProcessing("cs_test_failed");
+    await repository.markFailed("cs_test_failed");
+    const requests = await repository.listByProject("tenant-default", "project-1");
+
+    const html = render(requests, new Date(Date.now() + 3 * DAY_MS));
+
+    const processing = itemOf(html, "$300.00");
+    expect(processing).toContain("Payment processing");
+    expect(processing).toContain("It is credited here once Stripe confirms it");
+    expect(processing).not.toMatch(/expired|checkout\.stripe\.com/);
+    const failed = itemOf(html, "$400.00");
+    expect(failed).toContain("Payment did not go through");
+    expect(failed).toContain("Nothing was credited");
+    expect(failed).not.toMatch(/expired|checkout\.stripe\.com/);
+  });
+
   it("says when payments cannot be recorded because the Stripe webhook is not connected", async () => {
     const html = render([], new Date(), ["STRIPE_WEBHOOK_SECRET"]);
 

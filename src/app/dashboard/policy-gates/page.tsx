@@ -9,8 +9,8 @@ import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
 import { handleListPolicyGates } from "@/lib/policy-gates/policy-gates-api";
 import { PolicyGateDecisionButtons } from "./decision-buttons";
-import { describeGateConnection, describeGateOutcome } from "./gate-display";
-import { GateConnectionNote, GateOutcomeView } from "./gate-outcome";
+import { describeGateAction, describeGateConnection, describeGateOutcome } from "./gate-display";
+import { GateActionSummary, GateConnectionNote, GateOutcomeView } from "./gate-outcome";
 import { RequestClientEmailForm } from "./request-client-email-form";
 
 export const dynamic = "force-dynamic";
@@ -87,40 +87,44 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
           <p className="mt-2 text-sm text-slate-600">No pending gates.</p>
         ) : (
           <ul className="mt-4 grid gap-3">
-            {pending.map((gate) => (
-              <li
-                key={gate.id}
-                id={`gate-${gate.id}`}
-                className="rounded-md border border-slate-200 px-4 py-3"
-              >
-                <p className="font-medium text-slate-900">{gate.actionType}{gate.dryRun ? " · dry run, zero sends" : ""}</p>
-                <p className="mt-1 text-sm text-slate-600">
-                  Requested by {gate.requestedBy}
-                  {gate.projectId ? ` · project ${gate.projectId}` : ""}
-                </p>
-                <pre className="mt-2 overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
-                  {JSON.stringify(gate.payload, null, 2)}
-                </pre>
-                {historicalGateBlockReason(gate) ? (
-                  <p className="mt-3 text-sm text-slate-700" role="status">
-                    {historicalGateBlockReason(gate)}
+            {pending.map((gate) => {
+              const action = describeGateAction(gate);
+              return (
+                <li
+                  key={gate.id}
+                  id={`gate-${gate.id}`}
+                  className="rounded-md border border-slate-200 px-4 py-3"
+                >
+                  <p className="font-medium text-slate-900">{gate.actionType}{gate.dryRun ? " · dry run, zero sends" : ""}</p>
+                  <p className="mt-1 text-sm text-slate-600">
+                    Requested by {gate.requestedBy}
+                    {gate.projectId ? ` · project ${gate.projectId}` : ""}
                   </p>
-                ) : (
-                  <>
-                    <GateConnectionNote
-                      id={`gate-${gate.id}-connection`}
-                      connection={describeGateConnection(gate)}
-                    />
-                    <div className="mt-3">
-                      <PolicyGateDecisionButtons
-                        gateId={gate.id}
-                        describedBy={`gate-${gate.id}-connection`}
+                  {action ? <GateActionSummary action={action} /> : null}
+                  <pre className="mt-2 overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
+                    {JSON.stringify(gate.payload, null, 2)}
+                  </pre>
+                  {historicalGateBlockReason(gate) ? (
+                    <p className="mt-3 text-sm text-slate-700" role="status">
+                      {historicalGateBlockReason(gate)}
+                    </p>
+                  ) : (
+                    <>
+                      <GateConnectionNote
+                        id={`gate-${gate.id}-connection`}
+                        connection={describeGateConnection(gate)}
                       />
-                    </div>
-                  </>
-                )}
-              </li>
-            ))}
+                      <div className="mt-3">
+                        <PolicyGateDecisionButtons
+                          gateId={gate.id}
+                          describedBy={`gate-${gate.id}-connection`}
+                        />
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

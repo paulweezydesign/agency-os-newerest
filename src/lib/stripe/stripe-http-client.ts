@@ -317,6 +317,15 @@ const parseSession = (json: unknown): ParsedSession | null => {
   };
 };
 
+/**
+ * Public pages a Client is sent to from Checkout. The Client may have no
+ * AgencyOS session, so they carry no Project or session id and show none.
+ */
+export const CHECKOUT_RETURN_PATHS = {
+  success: "/pay/thank-you",
+  cancel: "/pay/cancelled",
+} as const;
+
 export const createStripeHttpClient = (
   config: StripeConfig,
   deps: StripeHttpClientDeps = {},
@@ -348,30 +357,20 @@ export const createStripeHttpClient = (
     ];
     if (gateId !== undefined) metadata.push(["gateId", gateId]);
     checkMetadata(metadata);
-    // encodeURIComponent leaves dots alone, and a browser resolves a "." or
-    // ".." segment, so the return URL would leave the Project's page.
-    if (projectId === "." || projectId === "..") {
-      throw new StripeClientError(
-        "projectId cannot be used in the Checkout return URL.",
-      );
-    }
     if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(idempotencyKey)) {
       throw new StripeClientError(
         "The idempotency key must be 1 to 255 visible ASCII characters without spaces.",
       );
     }
 
-    const returnUrl = `${settings.appUrl}/portal/projects/${encodeURIComponent(projectId)}`;
     const form = new URLSearchParams([
       ["mode", "payment"],
       ["line_items[0][price_data][currency]", "usd"],
       ["line_items[0][price_data][product_data][name]", "Deposit"],
       ["line_items[0][price_data][unit_amount]", String(cents)],
       ["line_items[0][quantity]", "1"],
-      // Stripe fills in the template, so the return names the session that was paid:
-      // https://docs.stripe.com/payments/checkout/custom-success-page#modify-the-success-url
-      ["success_url", `${returnUrl}?deposit=paid&session_id={CHECKOUT_SESSION_ID}`],
-      ["cancel_url", `${returnUrl}?deposit=cancelled`],
+      ["success_url", `${settings.appUrl}${CHECKOUT_RETURN_PATHS.success}`],
+      ["cancel_url", `${settings.appUrl}${CHECKOUT_RETURN_PATHS.cancel}`],
       ...metadata.map(([key, value]): [string, string] => [`metadata[${key}]`, value]),
     ]);
 

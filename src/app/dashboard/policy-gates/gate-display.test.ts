@@ -4,6 +4,7 @@ import type { PolicyGate } from "@/lib/policy-gates/schemas";
 import {
   decisionChangesQueue,
   describeDecisionResult,
+  describeGateAction,
   describeGateConnection,
   describeGateOutcome,
   httpsUrl,
@@ -57,12 +58,13 @@ describe("describeGateOutcome for every state the service leaves a gate in", () 
       next: "Look in Resend's sent emails for this email to lead@client.test before requesting it again.",
       reference: undefined,
     });
+    // No link: AgencyOS did not record a Deposit request for this session.
     expect(describeGateOutcome(gates.unrecorded)).toEqual({
       tone: "attention",
       title: "Outcome unknown. Stripe may have acted.",
       reason: "AgencyOS could not record the result.",
-      next: `Look in the Stripe Dashboard for a Checkout Session whose metadata has gateId ${gates.unrecorded.id}, and at the Project's Deposits, before requesting this Deposit again.`,
-      reference: { label: "Checkout Session id", id: SESSION_ID, href: SESSION_URL },
+      next: `Look in the Stripe Dashboard for a Checkout Session whose metadata has gateId ${gates.unrecorded.id}, and at the Project's Deposits, before requesting this Deposit again. Unless Checkout Session ${SESSION_ID} is listed in the Project's Deposits, a payment through it is not credited automatically, so do not send its link to the Client. While it is open it can be expired with Stripe's Expire a Checkout Session request (POST /v1/checkout/sessions/${SESSION_ID}/expire) before the Deposit is requested again.`,
+      reference: { label: "Checkout Session id", id: SESSION_ID, href: undefined },
     });
     expect(gates.interrupted.effectStatus).toBe("running");
     expect(describeGateOutcome(gates.interrupted)).toEqual({
@@ -118,6 +120,23 @@ describe("describeGateOutcome for every state the service leaves a gate in", () 
     expect(httpsUrl("https://checkout.stripe.com/x")).toBe("https://checkout.stripe.com/x");
   });
 
+  it("offers no Checkout link for a Deposit gate that is still running or unknown", () => {
+    const gate = (effectStatus: PolicyGate["effectStatus"]): PolicyGate => ({
+      id: "gate-1", tenantId: "tenant-default", actionType: "invoice_or_deposit", status: "approved",
+      payload: {}, requestedBy: "operator", correlationId: "corr", effectRan: false, effectStatus,
+      effectReference: { provider: "stripe", id: "cs_test_1", url: SESSION_URL },
+      createdAt: "2026-12-10T00:00:00.000Z",
+    });
+
+    for (const status of ["running", "unknown"] as const) {
+      const outcome = describeGateOutcome(gate(status));
+      expect(outcome.reference).toEqual({ label: "Checkout Session id", id: "cs_test_1", href: undefined });
+      expect(outcome.next).toContain("a payment through it is not credited automatically");
+      expect(outcome.next).toContain("POST /v1/checkout/sessions/cs_test_1/expire");
+    }
+    expect(describeGateOutcome({ ...gate("succeeded"), effectRan: true }).reference?.href).toBe(SESSION_URL);
+  });
+
   it("shows the historical block reason instead of an outcome", async () => {
     const world = createGateWorld();
     const gate = await world.gates.create({ tenantId: "tenant-default", actionType: "client_email",
@@ -142,16 +161,37 @@ describe("describeGateConnection", () => {
   });
 
   it("says what approving does when the service is connected", () => {
-    const env = { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test" };
+    const env = { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test",
+      STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" };
 
     expect(describeGateConnection({ actionType: "invoice_or_deposit" }, env)).toEqual({
       kind: "connected",
       text: "Deposits (Stripe Checkout) is connected. Approving creates a Stripe Checkout link for this Deposit.",
     });
+    expect(describeGateConnection({ actionType: "sow_send" },
+      { RESEND_API_KEY: "test-token", AGENCYOS_EMAIL_FROM: "studio@example.test" })).toEqual({
+      kind: "connected",
+      text: "Email delivery (Resend) is connected. Approving sends this SOW, exactly as shown, through Resend.",
+    });
     expect(describeGateConnection({ actionType: "sow_send" }, {})).toMatchObject({
       kind: "not-connected", missing: ["RESEND_API_KEY", "AGENCYOS_EMAIL_FROM"] });
     expect(JSON.stringify(describeGateConnection({ actionType: "invoice_or_deposit" }, env)))
-      .not.toContain("test-token");
+      .not.toMatch(/test-token|whsec_test_placeholder/);
+  });
+
+  it("says a Deposit cannot be approved while the payment webhook is not configured", () => {
+    const stripe = { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test" };
+
+    expect(describeGateConnection({ actionType: "invoice_or_deposit" }, stripe)).toEqual({
+      kind: "not-connected",
+      text: "The Stripe payment webhook is not connected, so no payment through a Checkout link would be credited. Approving is refused and the gate stays pending.",
+      missing: ["STRIPE_WEBHOOK_SECRET"],
+    });
+    expect(describeGateConnection({ actionType: "invoice_or_deposit" }, {})).toEqual({
+      kind: "not-connected",
+      text: "Deposits (Stripe Checkout) is not connected, so approving is refused and the gate stays pending.",
+      missing: ["STRIPE_SECRET_KEY", "AGENCYOS_APP_URL (or AUTH_URL)", "STRIPE_WEBHOOK_SECRET"],
+    });
   });
 
   it("says approving is refused when a variable is set but unusable, naming it and not its value", () => {
@@ -186,8 +226,56 @@ describe("describeGateConnection", () => {
     expect((await world.decide(gate.id, "approve", [RESEND_SENT])).result.status).toBe(200);
   });
 
+  it("matches what approval does while the payment webhook is not configured", async () => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit",
+      { kind: "deposit", amount: 500, projectId: project.id }, { projectId: project.id });
+
+    delete world.env.STRIPE_WEBHOOK_SECRET;
+    const refused = await world.decide(gate.id, "approve");
+    expect(describeGateConnection(gate, world.env)).toMatchObject({ kind: "not-connected",
+      missing: ["STRIPE_WEBHOOK_SECRET"] });
+    expect(refused.result).toMatchObject({ status: 409,
+      body: { error: expect.stringContaining("STRIPE_WEBHOOK_SECRET") } });
+    expect(refused.requests).toBe(0);
+    expect((await world.stored(gate)).status).toBe("pending");
+  });
+
   it("needs no service for a dry run", () => {
     expect(describeGateConnection({ actionType: "client_email", dryRun: true }, {})).toMatchObject({ kind: "dry-run" });
+  });
+});
+
+describe("describeGateAction", () => {
+  it("shows the recipient, subject and body a SOW send stored when it was requested", async () => {
+    const world = createGateWorld();
+    const gates = await produceEveryOutcome(world);
+
+    expect(describeGateAction(gates.pendingSow)).toEqual({
+      kind: "email",
+      to: "owner@client.test",
+      subject: "Statement of work: Website rebuild",
+      excerpt: "Scope, timeline and price.",
+    });
+    expect(describeGateAction(gates.pendingLegacySow)).toEqual({
+      kind: "unresolved",
+      text: "Requested before AgencyOS stored the recipient and content of a SOW send, so approving is refused. Deny it and send the SOW again from the Project page.",
+    });
+    expect(describeGateAction(gates.pendingEmail)).toBeUndefined();
+  });
+
+  it("shortens a long body to its beginning", async () => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const sow = await world.createSow(project.id, `${"Scope. ".repeat(60)}End.`);
+    const gate = await world.request("sow_send", { artifactId: sow.id, projectId: project.id },
+      { projectId: project.id });
+
+    const action = describeGateAction(gate);
+
+    expect(action).toMatchObject({ kind: "email", excerpt: expect.stringMatching(/^Scope\. Scope\..*…$/) });
+    expect(action?.kind === "email" && action.excerpt.length).toBeLessThanOrEqual(281);
   });
 });
 
@@ -247,6 +335,23 @@ describe("describeDecisionResult for every answer of handleDecidePolicyGate", ()
     expect(describeDecisionResult("approve", result).error).toMatch(
       /^Approved, but the action failed\. Nothing left AgencyOS\. .*not verified\. The action can be requested again\.$/);
     expect(decisionChangesQueue(result.status)).toBe(true);
+  });
+
+  it("passes on a store refusal before the claim, which sent nothing", async () => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit",
+      { kind: "deposit", amount: 500, projectId: project.id }, { projectId: project.id });
+    vi.spyOn(world.depositRequests, "ready").mockRejectedValueOnce(new Error("Index build failed"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const { result, requests } = await world.decide(gate.id, "approve", [checkoutSession(50000)]);
+
+    expect(result.status).toBe(503);
+    expect(describeDecisionResult("approve", result)).toEqual({ error:
+      "Approval not recorded. AgencyOS cannot store the Deposit request right now, so nothing was sent and the gate stays pending. Try again in a minute." });
+    expect(requests).toBe(0);
+    expect((await world.stored(gate)).status).toBe("pending");
   });
 
   it("never claims success when the outcome is unknown", async () => {

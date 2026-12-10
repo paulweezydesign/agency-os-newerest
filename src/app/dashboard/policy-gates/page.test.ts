@@ -46,7 +46,8 @@ const cardOf = (html: string, gateId: string) => {
 };
 
 const stubServerEnv = (values: Record<string, string>) => {
-  for (const name of ["RESEND_API_KEY", "AGENCYOS_EMAIL_FROM", "STRIPE_SECRET_KEY", "AGENCYOS_APP_URL", "AUTH_URL"]) {
+  for (const name of ["RESEND_API_KEY", "AGENCYOS_EMAIL_FROM", "STRIPE_SECRET_KEY", "AGENCYOS_APP_URL", "AUTH_URL",
+    "STRIPE_WEBHOOK_SECRET"]) {
     vi.stubEnv(name, values[name] ?? "");
   }
 };
@@ -98,6 +99,9 @@ describe("policy gate queue page", () => {
     expect(unrecorded).toContain("Outcome unknown. Stripe may have acted.");
     expect(unrecorded).toContain("AgencyOS could not record the result.");
     expect(unrecorded).toContain(`metadata has gateId ${gates.unrecorded.id}`);
+    expect(unrecorded).toContain(SESSION_ID);
+    expect(unrecorded).not.toContain("href=\"https://checkout.stripe.com");
+    expect(unrecorded).toContain("a payment through it is not credited automatically");
 
     expect(cardOf(html, gates.interrupted.id)).toContain("Possibly interrupted.");
     expect(cardOf(html, gates.denied.id)).toContain("Denied. Nothing was sent or charged.");
@@ -129,7 +133,17 @@ describe("policy gate queue page", () => {
       "Deposits (Stripe Checkout) is not connected, so approving is refused and the gate stays pending.");
     expect(deposit).toContain("STRIPE_SECRET_KEY");
     expect(deposit).toContain("AGENCYOS_APP_URL (or AUTH_URL)");
+    expect(deposit).toContain("STRIPE_WEBHOOK_SECRET");
     expect(deposit).toContain(">Approve</button>");
+
+    const sow = cardOf(html, gates.pendingSow.id);
+    expect(sow).toContain("owner@client.test");
+    expect(sow).toContain("Statement of work: Website rebuild");
+    expect(sow).toContain("Scope, timeline and price.");
+    expect(sow).toContain("Approving sends this SOW, exactly as shown, through Resend.");
+    const legacySow = cardOf(html, gates.pendingLegacySow.id);
+    expect(legacySow).toContain("Deny it and send the SOW again from the Project page.");
+    expect(legacySow).toContain(">Deny</button>");
 
     expect(cardOf(html, gates.pendingDryRun.id)).toContain("Dry run: approving records a receipt");
     const old = cardOf(html, historical.id);

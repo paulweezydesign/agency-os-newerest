@@ -68,6 +68,17 @@ export type ApplyCheckoutResult =
   /** The session does not carry what AgencyOS stored for it; nothing is credited. */
   | { outcome: "mismatch" }
   | {
+      /**
+       * `payment_processing`: the Client finished Checkout with a delayed
+       * payment method. `payment_failed`: that payment did not go through.
+       * `already_settled`: the request was already paid or failed, so this
+       * event changed nothing.
+       */
+      outcome: "payment_processing" | "payment_failed" | "already_settled";
+      tenantId: string;
+      projectId: string;
+    }
+  | {
       outcome: "credited" | "already_credited";
       tenantId: string;
       projectId: string;
@@ -93,6 +104,65 @@ const matchesDepositRequest = (
   // Stripe sends cents; the request holds whole-cent dollars.
   session.amount_total === Math.round(request.amount * 100);
 
+type DepositRequestLookup = Pick<DepositRequestRepository, "getBySessionId">;
+
+const findMatchingRequest = async (
+  depositRequests: DepositRequestLookup,
+  session: CheckoutSessionPayment,
+): Promise<{ request: DepositRequest } | { outcome: "unknown_session" | "mismatch" }> => {
+  const request = await depositRequests.getBySessionId(session.id);
+  if (!request) return { outcome: "unknown_session" };
+  if (!matchesDepositRequest(session, request)) return { outcome: "mismatch" };
+  return { request };
+};
+
+/**
+ * A completed Checkout Session that is not paid yet: the Client chose a
+ * delayed payment method, so the Deposit request is marked processing and
+ * no longer shown as an open link. https://docs.stripe.com/checkout/fulfillment
+ */
+export const applyCheckoutPending = async (
+  deps: {
+    depositRequests: Pick<DepositRequestRepository, "getBySessionId" | "markProcessing">;
+  },
+  session: CheckoutSessionPayment,
+): Promise<ApplyCheckoutResult> => {
+  const found = await findMatchingRequest(deps.depositRequests, session);
+  if (!("request" in found)) return found;
+  const { request } = found;
+
+  const moved = await deps.depositRequests.markProcessing(session.id);
+  return {
+    // A request read as open that did not move was paid or failed meanwhile.
+    outcome: moved || request.status === "processing" ? "payment_processing" : "already_settled",
+    tenantId: request.tenantId,
+    projectId: request.projectId,
+  };
+};
+
+/**
+ * A delayed payment that did not go through. Nothing is credited, and the
+ * Deposit request is marked failed unless it was already paid.
+ * https://docs.stripe.com/api/events/types
+ */
+export const applyCheckoutFailed = async (
+  deps: {
+    depositRequests: Pick<DepositRequestRepository, "getBySessionId" | "markFailed">;
+  },
+  session: CheckoutSessionPayment,
+): Promise<ApplyCheckoutResult> => {
+  const found = await findMatchingRequest(deps.depositRequests, session);
+  if (!("request" in found)) return found;
+  const { request } = found;
+
+  const moved = await deps.depositRequests.markFailed(session.id);
+  return {
+    outcome: moved || request.status === "failed" ? "payment_failed" : "already_settled",
+    tenantId: request.tenantId,
+    projectId: request.projectId,
+  };
+};
+
 /**
  * Credits the Project of a paid Checkout Session once, whichever events carry
  * it, in any order, concurrently or more than once. Tenant, Project and amount
@@ -109,13 +179,9 @@ export const applyCheckoutCompleted = async (
     return { outcome: "awaiting_payment" };
   }
 
-  const request = await deps.depositRequests.getBySessionId(session.id);
-  if (!request) {
-    return { outcome: "unknown_session" };
-  }
-  if (!matchesDepositRequest(session, request)) {
-    return { outcome: "mismatch" };
-  }
+  const found = await findMatchingRequest(deps.depositRequests, session);
+  if (!("request" in found)) return found;
+  const { request } = found;
 
   await deps.depositRequests.markPaid(session.id);
   // A request already paid is credited too: crediting is idempotent on the

@@ -20,9 +20,11 @@ export type StripeCheckoutSession = {
   expiresAt?: string;
 };
 
+// https://docs.stripe.com/api/events/types
 export type StripeCheckoutEventType =
   | "checkout.session.completed"
-  | "checkout.session.async_payment_succeeded";
+  | "checkout.session.async_payment_succeeded"
+  | "checkout.session.async_payment_failed";
 
 export type StripeWebhookEvent = {
   id: string;

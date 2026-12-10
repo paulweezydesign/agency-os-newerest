@@ -5,6 +5,7 @@ import { notConfiguredError } from "@/lib/integrations/registry";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import {
   createPolicyGateService,
+  InvalidPolicyGateRequestError,
   PolicyGateNotConnectedError,
 } from "./policy-gate-service";
 
@@ -349,6 +350,71 @@ describe("createPolicyGateService", () => {
         output: { completionUnconfirmed: true, effectReference: { provider: "resend", id: "email-1" } } });
       await expect(service.approve(decide(gate.id))).rejects.toThrow(/already approved/);
       expect(runEffect).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the recorded gate when the success log entry and the notice both fail", async () => {
+      const runEffect = vi.fn(async () => ({ provider: "resend", id: "email-1" }));
+      const { repository, actionLogs, notifier, service, request, decide } = liveSetup(runEffect);
+      const gate = await request();
+      vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("Write failed"));
+      notifier.notifyPolicyGate.mockRejectedValue(new Error("Slack unavailable"));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const approved = await service.approve(decide(gate.id));
+
+      expect(approved).toMatchObject({ status: "approved", effectRan: true, effectStatus: "succeeded",
+        effectReference: { provider: "resend", id: "email-1" } });
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toEqual(approved);
+      expect(logged).toHaveBeenCalledTimes(2);
+      expect(logged.mock.calls.flat().join(" ")).not.toMatch(/Write failed|Slack unavailable/);
+      expect(runEffect).toHaveBeenCalledTimes(1);
+      logged.mockRestore();
+    });
+  });
+
+  describe("request resolution", () => {
+    const resolvingSetup = (resolveRequest: Parameters<typeof createPolicyGateService>[5]) => {
+      const repository = createInMemoryPolicyGateRepository();
+      const actionLogs = createInMemoryAgentActionLogRepository();
+      const service = createPolicyGateService(repository, actionLogs, vi.fn(), undefined, undefined,
+        resolveRequest);
+      return { repository, actionLogs, service };
+    };
+    const sowRequest = { tenantId: "tenant-a", actionType: "sow_send" as const,
+      payload: { artifactId: "sow-1" }, projectId: "project-1", requestedBy: "operator", correlationId: "sow" };
+
+    it("stores and logs the payload the resolver returns", async () => {
+      const resolveRequest = vi.fn(async ({ payload }: { payload: Record<string, unknown> }) =>
+        ({ ...payload, to: "owner@client.test" }));
+      const { actionLogs, service } = resolvingSetup(resolveRequest);
+
+      const gate = await service.request(sowRequest);
+
+      expect(gate.payload).toEqual({ artifactId: "sow-1", to: "owner@client.test" });
+      expect(resolveRequest).toHaveBeenCalledWith({ tenantId: "tenant-a", actionType: "sow_send",
+        payload: { artifactId: "sow-1" }, projectId: "project-1" });
+      expect((await actionLogs.listByCorrelationId("tenant-a", "sow"))[0]).toMatchObject({
+        input: { payload: { artifactId: "sow-1", to: "owner@client.test" } } });
+    });
+
+    it("queues nothing when the resolver refuses", async () => {
+      const { repository, actionLogs, service } = resolvingSetup(async () => {
+        throw new InvalidPolicyGateRequestError("The Project's Client has no contact email");
+      });
+
+      await expect(service.request(sowRequest)).rejects.toThrow("The Project's Client has no contact email.");
+      expect(await repository.listByTenant("tenant-a")).toEqual([]);
+      expect(await actionLogs.listByCorrelationId("tenant-a", "sow")).toEqual([]);
+    });
+
+    it("does not resolve a dry run", async () => {
+      const resolveRequest = vi.fn(async () => ({}));
+      const { service } = resolvingSetup(resolveRequest);
+
+      await service.request({ tenantId: "tenant-a", actionType: "client_email",
+        payload: { to: "lead@example.test" }, requestedBy: "operator", correlationId: "dry", dryRun: true });
+
+      expect(resolveRequest).not.toHaveBeenCalled();
     });
   });
 });

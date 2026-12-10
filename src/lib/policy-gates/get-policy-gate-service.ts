@@ -33,5 +33,6 @@ export const getPolicyGateService = async (): Promise<PolicyGateService> => {
     effects.run,
     { notifyPolicyGate: (input) => getSlackNotifier(actionLogs).notifyPolicyGate(input) },
     effects.prepare,
+    effects.resolveRequest,
   );
 };

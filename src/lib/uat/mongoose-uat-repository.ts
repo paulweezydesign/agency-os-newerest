@@ -1,3 +1,4 @@
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import type { UatChecklist } from "./schemas";
 import { getUatChecklistModel } from "./uat-checklist-model";
 import type { UatRepository } from "./uat-repository";
@@ -59,8 +60,7 @@ export const createMongooseUatRepository = (): UatRepository => ({
     // Without the unique index two concurrent upserts can each insert a
     // checklist, so wait for the index build before the first upsert.
     // https://www.mongodb.com/docs/manual/reference/method/db.collection.update/#upsert-with-duplicate-values
-    // https://mongoosejs.com/docs/api/model.html#Model.init()
-    await model.init();
+    await ensureModelIndexes(model);
     // Mongoose gives each item subdocument its own ObjectId.
     // https://mongoosejs.com/docs/subdocs.html#finding-a-subdocument
     const items = labels.map((label) => ({ label, completed: false }));

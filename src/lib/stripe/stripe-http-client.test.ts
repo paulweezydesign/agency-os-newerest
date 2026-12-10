@@ -36,7 +36,7 @@ const sessionBody = {
   amount_total: 125050,
   automatic_tax: { enabled: false, liability: null, status: null },
   billing_address_collection: null,
-  cancel_url: `${APP_URL}/portal/projects/project-1?deposit=cancelled`,
+  cancel_url: `${APP_URL}/pay/cancelled`,
   client_reference_id: null,
   created: 1679600215,
   currency: "usd",
@@ -50,7 +50,7 @@ const sessionBody = {
   payment_method_types: ["card"],
   payment_status: "unpaid",
   status: "open",
-  success_url: `${APP_URL}/portal/projects/project-1?deposit=paid&session_id={CHECKOUT_SESSION_ID}`,
+  success_url: `${APP_URL}/pay/thank-you`,
   ui_mode: "hosted_page",
   url: SESSION_URL,
 };
@@ -107,8 +107,8 @@ const expectedForm =
   "&line_items%5B0%5D%5Bprice_data%5D%5Bproduct_data%5D%5Bname%5D=Deposit" +
   "&line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=125050" +
   "&line_items%5B0%5D%5Bquantity%5D=1" +
-  "&success_url=https%3A%2F%2Fagencyos.example.test%2Fportal%2Fprojects%2Fproject-1%3Fdeposit%3Dpaid%26session_id%3D%7BCHECKOUT_SESSION_ID%7D" +
-  "&cancel_url=https%3A%2F%2Fagencyos.example.test%2Fportal%2Fprojects%2Fproject-1%3Fdeposit%3Dcancelled" +
+  "&success_url=https%3A%2F%2Fagencyos.example.test%2Fpay%2Fthank-you" +
+  "&cancel_url=https%3A%2F%2Fagencyos.example.test%2Fpay%2Fcancelled" +
   "&metadata%5BtenantId%5D=tenant-1" +
   "&metadata%5BprojectId%5D=project-1" +
   "&metadata%5BgateId%5D=gate-1";
@@ -139,9 +139,9 @@ describe("Stripe HTTP client createCheckoutSession", () => {
       "line_items[0][price_data][product_data][name]": "Deposit",
       "line_items[0][price_data][unit_amount]": "125050",
       "line_items[0][quantity]": "1",
-      // Stripe replaces the literal template with the session id on the way back.
-      success_url: `${APP_URL}/portal/projects/project-1?deposit=paid&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${APP_URL}/portal/projects/project-1?deposit=cancelled`,
+      // Public pages: no Project, session or other identifier in the URL.
+      success_url: `${APP_URL}/pay/thank-you`,
+      cancel_url: `${APP_URL}/pay/cancelled`,
       "metadata[tenantId]": "tenant-1",
       "metadata[projectId]": "project-1",
       "metadata[gateId]": "gate-1",
@@ -188,21 +188,17 @@ describe("Stripe HTTP client createCheckoutSession", () => {
     expect(form.has("metadata[gateId]")).toBe(false);
   });
 
-  it("builds the return URLs under the app URL's path and encodes the Project id", async () => {
+  it("builds the public return URLs under the app URL's path, whatever the Project id", async () => {
     const { scripted, stripe } = setup([{ status: 200, json: sessionBody }], {
       AGENCYOS_APP_URL: "https://agencyos.example.test/studio/",
     });
 
-    await stripe.createCheckoutSession({ ...deposit, projectId: "a/b?c" });
+    await stripe.createCheckoutSession({ ...deposit, projectId: ".." });
 
     const form = new URLSearchParams(scripted.requests[0]?.body);
-    expect(form.get("success_url")).toBe(
-      "https://agencyos.example.test/studio/portal/projects/a%2Fb%3Fc?deposit=paid&session_id={CHECKOUT_SESSION_ID}",
-    );
-    expect(form.get("cancel_url")).toBe(
-      "https://agencyos.example.test/studio/portal/projects/a%2Fb%3Fc?deposit=cancelled",
-    );
-    expect(form.get("metadata[projectId]")).toBe("a/b?c");
+    expect(form.get("success_url")).toBe("https://agencyos.example.test/studio/pay/thank-you");
+    expect(form.get("cancel_url")).toBe("https://agencyos.example.test/studio/pay/cancelled");
+    expect(form.get("metadata[projectId]")).toBe("..");
   });
 
   it("sends a large whole-cent amount exactly, where dollars times 100 is inexact", async () => {
@@ -232,8 +228,6 @@ describe("Stripe HTTP client createCheckoutSession", () => {
     { label: "an amount beyond twelve digits of cents", input: { ...deposit, amount: 10_000_000_000 }, message: "The Deposit amount must be a positive number of dollars in whole cents." },
     { label: "an empty tenant", input: { ...deposit, tenantId: "" }, message: "tenantId must be 1 to 500 characters to be stored on the Checkout Session." },
     { label: "an over-long gate id", input: { ...deposit, gateId: "g".repeat(501) }, message: "gateId must be 1 to 500 characters to be stored on the Checkout Session." },
-    { label: "a Project id that is a dot segment", input: { ...deposit, projectId: ".." }, message: "projectId cannot be used in the Checkout return URL." },
-    { label: "a Project id that is a single dot", input: { ...deposit, projectId: "." }, message: "projectId cannot be used in the Checkout return URL." },
     { label: "an idempotency key with a space", input: { ...deposit, idempotencyKey: "policy gate" }, message: "The idempotency key must be 1 to 255 visible ASCII characters without spaces." },
     { label: "an over-long idempotency key", input: { ...deposit, idempotencyKey: "k".repeat(256) }, message: "The idempotency key must be 1 to 255 visible ASCII characters without spaces." },
   ])("refuses $label before sending anything", async ({ input, message }) => {

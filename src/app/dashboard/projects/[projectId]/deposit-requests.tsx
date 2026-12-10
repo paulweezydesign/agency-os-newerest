@@ -1,7 +1,30 @@
 import Link from "next/link";
 import { VariableNames } from "@/app/dashboard/policy-gates/gate-outcome";
 import type { DepositRequest } from "@/lib/stripe/deposit-request-schemas";
-import { describeDepositRequest, formatDateTime, formatUsd } from "./deposit-display";
+import {
+  describeDepositRequest,
+  formatDateTime,
+  formatUsd,
+  type DepositView,
+} from "./deposit-display";
+
+const STATE_LABEL: Record<DepositView["state"], string> = {
+  awaiting_payment: "Open, no payment recorded yet",
+  link_expired: "No payment recorded, Checkout link expired",
+  processing: "Payment processing",
+  failed: "Payment did not go through",
+  paid: "Paid, confirmed by Stripe",
+};
+
+// What the Agent operator should know beyond the state, if anything.
+const STATE_NOTE: Partial<Record<DepositView["state"], string>> = {
+  link_expired:
+    "The link no longer works. Check Stripe before requesting a new Deposit, in case a payment was made but not recorded.",
+  processing:
+    "The Client finished Checkout with a payment method that takes days to settle. It is credited here once Stripe confirms it; do not request it again meanwhile.",
+  failed:
+    "Stripe reported that the delayed payment failed. Nothing was credited; request a new Deposit if the Client should pay again.",
+};
 
 type DepositRequestsProps = {
   requests: DepositRequest[];
@@ -47,11 +70,7 @@ export const DepositRequests = ({
               <p className="font-medium text-slate-900">
                 {deposit.amount}
                 {" · "}
-                {deposit.state === "paid"
-                  ? "Paid, confirmed by Stripe"
-                  : deposit.state === "link_expired"
-                    ? "No payment recorded, Checkout link expired"
-                    : "Open, no payment recorded yet"}
+                {STATE_LABEL[deposit.state]}
               </p>
               <p className="mt-1">
                 Requested {formatDateTime(deposit.requestedAt)}
@@ -59,11 +78,8 @@ export const DepositRequests = ({
                   ? ` · link expires ${formatDateTime(deposit.linkExpiresAt)}`
                   : ""}
               </p>
-              {deposit.state === "link_expired" ? (
-                <p className="mt-1">
-                  The link no longer works. Check Stripe before requesting a
-                  new Deposit, in case a payment was made but not recorded.
-                </p>
+              {STATE_NOTE[deposit.state] ? (
+                <p className="mt-1">{STATE_NOTE[deposit.state]}</p>
               ) : null}
               <p className="mt-1">
                 {deposit.checkoutUrl ? (

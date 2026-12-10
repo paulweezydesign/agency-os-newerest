@@ -5,8 +5,13 @@ import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
+import { createPolicyGateEffects } from "@/lib/policy-gates/effects";
+import { createInMemoryPolicyGateRepository } from "@/lib/policy-gates/policy-gate-repository";
+import { createPolicyGateService } from "@/lib/policy-gates/policy-gate-service";
+import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import { createInMemoryArtifactRepository } from "./artifact-repository";
 import { createArtifactService } from "./artifact-service";
+import { handleSendSow } from "./artifacts-api";
 
 const setup = async () => {
   const clients = createClientService(createInMemoryClientRepository());
@@ -158,5 +163,58 @@ describe("createArtifactService", () => {
       status: "error",
       output: { error: "Policy gate unavailable" },
     });
+  });
+});
+
+describe("sendSowToClient through the real policy gate service", () => {
+  const TENANT = "tenant-a";
+  const operator = { user: { id: "operator-1", role: "agent-operator", tenantId: TENANT } } as const;
+
+  const world = async (contactEmail?: string) => {
+    const clientRepository = createInMemoryClientRepository();
+    const projectRepository = createInMemoryProjectRepository();
+    const artifactRepository = createInMemoryArtifactRepository();
+    const clients = createClientService(clientRepository);
+    const projects = createProjectService(projectRepository, clients, createInMemoryBudgetAlertRepository());
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const gates = createInMemoryPolicyGateRepository();
+    const effects = createPolicyGateEffects({
+      resend: () => { throw new Error("No provider call when a send is requested"); },
+      stripe: () => { throw new Error("No provider call when a send is requested"); },
+      artifacts: artifactRepository,
+      projects: projectRepository,
+      clients: clientRepository,
+      depositRequests: createInMemoryDepositRequestRepository(),
+      env: {},
+    });
+    const policyGates = createPolicyGateService(gates, actionLogs, effects.run, undefined,
+      effects.prepare, effects.resolveRequest);
+    const service = createArtifactService(artifactRepository, projects, actionLogs, policyGates);
+    const client = await clients.create({ tenantId: TENANT, name: "Acme", contactEmail });
+    const project = await projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 10000, timelineStart: "2026-09-01", timelineEnd: "2026-12-01" });
+    const sow = await service.generateSOW({ tenantId: TENANT, projectId: project.id, title: "Website SOW",
+      body: "Scope and price", correlationId: "corr-sow", actorName: "agent-operator" });
+    const send = () => handleSendSow({ session: operator, service, projectId: project.id,
+      body: { artifactId: sow.id } });
+    return { gates, send };
+  };
+
+  it("stores the recipient, subject and body in the gate", async () => {
+    const { gates, send } = await world("owner@acme.test");
+
+    const result = await send();
+
+    expect(result).toMatchObject({ status: 200, body: { status: "pending" } });
+    const gateId = result.status === 200 ? result.body.gateId : "";
+    expect((await gates.getByTenantAndId(TENANT, gateId))?.payload).toMatchObject({
+      to: "owner@acme.test", subject: "Statement of work: Website SOW", body: "Scope and price" });
+  });
+
+  it("refuses with 400 and queues nothing when the Client has no contact email", async () => {
+    const { gates, send } = await world();
+
+    expect(await send()).toEqual({ status: 400, body: { error: "The Project's Client has no contact email." } });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
   });
 });

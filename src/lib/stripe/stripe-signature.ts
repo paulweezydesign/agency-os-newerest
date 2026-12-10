@@ -22,6 +22,7 @@ const EVENT_TYPE = /^[a-z0-9_.]{1,100}$/;
 const CHECKOUT_EVENT_TYPES: ReadonlySet<string> = new Set<StripeCheckoutEventType>([
   "checkout.session.completed",
   "checkout.session.async_payment_succeeded",
+  "checkout.session.async_payment_failed",
 ]);
 
 const PAYMENT_STATUSES = new Set(["paid", "unpaid", "no_payment_required"]);

@@ -28,8 +28,12 @@ export type DepositView = {
   id: string;
   gateId: string;
   amount: string;
-  /** `awaiting_payment` and `link_expired` are both unpaid as far as AgencyOS has heard from Stripe. */
-  state: "awaiting_payment" | "link_expired" | "paid";
+  /**
+   * `awaiting_payment` and `link_expired` are both unpaid as far as AgencyOS
+   * has heard from Stripe. `processing`: the Client finished Checkout and a
+   * delayed payment is on its way; `failed`: that payment did not go through.
+   */
+  state: "awaiting_payment" | "link_expired" | "processing" | "failed" | "paid";
   /** Only while the link can still be used, and only an https URL. */
   checkoutUrl?: string;
   requestedAt: Date;
@@ -51,7 +55,8 @@ export const describeDepositRequest = (
     requestedAt,
     linkExpiresAt,
   };
-  if (request.status === "paid") return { ...base, state: "paid" };
+  // A completed Checkout Session's link no longer takes a payment, so neither offers it.
+  if (request.status !== "open") return { ...base, state: request.status };
   if (now.getTime() >= linkExpiresAt.getTime()) return { ...base, state: "link_expired" };
   return { ...base, state: "awaiting_payment", checkoutUrl: httpsUrl(request.url) };
 };

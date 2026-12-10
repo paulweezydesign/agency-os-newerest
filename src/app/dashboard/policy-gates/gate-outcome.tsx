@@ -1,4 +1,4 @@
-import type { GateConnection, GateOutcome } from "./gate-display";
+import type { GateAction, GateConnection, GateOutcome } from "./gate-display";
 
 const TONE_CLASS: Record<GateOutcome["tone"], string> = {
   success: "border-teal-800 bg-teal-50 text-teal-900",
@@ -66,4 +66,26 @@ export const GateConnectionNote = ({
     <p id={id} className="mt-2 text-sm text-slate-600">
       {connection.text}
     </p>
+  );
+
+export const GateActionSummary = ({ action }: { action: GateAction }) =>
+  action.kind === "unresolved" ? (
+    <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+      {action.text}
+    </p>
+  ) : (
+    <dl className="mt-2 grid gap-1 text-sm text-slate-700">
+      <div>
+        <dt className="inline font-medium text-slate-900">To: </dt>
+        <dd className="inline break-all">{action.to}</dd>
+      </div>
+      <div>
+        <dt className="inline font-medium text-slate-900">Subject: </dt>
+        <dd className="inline">{action.subject}</dd>
+      </div>
+      <div>
+        <dt className="font-medium text-slate-900">Body</dt>
+        <dd className="mt-1 whitespace-pre-wrap rounded bg-slate-50 p-2">{action.excerpt}</dd>
+      </div>
+    </dl>
   );

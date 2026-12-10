@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { getWebhookEventModel } from "./webhook-event-model";
 import {
   readWebhookEventKey,
@@ -40,8 +41,7 @@ export const createMongooseWebhookEventRepository = (
       const model = getWebhookEventModel();
       // The unique index on provider and eventId is what keeps two deliveries
       // from both starting, so wait until it is built.
-      // https://mongoosejs.com/docs/api/model.html#Model.init()
-      await model.init();
+      await ensureModelIndexes(model);
       const at = now();
       const claimId = randomUUID();
 

@@ -362,7 +362,16 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
     const gate = await request();
     const failingLogs = { ...logs(), append: async () => { throw new Error("Audit unavailable"); } };
     const service = createPolicyGateService(createMongoosePolicyGateRepository(), failingLogs, noExternalEffect);
-    await expect(service.approve(decision(gate.id))).rejects.toThrow();
+    // The receipt is recorded before the success log, so a lost log entry is
+    // logged on the server and the approval is still reported as done.
+    const serverLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(service.approve(decision(gate.id))).resolves
+        .toMatchObject({ status: "approved", effectRan: true, effectReceipt: { mode: "dry-run" } });
+      expect(serverLog).toHaveBeenCalledWith(expect.stringContaining(`gate ${gate.id} is recorded`));
+    } finally {
+      serverLog.mockRestore();
+    }
     const saved = await createMongoosePolicyGateRepository().getByTenantAndId(tenantId, gate.id);
     expect(saved).toMatchObject({ status: "approved", effectRan: true, effectReceipt: { mode: "dry-run" } });
     await expect(gates().approve(decision(gate.id))).rejects.toThrow();
@@ -395,7 +404,9 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
   it("isolates failed keyed index initialization from unkeyed gate creation", async () => {
     const model = getPolicyGateModel();
     const failure = new Error("synthetic request-key index initialization failure");
+    // Both the cached initialization and the index build that retries it fail.
     const init = vi.spyOn(model, "init").mockRejectedValue(failure);
+    const build = vi.spyOn(model, "createIndexes").mockRejectedValue(failure);
     const repo = createMongoosePolicyGateRepository();
     const record = { tenantId, actionType: "client_email" as const, payload: { to: "index@example.test" },
       requestedBy: "synthetic-operator", correlationId: randomUUID() };
@@ -405,8 +416,10 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
       expect(await model.countDocuments({ tenantId, requestKey })).toBe(0);
       expect(await repo.create(record)).toMatchObject({ status: "pending", effectRan: false });
       expect(init).toHaveBeenCalledTimes(1);
+      expect(build).toHaveBeenCalledTimes(1);
     } finally {
       init.mockRestore();
+      build.mockRestore();
     }
   });
 

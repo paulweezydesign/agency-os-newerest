@@ -16,11 +16,14 @@ import type { StripeClient } from "@/lib/stripe/stripe-client";
 import { checkStripeSettings } from "@/lib/stripe/stripe-http-client";
 import {
   InvalidPolicyGateEffectError,
+  InvalidPolicyGateRequestError,
   PolicyGateEffectUnrecordedError,
   PolicyGateNotConnectedError,
+  PolicyGateStoreUnavailableError,
   type PolicyGateEffectInput,
   type PolicyGateEffectPreparer,
   type PolicyGateEffectRunner,
+  type PolicyGateRequestResolver,
 } from "./policy-gate-service";
 import type { PolicyGateActionType, PolicyGateEffectReference } from "./schemas";
 
@@ -32,11 +35,12 @@ export type PolicyGateEffectDeps = {
   artifacts: Pick<ArtifactRepository, "getByTenantAndId">;
   projects: Pick<ProjectRepository, "getByTenantAndId">;
   clients: Pick<ClientRepository, "getByTenantAndId">;
-  depositRequests: Pick<DepositRequestRepository, "create">;
+  depositRequests: Pick<DepositRequestRepository, "ready" | "create">;
   env?: EnvSource;
 };
 
 export type PolicyGateEffects = {
+  resolveRequest: PolicyGateRequestResolver;
   prepare: PolicyGateEffectPreparer;
   run: PolicyGateEffectRunner;
 };
@@ -99,12 +103,26 @@ const checkProviderSettings = (provider: Effect["provider"], env?: EnvSource): v
     if (error instanceof IntegrationError) throw new PolicyGateNotConnectedError(error);
     throw error;
   }
+  // Without the webhook no payment through the link is ever credited.
+  if (provider === "stripe" && !readIntegration("stripeWebhook", env).configured) {
+    throw new PolicyGateNotConnectedError(notConfiguredError("stripeWebhook", env));
+  }
+};
+
+// Gates requested before the recipient and content were stored with the request.
+const UNRESOLVED_SOW =
+  "It was requested before AgencyOS stored the recipient and content of a SOW send, so what it would send cannot be shown";
+
+const readStoredSow = (payload: Record<string, unknown>): Email => {
+  if (payload.to === undefined) throw new InvalidPolicyGateEffectError(UNRESOLVED_SOW);
+  return readEmailPayload(payload);
 };
 
 export const createPolicyGateEffects = (
   deps: PolicyGateEffectDeps,
 ): PolicyGateEffects => {
-  const readSow = async ({ tenantId, payload, projectId: gateProjectId }: PolicyGateEffectInput): Promise<Email> => {
+  // Reads the SOW and its recipient from AgencyOS records when the send is requested.
+  const readSow = async ({ tenantId, payload, projectId: gateProjectId }: Pick<PolicyGateEffectInput, "tenantId" | "payload" | "projectId">): Promise<Email> => {
     const artifactId = payload.artifactId;
     const projectId = gateProjectId ?? payload.projectId;
     if (typeof artifactId !== "string" || typeof projectId !== "string") {
@@ -151,7 +169,7 @@ export const createPolicyGateEffects = (
       case "client_email":
         return { provider: "resend", email: readEmailPayload(input.payload) };
       case "sow_send":
-        return { provider: "resend", email: await readSow(input) };
+        return { provider: "resend", email: readStoredSow(input.payload) };
       case "invoice_or_deposit":
         return { provider: "stripe", deposit: await readDeposit(input) };
       default: {
@@ -162,9 +180,36 @@ export const createPolicyGateEffects = (
   };
 
   return {
+    resolveRequest: async (input) => {
+      if (input.actionType !== "sow_send") return input.payload;
+      let email: Email;
+      try {
+        email = await readSow(input);
+      } catch (error) {
+        if (error instanceof InvalidPolicyGateEffectError) {
+          throw new InvalidPolicyGateRequestError(error.reason);
+        }
+        throw error;
+      }
+      // What approval sends, fixed now so the approver sees it and a later
+      // change to the Client or the artifact cannot change it.
+      return { ...input.payload, to: email.to, subject: email.subject, body: email.body,
+        clientId: email.clientId };
+    },
     prepare: async (input) => {
-      await resolve(input);
+      const effect = await resolve(input);
       checkProviderSettings(PROVIDER[input.actionType], deps.env);
+      if (effect.provider === "stripe") {
+        try {
+          await deps.depositRequests.ready();
+        } catch (error) {
+          // Only the class: a database error message can carry a host or connection string.
+          console.error(
+            `[policy-gates] Deposit request store not ready: ${error instanceof Error ? error.name : "unknown error"}`,
+          );
+          throw new PolicyGateStoreUnavailableError("the Deposit request", error);
+        }
+      }
     },
     run: async (input): Promise<PolicyGateEffectReference> => {
       const effect = await resolve(input);

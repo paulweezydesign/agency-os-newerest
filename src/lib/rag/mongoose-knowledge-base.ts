@@ -1,3 +1,4 @@
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import type { EmbeddingClient } from "./embeddings";
 import {
   embeddingTextOf,
@@ -49,8 +50,7 @@ export const createMongooseKnowledgeBase = (
     const model = getKnowledgeDocumentModel();
     // Without the unique index two concurrent ingests of one sourceId could
     // each insert a document, so wait for the index build first.
-    // https://mongoosejs.com/docs/api/model.html#Model.init()
-    await model.init();
+    await ensureModelIndexes(model);
     const fields = {
       title: parsed.title,
       text: parsed.text,

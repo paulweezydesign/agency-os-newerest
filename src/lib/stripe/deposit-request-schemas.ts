@@ -22,7 +22,12 @@ export const depositAmountSchema = z
   .refine(isWholeCents, "Deposit amount must be in whole cents")
   .refine((amount) => !exceedsStripeMaximum(amount), DEPOSIT_TOO_LARGE_MESSAGE);
 
-export const depositRequestStatusSchema = z.enum(["open", "paid"]);
+/**
+ * `open`: the link can be paid. `processing`: the Client finished Checkout with
+ * a delayed payment method and Stripe has not settled it yet. `failed`: that
+ * delayed payment did not go through. `paid`: Stripe confirmed the payment.
+ */
+export const depositRequestStatusSchema = z.enum(["open", "processing", "failed", "paid"]);
 
 /**
  * The Checkout link AgencyOS created for an approved Deposit, and what the

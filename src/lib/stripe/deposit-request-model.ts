@@ -15,7 +15,7 @@ const depositRequestSchema = new Schema(
     status: {
       type: String,
       required: true,
-      enum: ["open", "paid"],
+      enum: ["open", "processing", "failed", "paid"],
       default: "open",
     },
   },
