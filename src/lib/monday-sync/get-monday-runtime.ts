@@ -1,48 +1,42 @@
 import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
 import { connectMongo } from "@/lib/db/mongodb";
-import { getSlackClient } from "@/lib/slack/get-slack-client";
-import { createSlackNotifier } from "@/lib/slack/notify";
+import { getSlackNotifier } from "@/lib/slack/get-slack-notifier";
 import { createNotifyingSyncLogRepository } from "@/lib/slack/notifying-sync-log-repository";
 import { createMongooseTaskRepository } from "@/lib/tasks/mongoose-task-repository";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
-import type { MondayClient } from "./monday-client";
-import { createInMemoryMondayClient } from "./monday-client.fake";
+import { createMongooseWebhookEventRepository } from "@/lib/webhooks/mongoose-webhook-event-repository";
+import type { WebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
+import { getMondayClient } from "./get-monday-client";
+import type { MondayItem } from "./monday-client";
 import { createMongooseSyncLogRepository } from "./mongoose-sync-log-repository";
-import type { SyncLogRepository } from "./sync-log-repository";
 import { syncTaskToMonday } from "./push-task-to-monday";
+import type { SyncLogRepository } from "./sync-log-repository";
 
-type MondayRuntime = {
+export type MondayRuntime = {
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
-  monday: MondayClient;
+  events: WebhookEventRepository;
+  /** Reads an item through the Monday.com API. */
+  readItem: (itemId: string) => Promise<MondayItem>;
+  /** Mirrors a saved Task to Monday.com when it is connected. Never throws. */
   syncTask: ReturnType<typeof syncTaskToMonday>;
-};
-
-let sharedMonday: MondayClient | null = null;
-
-const getSharedMondayClient = (): MondayClient => {
-  sharedMonday ??= createInMemoryMondayClient();
-  return sharedMonday;
 };
 
 export const getMondayRuntime = async (): Promise<MondayRuntime> => {
   await connectMongo();
   const tasks = createMongooseTaskRepository();
-  const monday = getSharedMondayClient();
-  const notifier = createSlackNotifier({
-    slack: getSlackClient(),
-    actionLogs: createMongooseAgentActionLogRepository(),
-  });
   const syncLogs = createNotifyingSyncLogRepository(
     createMongooseSyncLogRepository(),
-    notifier,
+    getSlackNotifier(createMongooseAgentActionLogRepository()),
     "monday",
   );
 
   return {
     tasks,
     syncLogs,
-    monday,
-    syncTask: syncTaskToMonday({ tasks, monday, syncLogs }),
+    events: createMongooseWebhookEventRepository(),
+    // With no field to change, the adapter reads the item instead of writing.
+    readItem: (itemId) => getMondayClient().updateItem(itemId, {}),
+    syncTask: syncTaskToMonday({ tasks, syncLogs, getMonday: getMondayClient }),
   };
 };

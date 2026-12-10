@@ -1,119 +1,205 @@
-import { z } from "zod";
+import { findIntegrationError } from "@/lib/integrations/errors";
+import { sanitizeProviderText } from "@/lib/integrations/http";
+import type { Task, TaskStatus } from "@/lib/tasks/schemas";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import {
-  mapMondayToAgencyTaskPatch,
-  type MondayItemStatus,
+  mirroredDescription,
+  mirroredTitle,
+  mondayLabelToStatus,
+  type MondayBoardMapping,
+  type MondayFieldChange,
 } from "./map-task";
+import type { MondayItem } from "./monday-client";
+import type { MondayItemEvent } from "./monday-webhook-schemas";
 import type { SyncLogRepository } from "./sync-log-repository";
-import type { SyncLogOutcome } from "./sync-log-schemas";
 
-const mondayStatusSchema = z.enum(["not_started", "working_on_it", "done"]);
-
-export const mondayWebhookPayloadSchema = z.object({
-  action: z.string(),
-  data: z.object({
-    id: z.string().min(1),
-    title: z.string(),
-    description: z.string().optional().default(""),
-    status: mondayStatusSchema,
-    assignee: z.string().nullable().optional().default(null),
-  }),
-});
-
-export type MondayWebhookPayload = z.infer<typeof mondayWebhookPayloadSchema>;
+export type MondayInboundPatch = {
+  status?: TaskStatus;
+  assignee?: string | null;
+};
 
 export type ApplyMondayWebhookResult = {
-  outcome: SyncLogOutcome;
-  taskId?: string;
-  rejectedFields?: Array<"title" | "description">;
+  outcome: "success" | "conflict" | "rejected-field" | "unchanged" | "error";
+  taskId: string;
+  patch: MondayInboundPatch;
+  rejectedFields: Array<"title" | "description">;
   message: string;
 };
 
 export type ApplyMondayWebhookDeps = {
-  payload: MondayWebhookPayload;
+  event: MondayItemEvent;
+  change: MondayFieldChange;
+  task: Task;
+  board: MondayBoardMapping;
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
-  defaultTenantId?: string;
+  /** Reads the item through the Monday.com API. */
+  readItem: (itemId: string) => Promise<MondayItem>;
 };
 
-export const applyMondayWebhook = async ({
-  payload,
-  tasks,
-  syncLogs,
-  defaultTenantId = "tenant-default",
-}: ApplyMondayWebhookDeps): Promise<ApplyMondayWebhookResult> => {
-  const item = {
-    id: payload.data.id,
-    title: payload.data.title,
-    description: payload.data.description,
-    status: payload.data.status as MondayItemStatus,
-    assignee: payload.data.assignee,
-  };
+type InboundChange = {
+  patch: MondayInboundPatch;
+  rejectedFields: Array<"title" | "description">;
+  conflicts: string[];
+  details: Record<string, unknown>;
+};
 
-  const task = await tasks.getByMondayItemId(item.id);
+const list = (items: string[]): string => items.join(" and ");
 
-  if (!task) {
-    await syncLogs.append({
-      tenantId: defaultTenantId,
-      mondayItemId: item.id,
-      direction: "inbound",
-      outcome: "conflict",
-      message: "No AgencyOS task linked to Monday item",
-      details: { item },
-    });
+const sameText = (left: string | null, right: string | null): boolean =>
+  (left?.trim() || null) === (right?.trim() || null);
 
-    return {
-      outcome: "conflict",
-      message: "No AgencyOS task linked to Monday item",
-    };
+/**
+ * What the event means for its Task, judged on the one field it is about.
+ * A status change carries its label, as documented. Monday.com does not
+ * document the webhook value of a text, long text or name change, so those
+ * are read from the item itself.
+ */
+const readChange = async (
+  { event, change, task, board, readItem }: ApplyMondayWebhookDeps,
+): Promise<InboundChange> => {
+  const result: InboundChange = { patch: {}, rejectedFields: [], conflicts: [], details: {} };
+
+  if (change.field === "status") {
+    result.details.mondayStatusLabel =
+      change.label === null ? null : sanitizeProviderText(change.label);
+    const status = mondayLabelToStatus(change.label, board);
+    if (status === undefined) {
+      result.conflicts.push(
+        `Monday.com status "${sanitizeProviderText(change.label ?? "")}" has no AgencyOS equivalent, so the Task status was left as it is`,
+      );
+    } else if (status !== task.status) {
+      result.patch.status = status;
+    }
+    return result;
   }
 
-  const mapped = mapMondayToAgencyTaskPatch(item, {
-    title: task.title,
-    description: task.description,
-  });
+  const item = await readItem(event.pulseId);
+  switch (change.field) {
+    case "assignee":
+      if (!sameText(item.assignee, task.assignee)) {
+        result.patch.assignee = item.assignee;
+      }
+      break;
+    case "description":
+      // Monday.com holds the description shortened to its limit.
+      if (!sameText(item.description, mirroredDescription(task.description))) {
+        result.rejectedFields.push("description");
+        result.details.attemptedDescription = item.description;
+      }
+      break;
+    case "title":
+      if (!sameText(item.title, mirroredTitle(task.title))) {
+        result.rejectedFields.push("title");
+        result.details.attemptedTitle = item.title;
+      }
+      break;
+    default: {
+      const _exhaustive: never = change;
+      return _exhaustive;
+    }
+  }
+  return result;
+};
 
-  await tasks.updateByTenantAndId(task.tenantId, task.id, mapped.patch);
+/**
+ * Applies one Monday.com item event to its Task through the repository, never
+ * the Task service, so the change is not mirrored back to Monday.com. Safe to
+ * repeat: a field AgencyOS already holds is left out of the patch.
+ */
+export const applyMondayWebhook = async (
+  deps: ApplyMondayWebhookDeps,
+): Promise<ApplyMondayWebhookResult> => {
+  const { event, change, task, tasks, syncLogs } = deps;
+  const entry = {
+    tenantId: task.tenantId,
+    taskId: task.id,
+    mondayItemId: event.pulseId,
+    direction: "inbound" as const,
+  };
 
-  if (mapped.rejectedFields.length > 0) {
+  let inbound: InboundChange;
+  try {
+    inbound = await readChange(deps);
+  } catch (error) {
+    const integrationError = findIntegrationError(error);
+    const message = `Monday.com changed the ${change.field} of item ${event.pulseId}, but AgencyOS could not read the item, so the Task was left as it is: ${
+      integrationError?.message ?? "an unexpected error stopped the read."
+    }`;
     await syncLogs.append({
-      tenantId: task.tenantId,
-      taskId: task.id,
-      mondayItemId: item.id,
-      direction: "inbound",
-      outcome: "rejected-field",
-      message:
-        "Rejected Monday edits to AgencyOS-owned scope/description; applied status/assignee",
-      rejectedFields: mapped.rejectedFields,
+      ...entry,
+      outcome: "error",
+      message,
       details: {
-        attemptedTitle: item.title,
-        attemptedDescription: item.description,
-        patch: mapped.patch,
+        eventType: event.type,
+        ...(event.columnId ? { columnId: event.columnId } : {}),
+        ...(integrationError
+          ? { outcome: integrationError.outcome }
+          : { error: error instanceof Error ? error.name : "unknown error" }),
       },
     });
+    return { outcome: "error", taskId: task.id, patch: {}, rejectedFields: [], message };
+  }
 
-    return {
-      outcome: "rejected-field",
-      taskId: task.id,
-      rejectedFields: mapped.rejectedFields,
-      message:
-        "Rejected Monday edits to AgencyOS-owned scope/description; applied status/assignee",
-    };
+  const conflicts = [...inbound.conflicts];
+  let applied = Object.keys(inbound.patch);
+  // The patch holds only the field this event changed, so an update racing
+  // with this one on another field keeps its value.
+  if (applied.length > 0) {
+    const updated = await tasks.updateByTenantAndId(task.tenantId, task.id, inbound.patch);
+    if (updated === null) {
+      conflicts.push(
+        "The Task linked to this Monday.com item no longer exists, so nothing was applied",
+      );
+      applied = [];
+    }
+  }
+
+  const outcome: ApplyMondayWebhookResult["outcome"] =
+    conflicts.length > 0
+      ? "conflict"
+      : inbound.rejectedFields.length > 0
+        ? "rejected-field"
+        : applied.length > 0
+          ? "success"
+          : "unchanged";
+
+  const sentences = [
+    ...conflicts,
+    ...(inbound.rejectedFields.length > 0
+      ? [`Rejected Monday.com edits to AgencyOS-owned ${list(inbound.rejectedFields)}`]
+      : []),
+    ...(applied.length > 0 ? [`Applied Monday.com ${list(applied)} to the Task`] : []),
+  ];
+  const result: ApplyMondayWebhookResult = {
+    outcome,
+    taskId: task.id,
+    patch: applied.length > 0 ? inbound.patch : {},
+    rejectedFields: inbound.rejectedFields,
+    message:
+      sentences.length > 0
+        ? sentences.map((sentence) => `${sentence}.`).join(" ")
+        : "The Task already matches Monday.com.",
+  };
+
+  if (outcome === "unchanged") {
+    // An echo of AgencyOS's own update, or a value AgencyOS already holds.
+    return result;
   }
 
   await syncLogs.append({
-    tenantId: task.tenantId,
-    taskId: task.id,
-    mondayItemId: item.id,
-    direction: "inbound",
-    outcome: "success",
-    message: "Applied Monday status/assignee to AgencyOS task",
-    details: { patch: mapped.patch },
+    ...entry,
+    outcome,
+    message: result.message,
+    ...(inbound.rejectedFields.length > 0
+      ? { rejectedFields: inbound.rejectedFields }
+      : {}),
+    details: {
+      eventType: event.type,
+      ...(event.columnId ? { columnId: event.columnId } : {}),
+      patch: result.patch,
+      ...inbound.details,
+    },
   });
-
-  return {
-    outcome: "success",
-    taskId: task.id,
-    message: "Applied Monday status/assignee to AgencyOS task",
-  };
+  return result;
 };

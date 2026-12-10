@@ -3,6 +3,10 @@ import type { syncTaskToMonday } from "./push-task-to-monday";
 
 type SyncFn = ReturnType<typeof syncTaskToMonday>;
 
+/**
+ * Mirrors each saved Task to Monday.com. Fail-open: the save has already
+ * happened, so a Monday.com failure only leaves an `error` entry in the sync log.
+ */
 export const withMondayTaskSync = (
   service: TaskService,
   sync: SyncFn,

@@ -1,4 +1,5 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
+import { syncLogDirectionSchema, syncLogOutcomeSchema } from "./sync-log-schemas";
 
 const syncLogSchema = new Schema(
   {
@@ -8,12 +9,12 @@ const syncLogSchema = new Schema(
     direction: {
       type: String,
       required: true,
-      enum: ["outbound", "inbound"],
+      enum: syncLogDirectionSchema.options,
     },
     outcome: {
       type: String,
       required: true,
-      enum: ["success", "conflict", "rejected-field"],
+      enum: syncLogOutcomeSchema.options,
     },
     message: { type: String, required: true },
     rejectedFields: {
