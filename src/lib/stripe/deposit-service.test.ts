@@ -11,7 +11,9 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "./deposit-request-repository";
+import { depositAmountSchema } from "./deposit-request-schemas";
 import { applyCheckoutCompleted, createDepositService } from "./deposit-service";
+import { STRIPE_MAX_AMOUNT_CENTS } from "./stripe-client";
 import { createInMemoryStripeClient } from "./stripe-client.fake";
 
 const setup = () => {
@@ -107,7 +109,7 @@ describe("deposit service", () => {
     ]);
   });
 
-  it.each([0, -5, 10.001])("refuses a Deposit of %d before a gate exists", async (amount) => {
+  it.each([0, -5, 10.001, 10_000_000_000])("refuses a Deposit of %d before a gate exists", async (amount) => {
     const { clients, projects, deposits, policyGates } = setup();
     const client = await clients.create({ tenantId: "t1", name: "Acme" });
     const project = await projects.create({
@@ -127,6 +129,13 @@ describe("deposit service", () => {
       correlationId: "c1",
     })).rejects.toThrow(/Deposit amount/);
     expect(await policyGates.list("t1")).toEqual([]);
+  });
+
+  it("accepts the largest Deposit Stripe can charge, and nothing above it", () => {
+    expect(depositAmountSchema.safeParse(STRIPE_MAX_AMOUNT_CENTS / 100).success).toBe(true);
+    expect(depositAmountSchema.safeParse(9_999_999_999.99).success).toBe(true);
+    expect(depositAmountSchema.safeParse(10_000_000_000).error?.issues[0]?.message)
+      .toBe("Deposit amount is more than Stripe can charge ($9,999,999,999.99)");
   });
 
   it("credits the approved Deposit once from its paid Checkout Session", async () => {

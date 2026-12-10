@@ -3,6 +3,10 @@ import {
   type IntegrationErrorDetails,
 } from "@/lib/integrations/errors";
 
+// The largest amount Stripe documents is 12 digits in the minor unit:
+// https://docs.stripe.com/currencies#maximum-charge-amounts
+export const STRIPE_MAX_AMOUNT_CENTS = 999_999_999_999;
+
 export type StripeCheckoutSession = {
   id: string;
   url: string;
@@ -12,6 +16,8 @@ export type StripeCheckoutSession = {
   projectId: string;
   tenantId: string;
   status: "open" | "complete";
+  /** When the Checkout link stops working (ISO 8601), as Stripe reported it. */
+  expiresAt?: string;
 };
 
 export type StripeCheckoutEventType =

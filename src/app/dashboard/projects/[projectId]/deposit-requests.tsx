@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { VariableNames } from "@/app/dashboard/policy-gates/gate-outcome";
 import type { DepositRequest } from "@/lib/stripe/deposit-request-schemas";
-import { describeDepositRequest, formatUsd } from "./deposit-display";
+import { describeDepositRequest, formatDateTime, formatUsd } from "./deposit-display";
 
 type DepositRequestsProps = {
   requests: DepositRequest[];
@@ -54,9 +54,9 @@ export const DepositRequests = ({
                     : "Open, no payment recorded yet"}
               </p>
               <p className="mt-1">
-                Requested {deposit.requestedAt.toLocaleString()}
+                Requested {formatDateTime(deposit.requestedAt)}
                 {deposit.state === "awaiting_payment"
-                  ? ` · link expires ${deposit.linkExpiresAt.toLocaleString()}`
+                  ? ` · link expires ${formatDateTime(deposit.linkExpiresAt)}`
                   : ""}
               </p>
               {deposit.state === "link_expired" ? (

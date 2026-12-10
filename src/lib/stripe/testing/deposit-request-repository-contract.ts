@@ -47,6 +47,20 @@ export const registerDepositRequestRepositoryContract = (
     expect(await repository.getBySessionId(`cs_test_${randomUUID()}`)).toBeNull();
   });
 
+  it("keeps the expiry Stripe reported, and stores none for a request without one", async () => {
+    const repository = createRepository();
+    const input = record({ expiresAt: "2026-12-11T10:00:00.000Z" });
+    const without = record();
+
+    const created = await repository.create(input);
+    await repository.create(without);
+
+    expect(created.expiresAt).toBe("2026-12-11T10:00:00.000Z");
+    expect(depositRequestSchema.parse(created)).toEqual(created);
+    expect(await repository.getBySessionId(input.sessionId)).toEqual(created);
+    expect(await repository.getBySessionId(without.sessionId)).not.toHaveProperty("expiresAt");
+  });
+
   it("returns the stored request when the same gate stores the same session again", async () => {
     const repository = createRepository();
     const input = record();
@@ -80,6 +94,8 @@ export const registerDepositRequestRepositoryContract = (
     { label: "a zero amount", overrides: { amount: 0 } },
     { label: "a fraction of a cent", overrides: { amount: 10.005 } },
     { label: "an empty session id", overrides: { sessionId: "" } },
+    { label: "an amount Stripe cannot charge", overrides: { amount: 10_000_000_000 } },
+    { label: "an expiry that is not a date", overrides: { expiresAt: "tomorrow" } },
   ])("refuses $label", async ({ overrides }) => {
     const repository = createRepository();
     const input = record(overrides);

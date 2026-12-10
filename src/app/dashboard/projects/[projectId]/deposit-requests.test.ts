@@ -61,6 +61,34 @@ describe("Deposits on the Project page", () => {
       .toBe("awaiting_payment");
   });
 
+  it("takes the link's deadline from Stripe, and names its time zone", () => {
+    const request: DepositRequest = {
+      id: "deposit-1", tenantId: "tenant-default", projectId: "project-1", gateId: "gate-1",
+      sessionId: "cs_test_1", url: SESSION_URL, amount: 10, currency: "usd", status: "open",
+      createdAt: "2026-12-10T10:00:00.000Z", expiresAt: "2026-12-10T10:30:00.000Z",
+    };
+
+    expect(describeDepositRequest(request, new Date("2026-12-10T10:29:59.999Z")))
+      .toMatchObject({ state: "awaiting_payment", linkExpiresAt: new Date(request.expiresAt!) });
+    expect(describeDepositRequest(request, new Date("2026-12-10T10:30:00.000Z")).state)
+      .toBe("link_expired");
+    expect(render([request], new Date("2026-12-10T10:15:00.000Z")))
+      .toMatch(/Requested Dec 10, 2026, 10:00\sAM UTC · link expires Dec 10, 2026, 10:30\sAM UTC/);
+  });
+
+  it("gives a request stored without Stripe's deadline the default 24 hours", () => {
+    const request: DepositRequest = {
+      id: "deposit-1", tenantId: "tenant-default", projectId: "project-1", gateId: "gate-1",
+      sessionId: "cs_test_1", url: SESSION_URL, amount: 10, currency: "usd", status: "open",
+      createdAt: "2026-12-10T10:00:00.000Z",
+    };
+
+    expect(describeDepositRequest(request, new Date("2026-12-11T09:59:59.999Z")))
+      .toMatchObject({ state: "awaiting_payment", linkExpiresAt: new Date("2026-12-11T10:00:00.000Z") });
+    expect(describeDepositRequest(request, new Date("2026-12-11T10:00:00.000Z")).state)
+      .toBe("link_expired");
+  });
+
   it("links a Checkout URL only when it is https", () => {
     const request: DepositRequest = {
       id: "deposit-1", tenantId: "tenant-default", projectId: "project-1", gateId: "gate-1",

@@ -50,7 +50,7 @@ const sessionBody = {
   payment_method_types: ["card"],
   payment_status: "unpaid",
   status: "open",
-  success_url: `${APP_URL}/portal/projects/project-1?deposit=paid`,
+  success_url: `${APP_URL}/portal/projects/project-1?deposit=paid&session_id={CHECKOUT_SESSION_ID}`,
   ui_mode: "hosted_page",
   url: SESSION_URL,
 };
@@ -107,7 +107,7 @@ const expectedForm =
   "&line_items%5B0%5D%5Bprice_data%5D%5Bproduct_data%5D%5Bname%5D=Deposit" +
   "&line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=125050" +
   "&line_items%5B0%5D%5Bquantity%5D=1" +
-  "&success_url=https%3A%2F%2Fagencyos.example.test%2Fportal%2Fprojects%2Fproject-1%3Fdeposit%3Dpaid" +
+  "&success_url=https%3A%2F%2Fagencyos.example.test%2Fportal%2Fprojects%2Fproject-1%3Fdeposit%3Dpaid%26session_id%3D%7BCHECKOUT_SESSION_ID%7D" +
   "&cancel_url=https%3A%2F%2Fagencyos.example.test%2Fportal%2Fprojects%2Fproject-1%3Fdeposit%3Dcancelled" +
   "&metadata%5BtenantId%5D=tenant-1" +
   "&metadata%5BprojectId%5D=project-1" +
@@ -139,7 +139,8 @@ describe("Stripe HTTP client createCheckoutSession", () => {
       "line_items[0][price_data][product_data][name]": "Deposit",
       "line_items[0][price_data][unit_amount]": "125050",
       "line_items[0][quantity]": "1",
-      success_url: `${APP_URL}/portal/projects/project-1?deposit=paid`,
+      // Stripe replaces the literal template with the session id on the way back.
+      success_url: `${APP_URL}/portal/projects/project-1?deposit=paid&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${APP_URL}/portal/projects/project-1?deposit=cancelled`,
       "metadata[tenantId]": "tenant-1",
       "metadata[projectId]": "project-1",
@@ -147,7 +148,7 @@ describe("Stripe HTTP client createCheckoutSession", () => {
     });
   });
 
-  it("returns the session with the amount back in dollars", async () => {
+  it("returns the session with the amount back in dollars and Stripe's expiry", async () => {
     const { stripe } = setup([{ status: 200, json: sessionBody }]);
 
     await expect(stripe.createCheckoutSession(deposit)).resolves.toEqual({
@@ -158,7 +159,21 @@ describe("Stripe HTTP client createCheckoutSession", () => {
       projectId: "project-1",
       tenantId: "tenant-1",
       status: "open",
+      expiresAt: "2023-03-24T19:36:55.000Z",
     });
+  });
+
+  it.each([
+    { label: "no expires_at", expiresAt: undefined },
+    { label: "an expires_at that is not epoch seconds", expiresAt: "tomorrow" },
+    { label: "an expires_at beyond any date", expiresAt: Number.MAX_SAFE_INTEGER },
+  ])("returns a session with $label without an expiry rather than failing it", async ({ expiresAt }) => {
+    const { stripe } = setup([{ status: 200, json: { ...sessionBody, expires_at: expiresAt } }]);
+
+    const session = await stripe.createCheckoutSession(deposit);
+
+    expect(session).toMatchObject({ id: sessionBody.id, status: "open" });
+    expect(session).not.toHaveProperty("expiresAt");
   });
 
   it("leaves out the idempotency key and gate when none is given", async () => {
@@ -182,7 +197,7 @@ describe("Stripe HTTP client createCheckoutSession", () => {
 
     const form = new URLSearchParams(scripted.requests[0]?.body);
     expect(form.get("success_url")).toBe(
-      "https://agencyos.example.test/studio/portal/projects/a%2Fb%3Fc?deposit=paid",
+      "https://agencyos.example.test/studio/portal/projects/a%2Fb%3Fc?deposit=paid&session_id={CHECKOUT_SESSION_ID}",
     );
     expect(form.get("cancel_url")).toBe(
       "https://agencyos.example.test/studio/portal/projects/a%2Fb%3Fc?deposit=cancelled",

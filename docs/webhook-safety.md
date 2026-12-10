@@ -9,24 +9,24 @@ AgencyOS receives three webhooks: Stripe (`/api/webhooks/stripe`), Linear (`/api
 3. **Signature over the raw bytes.** The signature is checked before any parsing, and a bad, missing or stale signature gets 401.
 4. **One application per event.** A verified event is claimed in a ledger in MongoDB under a key that names the change. For Stripe and Linear the key is built only from signed fields; Monday.com signs no part of the body, so its key comes from the event's own `triggerUuid`, item and column. A finished event is answered 200 `duplicate`. While another delivery holds the claim the route answers 409, so the provider sends it again later. A claim that is not finished within 60 seconds lapses and the next delivery applies the event again, so every effect is written to be safe to repeat.
 5. **No retry storms for events AgencyOS ignores.** Event types and items AgencyOS does not act on are answered 200 `ignored`, so the provider does not keep retrying them.
-6. **A failure while applying releases the claim.** An unexpected error answers 500 and gives the claim up, so the provider's retry can apply the event.
+6. **A failure while applying releases the claim.** An unexpected error answers 500 and gives the claim up, so the provider's retry can apply the event. Monday.com's route answers 503 the same way when the item cannot be read for now (see below).
 
 ## Responses by route
 
 | Response | Stripe | Linear | Monday.com |
 | --- | --- | --- | --- |
-| 503 | `STRIPE_WEBHOOK_SECRET` not set | `LINEAR_WEBHOOK_SECRET` not set | `MONDAY_SIGNING_SECRET` not set, or Monday.com itself (`MONDAY_API_TOKEN`, `MONDAY_BOARD_ID`) not connected |
+| 503 | `STRIPE_WEBHOOK_SECRET` not set | `LINEAR_WEBHOOK_SECRET` not set | `MONDAY_SIGNING_SECRET` not set, or Monday.com itself (`MONDAY_API_TOKEN`, `MONDAY_BOARD_ID`) not connected; or the item could not be read for now (5xx, 429 or no answer), with the claim given up |
 | 413 | Body over 1 MiB | Body over 1 MiB | Body over 256 KiB |
 | 401 | `Stripe-Signature` does not match, or its timestamp is more than 5 minutes off | `Linear-Signature` does not match, or `webhookTimestamp` is more than 60 seconds off | The `Authorization` token is missing, not signed with the Signing Secret, expired, or issued for another address |
 | 400 | Signed, but not a Checkout Session event AgencyOS can read | Signed, but not a Linear event AgencyOS can read | Signed, but not a Monday.com event AgencyOS can read |
 | 409 | Another delivery is applying the same event | Another delivery is applying the same change | Another delivery is applying the same change |
-| 200 | `credited`, `already_credited`, `awaiting_payment`, `mismatch`, `unknown_session`, `ignored` or `duplicate` | The change applied, `ignored` or `duplicate` | The URL `challenge` echoed, the change applied, `ignored` or `duplicate` |
+| 200 | `credited`, `already_credited`, `awaiting_payment`, `mismatch`, `unknown_session`, `ignored` or `duplicate` | The change applied, `ignored` or `duplicate` | The URL `challenge` echoed, the change applied, `ignored`, `duplicate`, or `error` when the item read was refused for good |
 
 Details per route:
 
 - **Stripe.** Only `checkout.session.completed` and `checkout.session.async_payment_succeeded` act. A Checkout Session without AgencyOS's metadata (created by something else on the same account) is ignored. A paid session is matched to its stored Deposit request by session id, and the Project is credited only when the amount, currency and metadata match that record. The credit is idempotent on the session id. `unknown_session` releases the claim, so a resend from the Stripe Dashboard can still credit it once the Deposit request exists. The ledger key is the event id, which Stripe signs.
 - **Linear.** Only issue updates for issues linked to a Task act; other events and unlinked issues are ignored. Only fields that changed in Linear are applied, and a Linear state with no AgencyOS equivalent is logged as a conflict. The ledger key is built from the issue id, `createdAt` and a hash of `updatedFrom` (the values the change replaced), because the `Linear-Delivery` header is not signed.
-- **Monday.com.** Monday.com's token covers the address and the time, not the body. So only the status label is taken from the body; the assignee is read again from the item through the Monday.com API. The URL challenge is answered without a token and touches no storage. The token's audience is checked against the `Host` header plus the route path, so a reverse proxy must pass the original `Host`.
+- **Monday.com.** Monday.com's token covers the address and the time, not the body. So only the status label is taken from the body; the assignee is read again from the item through the Monday.com API. When that read fails with a 5xx, a 429 or no answer, the route releases the claim and answers 503 without writing a sync log or posting to Slack, and Monday.com sends the event again (once a minute for 30 minutes). If it still fails at the last retry, the change is lost and nothing is logged. A read Monday.com refuses for good, such as a revoked token, writes one `error` sync log and finishes the event. The URL challenge is answered without a token and touches no storage. The token's audience is checked against the `Host` header plus the route path, so a reverse proxy must pass the original `Host`.
 
 ## Known gaps
 

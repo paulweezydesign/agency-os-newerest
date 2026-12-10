@@ -198,6 +198,7 @@ export const createPolicyGateEffects = (
               url: session.url,
               amount: effect.deposit.amount,
               currency: "usd",
+              expiresAt: session.expiresAt,
             });
           } catch (error) {
             throw new PolicyGateEffectUnrecordedError(reference, error);

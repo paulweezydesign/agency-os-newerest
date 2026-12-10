@@ -207,18 +207,6 @@ describe("GitHub HTTP client createBranch", () => {
     });
   });
 
-  it("starts from main when no base branch is given", async () => {
-    const { scripted, github } = setup([
-      notFound,
-      { status: 200, json: refBody("main", MAIN_SHA) },
-      { status: 201, json: refBody("feature", MAIN_SHA) },
-    ]);
-
-    await github.createBranch({ repo: "acme/site", branch: "feature" });
-
-    expect(scripted.requests[1]?.url).toBe(`${API}/git/ref/heads/main`);
-  });
-
   it("keeps a branch that already exists and writes nothing", async () => {
     const { scripted, github } = setup([
       { status: 200, json: refBody(BRANCH, EMPTY_COMMIT_SHA) },
@@ -251,7 +239,7 @@ describe("GitHub HTTP client createBranch", () => {
     const { scripted, github } = setup([]);
 
     const error = await capture(
-      github.createBranch({ repo, branch: BRANCH, initialCommitMessage: "x" }),
+      github.createBranch({ repo, branch: BRANCH, fromRef: "main", initialCommitMessage: "x" }),
     );
 
     expect(error.message).toBe(
@@ -280,7 +268,7 @@ describe("GitHub HTTP client createBranch", () => {
     const { scripted, github } = setup([]);
 
     const error = await capture(
-      github.createBranch({ repo: "acme/site", branch }),
+      github.createBranch({ repo: "acme/site", branch, fromRef: "main" }),
     );
 
     expect(error.message).toMatch(/is not a branch name AgencyOS can use/);
@@ -297,6 +285,7 @@ describe("GitHub HTTP client createBranch", () => {
       github.createBranch({
         repo: "acme/site",
         branch: BRANCH,
+        fromRef: "main",
         initialCommitMessage: "  ",
       }),
     ).rejects.toThrow("A GitHub commit message cannot be empty.");
@@ -615,23 +604,6 @@ describe("GitHub HTTP client openPullRequest", () => {
     ]);
   });
 
-  it("opens into main when no base is given", async () => {
-    const { scripted, github } = setup([
-      { status: 200, json: [] },
-      { status: 201, json: pullBody(2) },
-    ]);
-
-    await github.openPullRequest({
-      repo: "acme/site",
-      title: "Add login page",
-      body: "",
-      head: BRANCH,
-    });
-
-    expect(scripted.requests[0]?.url).toContain("&base=main");
-    expect(scripted.requests[1]?.json).toMatchObject({ base: "main" });
-  });
-
   it("returns the open pull request that already exists instead of opening another", async () => {
     const { scripted, github } = setup([{ status: 200, json: [pullBody(7)] }]);
 
@@ -656,16 +628,16 @@ describe("GitHub HTTP client openPullRequest", () => {
     const { scripted, github } = setup([]);
 
     await expect(
-      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: "main" }),
+      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: "main", base: "main" }),
     ).rejects.toThrow('A pull request needs two different branches; head and base are both "main".');
     await expect(
-      github.openPullRequest({ repo: "acme/site", title: " ", body: "", head: BRANCH }),
+      github.openPullRequest({ repo: "acme/site", title: " ", body: "", head: BRANCH, base: "main" }),
     ).rejects.toThrow("A GitHub pull request title cannot be empty.");
     await expect(
-      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: "x&base=y" }),
+      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: "x&base=y", base: "main" }),
     ).rejects.toThrow('The head branch "x&base=y" is not a branch name');
     await expect(
-      github.openPullRequest({ repo: "acme/..", title: "T", body: "", head: BRANCH }),
+      github.openPullRequest({ repo: "acme/..", title: "T", body: "", head: BRANCH, base: "main" }),
     ).rejects.toThrow('Invalid GitHub repo binding "acme/..". Expected owner/name.');
     expect(scripted.requests).toHaveLength(0);
   });
@@ -840,6 +812,54 @@ describe("GitHub HTTP client openPullRequest", () => {
   });
 });
 
+describe("GitHub HTTP client getDefaultBranch", () => {
+  // Trimmed from the example response of Get a repository:
+  // https://docs.github.com/en/rest/repos/repos#get-a-repository
+  const repositoryBody = (defaultBranch: unknown) => ({
+    id: 1296269,
+    name: "site",
+    full_name: "acme/site",
+    private: false,
+    url: API,
+    default_branch: defaultBranch,
+    visibility: "public",
+  });
+
+  it("reads the default branch with one GET of the repository", async () => {
+    const { scripted, github } = setup([{ status: 200, json: repositoryBody("trunk") }]);
+
+    await expect(github.getDefaultBranch("acme/site")).resolves.toBe("trunk");
+    expect(scripted.requests).toEqual([
+      { url: API, method: "GET", headers: READ_HEADERS, body: undefined, json: undefined },
+    ]);
+  });
+
+  it("refuses a missing or unusable default branch instead of guessing main", async () => {
+    const missing = setup([{ status: 200, json: repositoryBody(undefined) }]);
+    const unusable = setup([{ status: 200, json: repositoryBody("../main") }]);
+
+    await expect(missing.github.getDefaultBranch("acme/site")).rejects.toMatchObject({
+      message: "GitHub answered without the default branch of acme/site.",
+      outcome: "not_performed",
+    });
+    await expect(unusable.github.getDefaultBranch("acme/site")).rejects.toThrow(
+      'The default branch "../main" is not a branch name AgencyOS can use.',
+    );
+  });
+
+  it("says a 404 may be a repository the token cannot see, and checks the binding first", async () => {
+    const { scripted, github } = setup([notFound]);
+
+    await expect(github.getDefaultBranch("acme/site")).rejects.toThrow(
+      "Pull requests (GitHub) request failed (404): Not Found. Repository acme/site was not found, or AGENCYOS_GITHUB_TOKEN cannot see it.",
+    );
+    await expect(github.getDefaultBranch("acme/..")).rejects.toThrow(
+      'Invalid GitHub repo binding "acme/..". Expected owner/name.',
+    );
+    expect(scripted.requests).toHaveLength(1);
+  });
+});
+
 describe("GitHub credentials in errors", () => {
   const LEAKY_TOKEN = "test-token-for-redaction";
 
@@ -881,7 +901,7 @@ describe("GitHub credentials in errors", () => {
     );
 
     const error = await capture(
-      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: BRANCH }),
+      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: BRANCH, base: "main" }),
     );
 
     expect(error.message).not.toContain(LEAKY_TOKEN);
@@ -897,7 +917,7 @@ describe("GitHub credentials in errors", () => {
     );
 
     const error = await capture(
-      github.createBranch({ repo: "acme/site", branch: BRANCH }),
+      github.createBranch({ repo: "acme/site", branch: BRANCH, fromRef: "main" }),
     );
 
     expect(error.message).toBe(
@@ -973,8 +993,9 @@ describe("getGitHubClient", () => {
     const github = getGitHubClient();
 
     for (const attempt of [
-      github.createBranch({ repo: "acme/site", branch: BRANCH }),
-      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: BRANCH }),
+      github.getDefaultBranch("acme/site"),
+      github.createBranch({ repo: "acme/site", branch: BRANCH, fromRef: "main" }),
+      github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: BRANCH, base: "main" }),
     ]) {
       await expect(attempt).rejects.toBeInstanceOf(IntegrationNotConfiguredError);
       await expect(attempt).rejects.toMatchObject({
@@ -999,6 +1020,7 @@ describe("getGitHubClient", () => {
         title: "Add login page",
         body: "",
         head: BRANCH,
+        base: "main",
       }),
     ).resolves.toMatchObject({ number: 7 });
     expect(scripted.requests).toHaveLength(1);

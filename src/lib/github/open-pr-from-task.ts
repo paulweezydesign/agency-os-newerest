@@ -61,11 +61,14 @@ export const openPullRequestFromTask = async ({
   const branch = `agencyos/task-${task.id}`;
 
   try {
+    // The work starts from and targets whatever branch the repository names as its default.
+    const base = await github.getDefaultBranch(project.githubRepo);
+
     // The empty commit gives the branch a commit beyond its base for the pull request.
     await github.createBranch({
       repo: project.githubRepo,
       branch,
-      fromRef: "main",
+      fromRef: base,
       initialCommitMessage: `Start work on task ${task.id}\n\nThis commit changes no files; it lets the pull request open before any work lands.`,
     });
 
@@ -78,7 +81,7 @@ export const openPullRequestFromTask = async ({
         "\n\nMerging remains human-owned (ADR-0004).",
       ].join(""),
       head: branch,
-      base: "main",
+      base,
     });
 
     return {

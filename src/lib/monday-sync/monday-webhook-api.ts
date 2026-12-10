@@ -3,6 +3,7 @@ import type { WebhookEventKey } from "@/lib/webhooks/schemas";
 import type { WebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
 import {
   applyMondayWebhook,
+  MondayItemReadDeferredError,
   type ApplyMondayWebhookResult,
 } from "./apply-monday-webhook";
 import { mondayFieldChange, type MondayBoardMapping } from "./map-task";
@@ -37,7 +38,7 @@ export type MondayWebhookOutcome =
 
 export type MondayWebhookApiResult =
   | { status: 200; body: MondayWebhookOutcome | { challenge: string } }
-  | { status: 400 | 401 | 409 | 413; body: { error: string } };
+  | { status: 400 | 401 | 409 | 413 | 503; body: { error: string } };
 
 type MondayWebhookInput = {
   /** The request body exactly as received. */
@@ -93,8 +94,9 @@ export const mondayEventKey = (event: MondayItemEvent): WebhookEventKey => ({
 /**
  * Verifies, de-duplicates and applies one Monday.com webhook delivery.
  * Storage is reached only for a signed, unexpired, well-formed change to a
- * mirrored field of an item on the mirrored board. A thrown error means the
- * event was not applied; answer 500 so Monday.com sends it again.
+ * mirrored field of an item on the mirrored board. A thrown error, or 503
+ * when the item could not be read for now, means the event was not applied
+ * and Monday.com sends it again.
  */
 export const handleMondayWebhook = async ({
   rawBody,
@@ -198,6 +200,12 @@ export const handleMondayWebhook = async ({
   } catch (error) {
     // Monday.com sends the event again; give the claim up so that delivery can apply it.
     await events.release(key, claim.claimId).catch(() => undefined);
+    if (error instanceof MondayItemReadDeferredError) {
+      return {
+        status: 503,
+        body: { error: "Monday.com could not be read just now; send this change again" },
+      };
+    }
     throw error;
   }
   await events.finish(key, claim.claimId);

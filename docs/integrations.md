@@ -35,7 +35,7 @@ None of these adapters has made a call to the real service yet (the operator pil
 
 ## Deposits: Stripe Checkout
 
-**What it does.** Approving an `invoice_or_deposit` gate creates a one-off Checkout Session in USD (Project amounts are dollars; Stripe receives cents) with `tenantId`, `projectId` and `gateId` in its metadata and the idempotency key `policy-gate/<gateId>`. AgencyOS stores a **Deposit request** with the session id, the link and the amount. The Client pays on Stripe's page and comes back to `/portal/projects/<projectId>?deposit=paid` (or `?deposit=cancelled`). The return itself credits nothing; only the webhook does. A Checkout link expires 24 hours after it is created; an open Deposit request older than that shows "link expired". Requests use `Stripe-Version: 2026-11-18.endive`.
+**What it does.** Approving an `invoice_or_deposit` gate creates a one-off Checkout Session in USD (Project amounts are dollars; Stripe receives cents) with `tenantId`, `projectId` and `gateId` in its metadata and the idempotency key `policy-gate/<gateId>`. AgencyOS stores a **Deposit request** with the session id, the link and the amount. The Client pays on Stripe's page and comes back to `/portal/projects/<projectId>?deposit=paid&session_id=<Checkout Session id>` (Stripe fills in its `{CHECKOUT_SESSION_ID}` template), or to `?deposit=cancelled`. The return itself credits nothing; only the webhook does, and the portal stops offering only that session's link. The Deposit request also keeps the session's `expires_at` from Stripe (24 hours after creation by default), and the link is shown as expired from that time on; requests stored before AgencyOS kept it use their creation time plus 24 hours. Pages show these times in UTC. A Deposit above $9,999,999,999.99, the most Stripe charges, is refused when it is requested, and again with 400 when its gate is approved, before Stripe is called. Requests use `Stripe-Version: 2026-11-18.endive`.
 
 | Variable | |
 | --- | --- |
@@ -72,15 +72,15 @@ The webhook credits the Project once per Checkout Session, using the amount Agen
 
 ## Pull requests: GitHub
 
-**What it does.** Lets the Project Manager agent open a branch and a pull request for a Task on the Project's bound repository. The branch is `agencyos/task-<taskId>`, created from `main` with one empty commit (a pull request needs a commit beyond its base). Running it again for the same Task reuses the branch and pull request. AgencyOS never merges ([ADR-0004](adr/0004-agent-github-pr-not-merge.md)).
+**What it does.** Lets the Project Manager agent open a branch and a pull request for a Task on the Project's bound repository. AgencyOS first reads the repository's default branch (`GET /repos/<owner>/<repo>`, its `default_branch`). The branch is `agencyos/task-<taskId>`, created from that default branch with one empty commit (a pull request needs a commit beyond its base), and the pull request targets the default branch. Running it again for the same Task reuses the branch and pull request. AgencyOS never merges ([ADR-0004](adr/0004-agent-github-pr-not-merge.md)).
 
 | Variable | |
 | --- | --- |
 | `AGENCYOS_GITHUB_TOKEN` | Required |
 
-**Credential.** A fine-grained personal access token limited to the bound repositories, with **Contents: Read and write** and **Pull requests: Read and write**. A repository with workflow files may also need **Workflows: Read and write**. A classic token with the `repo` scope also works. Organization repositories may need the organization to approve the token, and a ruleset that requires signed commits will refuse the empty commit.
+**Credential.** A fine-grained personal access token limited to the bound repositories, with **Metadata: Read-only** (to read the default branch), **Contents: Read and write** and **Pull requests: Read and write**. A repository with workflow files may also need **Workflows: Read and write**. A classic token with the `repo` scope also works. Organization repositories may need the organization to approve the token, and a ruleset that requires signed commits will refuse the empty commit.
 
-**Before relying on it, try the flow on a scratch repository.** GitHub does not document opening a pull request whose only commit is empty. The base branch is `main`; a repository whose default branch is `master` gets a clear 404. A renamed repository is not followed: bind the Project to the new name.
+**Before relying on it, try the flow on a scratch repository.** GitHub does not document opening a pull request whose only commit is empty. A renamed repository is not followed: bind the Project to the new name.
 
 **Connection test.** `GET /user`, which reports the token's login.
 

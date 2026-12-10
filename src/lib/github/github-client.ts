@@ -16,29 +16,30 @@ export type GitHubPullRequest = {
  * method: merging stays with people (ADR-0004).
  */
 export type GitHubClient = {
+  /** The repository's default branch, which new work starts from and targets. */
+  getDefaultBranch: (repo: string) => Promise<string>;
   /**
-   * Creates `branch` from the branch `fromRef` (default `main`). With
-   * `initialCommitMessage`, the branch starts with one empty commit on top of
-   * `fromRef`, so a pull request can be opened from it before any work lands.
-   * The HTTP adapter keeps a branch that already exists as it is.
+   * Creates `branch` from the branch `fromRef`. With `initialCommitMessage`,
+   * the branch starts with one empty commit on top of `fromRef`, so a pull
+   * request can be opened from it before any work lands. The HTTP adapter
+   * keeps a branch that already exists as it is.
    */
   createBranch: (input: {
     repo: string;
     branch: string;
-    fromRef?: string;
+    fromRef: string;
     initialCommitMessage?: string;
   }) => Promise<{ repo: string; branch: string }>;
   /**
-   * Opens a pull request from `head` into `base` (default `main`). The HTTP
-   * adapter returns the open pull request from `head` into `base` when one
-   * already exists.
+   * Opens a pull request from `head` into `base`. The HTTP adapter returns
+   * the open pull request from `head` into `base` when one already exists.
    */
   openPullRequest: (input: {
     repo: string;
     title: string;
     body: string;
     head: string;
-    base?: string;
+    base: string;
   }) => Promise<GitHubPullRequest>;
 };
 

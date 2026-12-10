@@ -121,6 +121,28 @@ describe("openPullRequestFromTask", () => {
     });
   });
 
+  it("starts the branch from the repository's default branch and opens the pull request into it", async () => {
+    const { projects, tasks, project, task } = await setup();
+    await projects.bindGithubRepo({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      githubRepo: "acme/site",
+    });
+    const github = createInMemoryGitHubClient({ defaultBranch: "trunk" });
+    const createBranch = vi.spyOn(github, "createBranch");
+
+    const result = await openPullRequestFromTask({
+      tenantId: "tenant-a",
+      taskId: task.id,
+      projects,
+      tasks,
+      github,
+    });
+
+    expect(createBranch).toHaveBeenCalledWith(expect.objectContaining({ fromRef: "trunk" }));
+    expect(result.pullRequest.base).toBe("trunk");
+  });
+
   it("passes an integration failure on unchanged", async () => {
     const { projects, tasks, project, task } = await setup();
     await projects.bindGithubRepo({
@@ -149,6 +171,7 @@ describe("openPullRequestFromTask", () => {
       githubRepo: "acme/site",
     });
     const broken: GitHubClient = {
+      getDefaultBranch: async () => "main",
       createBranch: async (input) => ({ repo: input.repo, branch: input.branch }),
       openPullRequest: async () => {
         throw new TypeError("socket hang up");
@@ -181,13 +204,19 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     ref: `refs/heads/${branch}`,
     object: { type: "commit", sha, url: `${API}/git/commits/${sha}` },
   });
-  const pull = (number: number, head: string) => ({
+  const pull = (number: number, head: string, base = "main") => ({
     number,
     state: "open",
     html_url: `https://github.com/acme/site/pull/${number}`,
     title: "Add login page",
     head: { ref: head },
-    base: { ref: "main" },
+    base: { ref: base },
+  });
+  // Trimmed from the example response of Get a repository:
+  // https://docs.github.com/en/rest/repos/repos#get-a-repository
+  const repository = (defaultBranch: string) => ({
+    status: 200,
+    json: { id: 1296269, name: "site", full_name: "acme/site", default_branch: defaultBranch },
   });
 
   const bound = async () => {
@@ -219,18 +248,19 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     return { scripted, result };
   };
 
-  it("creates the branch with an empty commit, then opens the pull request", async () => {
+  it("creates the branch from the default branch with an empty commit, then opens the pull request into it", async () => {
     const context = await bound();
     const branch = `agencyos/task-${context.task.id}`;
 
     const { scripted, result } = run(context, [
+      repository("trunk"),
       { status: 404, json: { message: "Not Found" } },
-      { status: 200, json: ref("main", MAIN_SHA) },
+      { status: 200, json: ref("trunk", MAIN_SHA) },
       { status: 200, json: { sha: MAIN_SHA, tree: { sha: TREE_SHA } } },
       { status: 201, json: { sha: COMMIT_SHA, tree: { sha: TREE_SHA } } },
       { status: 201, json: ref(branch, COMMIT_SHA) },
       { status: 200, json: [] },
-      { status: 201, json: pull(12, branch) },
+      { status: 201, json: pull(12, branch, "trunk") },
     ]);
 
     await expect(result).resolves.toEqual({
@@ -239,7 +269,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
         number: 12,
         url: "https://github.com/acme/site/pull/12",
         head: branch,
-        base: "main",
+        base: "trunk",
         title: "Add login page",
       },
       repo: "acme/site",
@@ -249,23 +279,24 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     expect(
       scripted.requests.map((request) => `${request.method} ${request.url}`),
     ).toEqual([
+      `GET ${API}`,
       `GET ${API}/git/ref/heads/agencyos/task-${context.task.id}`,
-      `GET ${API}/git/ref/heads/main`,
+      `GET ${API}/git/ref/heads/trunk`,
       `GET ${API}/git/commits/${MAIN_SHA}`,
       `POST ${API}/git/commits`,
       `POST ${API}/git/refs`,
-      `GET ${API}/pulls?state=open&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=main`,
+      `GET ${API}/pulls?state=open&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk`,
       `POST ${API}/pulls`,
     ]);
-    expect(scripted.requests[3]?.json).toEqual({
+    expect(scripted.requests[4]?.json).toEqual({
       message: `Start work on task ${context.task.id}\n\nThis commit changes no files; it lets the pull request open before any work lands.`,
       tree: TREE_SHA,
       parents: [MAIN_SHA],
     });
-    expect(scripted.requests[6]?.json).toMatchObject({
+    expect(scripted.requests[7]?.json).toMatchObject({
       title: "Add login page",
       head: branch,
-      base: "main",
+      base: "trunk",
     });
     expect(scripted.requests.some((request) => /merge/.test(request.url))).toBe(
       false,
@@ -277,6 +308,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     const branch = `agencyos/task-${context.task.id}`;
 
     const first = run(context, [
+      repository("main"),
       { status: 404, json: { message: "Not Found" } },
       { status: 200, json: ref("main", MAIN_SHA) },
       { status: 200, json: { sha: MAIN_SHA, tree: { sha: TREE_SHA } } },
@@ -291,6 +323,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     });
 
     const second = run(context, [
+      repository("main"),
       { status: 200, json: ref(branch, COMMIT_SHA) },
       { status: 200, json: [pull(12, branch)] },
     ]);
@@ -301,6 +334,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     expect(second.scripted.requests.map((request) => request.method)).toEqual([
       "GET",
       "GET",
+      "GET",
     ]);
   });
 
@@ -309,6 +343,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     const branch = `agencyos/task-${context.task.id}`;
 
     const { scripted, result } = run(context, [
+      repository("main"),
       { status: 200, json: ref(branch, COMMIT_SHA) },
       { status: 200, json: [] },
       { status: 201, json: pull(13, branch) },
@@ -320,7 +355,22 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     expect(scripted.requests.map((request) => request.method)).toEqual([
       "GET",
       "GET",
+      "GET",
       "POST",
     ]);
+  });
+
+  it("opens nothing when the repository cannot be read", async () => {
+    const context = await bound();
+
+    const { scripted, result } = run(context, [{ status: 404, json: { message: "Not Found" } }]);
+
+    await expect(result).rejects.toMatchObject({
+      name: "GitHubClientError",
+      status: 404,
+      outcome: "not_performed",
+      message: expect.stringContaining("Repository acme/site was not found, or AGENCYOS_GITHUB_TOKEN cannot see it."),
+    });
+    expect(scripted.requests).toHaveLength(1);
   });
 });

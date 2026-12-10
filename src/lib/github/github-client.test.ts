@@ -33,6 +33,13 @@ describe("createInMemoryGitHubClient", () => {
     expect("mergePullRequest" in client).toBe(false);
   });
 
+  it("answers the default branch it was given", async () => {
+    await expect(createInMemoryGitHubClient().getDefaultBranch("acme/site")).resolves.toBe("main");
+    await expect(
+      createInMemoryGitHubClient({ defaultBranch: "trunk" }).getDefaultBranch("acme/site"),
+    ).resolves.toBe("trunk");
+  });
+
   it("surfaces an actionable error when opening a PR for a missing branch", async () => {
     const github = createInMemoryGitHubClient();
 
@@ -42,6 +49,7 @@ describe("createInMemoryGitHubClient", () => {
         title: "Missing branch",
         body: "",
         head: "does-not-exist",
+        base: "main",
       }),
     ).rejects.toThrow(/branch "does-not-exist" does not exist/i);
   });

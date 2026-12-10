@@ -1,4 +1,7 @@
-import { findIntegrationError } from "@/lib/integrations/errors";
+import {
+  findIntegrationError,
+  type IntegrationError,
+} from "@/lib/integrations/errors";
 import { sanitizeProviderText } from "@/lib/integrations/http";
 import type { Task, TaskStatus } from "@/lib/tasks/schemas";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
@@ -36,6 +39,25 @@ export type ApplyMondayWebhookDeps = {
   /** Reads the item through the Monday.com API. */
   readItem: (itemId: string) => Promise<MondayItem>;
 };
+
+/**
+ * The item could not be read for a reason that may pass: Monday.com answered
+ * 5xx or 429, or did not answer. Nothing was applied or logged; answer so
+ * that Monday.com sends the event again, which it does once a minute for 30
+ * minutes: https://developer.monday.com/api-reference/reference/webhooks#retry-policy
+ */
+export class MondayItemReadDeferredError extends Error {
+  constructor(cause: IntegrationError) {
+    super(`AgencyOS could not read the Monday.com item yet: ${cause.message}`, { cause });
+    this.name = "MondayItemReadDeferredError";
+  }
+}
+
+const mayPassOnRetry = (error: IntegrationError): boolean =>
+  error.retryable ||
+  error.status === 408 ||
+  error.status === 429 ||
+  (error.status !== undefined && error.status >= 500);
 
 type InboundChange = {
   patch: MondayInboundPatch;
@@ -105,7 +127,8 @@ const readChange = async (
 /**
  * Applies one Monday.com item event to its Task through the repository, never
  * the Task service, so the change is not mirrored back to Monday.com. Safe to
- * repeat: a field AgencyOS already holds is left out of the patch.
+ * repeat: a field AgencyOS already holds is left out of the patch. Throws
+ * MondayItemReadDeferredError when the item could not be read for now.
  */
 export const applyMondayWebhook = async (
   deps: ApplyMondayWebhookDeps,
@@ -123,6 +146,10 @@ export const applyMondayWebhook = async (
     inbound = await readChange(deps);
   } catch (error) {
     const integrationError = findIntegrationError(error);
+    if (integrationError !== null && mayPassOnRetry(integrationError)) {
+      // Logged once it fails for good, not on every one of Monday.com's retries.
+      throw new MondayItemReadDeferredError(integrationError);
+    }
     const message = `Monday.com changed the ${change.field} of item ${event.pulseId}, but AgencyOS could not read the item, so the Task was left as it is: ${
       integrationError?.message ?? "an unexpected error stopped the read."
     }`;

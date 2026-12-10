@@ -17,11 +17,12 @@ export const dynamic = "force-dynamic";
 
 type PortalProjectPageProps = {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ deposit?: string | string[] }>;
+  searchParams: Promise<{ deposit?: string | string[]; session_id?: string | string[] }>;
 };
 
 const PortalProjectPage = async ({ params, searchParams }: PortalProjectPageProps) => {
   const { projectId } = await params;
+  const query = await searchParams;
   const session = toAuthSession(await auth());
   const access = resolvePortalAccess(session, findSeedClientIdForUser);
 
@@ -93,7 +94,7 @@ const PortalProjectPage = async ({ params, searchParams }: PortalProjectPageProp
       <PortalDeposits
         requests={depositRequests}
         now={new Date()}
-        returned={readCheckoutReturn((await searchParams).deposit)}
+        returned={readCheckoutReturn(query.deposit, query.session_id)}
       />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6">

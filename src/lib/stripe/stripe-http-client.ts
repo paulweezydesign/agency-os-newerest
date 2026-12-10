@@ -7,6 +7,7 @@ import {
 } from "@/lib/integrations/http";
 import type { IntegrationValues } from "@/lib/integrations/registry";
 import {
+  STRIPE_MAX_AMOUNT_CENTS,
   StripeClientError,
   type StripeCheckoutSession,
   type StripeClient,
@@ -39,10 +40,6 @@ const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,255}$/;
 
 // "values up to 500 characters long": https://docs.stripe.com/api/metadata
 const MAX_METADATA_VALUE = 500;
-
-// The largest amount Stripe documents is 12 digits in the minor unit:
-// https://docs.stripe.com/currencies#maximum-charge-amounts
-const MAX_CENTS = 999_999_999_999;
 
 const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/;
 
@@ -249,7 +246,7 @@ const toCents = (amount: number): number | null => {
   // A whole number of cents converts back to exactly the same number; a
   // fraction of a cent does not. 19.99 * 100 is not exactly 1999, so compare this way.
   if (cents / 100 !== amount) return null;
-  return cents >= 1 && cents <= MAX_CENTS ? cents : null;
+  return cents >= 1 && cents <= STRIPE_MAX_AMOUNT_CENTS ? cents : null;
 };
 
 const checkMetadata = (metadata: readonly [string, string][]): void => {
@@ -273,8 +270,21 @@ const parseCheckoutUrl = (value: string | undefined): string | undefined => {
 
 type ParsedSession = Pick<
   StripeCheckoutSession,
-  "id" | "url" | "amount" | "currency" | "status"
+  "id" | "url" | "amount" | "currency" | "status" | "expiresAt"
 >;
+
+/**
+ * `expires_at` is epoch seconds: https://docs.stripe.com/api/checkout/sessions/object
+ * It only tells the Client how long the link works, so an unreadable value is
+ * left out rather than failing a session Stripe has already created.
+ */
+const parseExpiresAt = (value: unknown): string | undefined => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    return undefined;
+  }
+  const expiresAt = new Date(value * 1000);
+  return Number.isNaN(expiresAt.getTime()) ? undefined : expiresAt.toISOString();
+};
 
 /** The fields the port needs from a Checkout Session object, or null. */
 const parseSession = (json: unknown): ParsedSession | null => {
@@ -296,7 +306,15 @@ const parseSession = (json: unknown): ParsedSession | null => {
   ) {
     return null;
   }
-  return { id, url, amount: amountTotal / 100, currency: "usd", status };
+  const expiresAt = parseExpiresAt(json.expires_at);
+  return {
+    id,
+    url,
+    amount: amountTotal / 100,
+    currency: "usd",
+    status,
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+  };
 };
 
 export const createStripeHttpClient = (
@@ -350,7 +368,9 @@ export const createStripeHttpClient = (
       ["line_items[0][price_data][product_data][name]", "Deposit"],
       ["line_items[0][price_data][unit_amount]", String(cents)],
       ["line_items[0][quantity]", "1"],
-      ["success_url", `${returnUrl}?deposit=paid`],
+      // Stripe fills in the template, so the return names the session that was paid:
+      // https://docs.stripe.com/payments/checkout/custom-success-page#modify-the-success-url
+      ["success_url", `${returnUrl}?deposit=paid&session_id={CHECKOUT_SESSION_ID}`],
       ["cancel_url", `${returnUrl}?deposit=cancelled`],
       ...metadata.map(([key, value]): [string, string] => [`metadata[${key}]`, value]),
     ]);

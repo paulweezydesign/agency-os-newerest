@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
-import type { MondayItem } from "./monday-client";
+import { MondayClientError, type MondayItem } from "./monday-client";
+import { createMondayHttpClient } from "./monday-http-client";
 import {
   handleMondayWebhook,
   MONDAY_WEBHOOK_MAX_BYTES,
@@ -12,6 +14,7 @@ import { mondayItemEventSchema } from "./monday-webhook-schemas";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
   BOARD,
+  BOARD_ID,
   columnChangeEvent,
   createItemEvent,
   encodeBody,
@@ -213,6 +216,65 @@ describe("handleMondayWebhook", () => {
     const retry = await deliver(signedDelivery(payload));
     expect(retry.body).toMatchObject({ outcome: "unchanged" });
     expect(await stored()).toMatchObject({ status: "done" });
+  });
+
+  it("answers 503 and gives the claim up when Monday.com cannot answer the read, so its retry applies the change", async () => {
+    const { deliver, readItem, stored, logs, events } = await setup();
+    const scripted = createScriptedFetch([
+      new TypeError("fetch failed"),
+      new TypeError("fetch failed"),
+      new TypeError("fetch failed"),
+    ]);
+    const monday = createMondayHttpClient(
+      { MONDAY_API_TOKEN: "test-token", MONDAY_BOARD_ID: BOARD_ID, MONDAY_ASSIGNEE_COLUMN_ID: "text" },
+      { fetch: scripted.fetch, sleep: async () => {} },
+    );
+    readItem.mockImplementationOnce((itemId) => monday.updateItem(itemId, {}));
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toEqual({
+      status: 503,
+      body: { error: "Monday.com could not be read just now; send this change again" },
+    });
+    expect(scripted.remaining()).toBe(0);
+    expect(await logs()).toEqual([]);
+    expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await stored()).toMatchObject({ assignee: "carol@agency.test" });
+
+    const retry = await deliver(signedDelivery(payload));
+    expect(retry.body).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(await logs()).toHaveLength(1);
+  });
+
+  it("answers 503 for a 5xx or a rate limit on the read, writing no sync log", async () => {
+    const { deliver, readItem, logs, events } = await setup();
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+    readItem
+      .mockRejectedValueOnce(new MondayClientError("Monday.com request failed (502)", { status: 502, retryable: true }))
+      .mockRejectedValueOnce(new MondayClientError("Monday.com request failed (429)", { status: 429, retryAfterSeconds: 60 }));
+
+    expect((await deliver(signedDelivery(payload))).status).toBe(503);
+    expect((await deliver(signedDelivery(payload))).status).toBe(503);
+    expect(await logs()).toEqual([]);
+    expect(await events.get(keyOf(payload))).toBeNull();
+  });
+
+  it("finishes a change whose item read is refused for good, with one error in the sync log", async () => {
+    const { deliver, readItem, logs, events } = await setup();
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+    readItem.mockRejectedValueOnce(
+      new MondayClientError("Monday.com request failed (401)", { status: 401 }),
+    );
+
+    const result = await deliver(signedDelivery(payload));
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "error" } });
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "error" })]);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
   });
 
   it("applies a change again after an unfinished claim lapses, changing nothing twice", async () => {

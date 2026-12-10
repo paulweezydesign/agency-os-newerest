@@ -33,8 +33,6 @@ const API_VERSION = "2026-03-10";
 // https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#user-agent
 const USER_AGENT = "integration-http/1.0";
 
-const DEFAULT_BASE = "main";
-
 // A header field value (RFC 9110). fetch throws on a line break, and its error quotes the value.
 const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]+$/;
 
@@ -410,12 +408,28 @@ export const createGitHubHttpClient = (
   };
 
   return {
-    createBranch: async ({
-      repo,
-      branch,
-      fromRef = DEFAULT_BASE,
-      initialCommitMessage,
-    }) => {
+    getDefaultBranch: async (repo) => {
+      const target = parseRepo(repo);
+      const token = readToken(config);
+
+      // `default_branch` is a required field; the call needs only the Metadata permission.
+      // https://docs.github.com/en/rest/repos/repos#get-a-repository
+      const response = await githubRequest(token, deps, {
+        method: "GET",
+        path: target.path,
+        refusals: {
+          repo: target.label,
+          notFound: `Repository ${repo} was not found, or AGENCYOS_GITHUB_TOKEN cannot see it.`,
+        },
+      });
+      const branch = readString(response.json, "default_branch");
+      if (branch === undefined) {
+        throw malformed(`the default branch of ${repo}`, response, "not_performed");
+      }
+      return requireBranchName(branch, "default");
+    },
+
+    createBranch: async ({ repo, branch, fromRef, initialCommitMessage }) => {
       const target = parseRepo(repo);
       requireBranchName(branch, "new");
       requireBranchName(fromRef, "starting");
@@ -463,7 +477,7 @@ export const createGitHubHttpClient = (
       return { repo, branch };
     },
 
-    openPullRequest: async ({ repo, title, body, head, base = DEFAULT_BASE }) => {
+    openPullRequest: async ({ repo, title, body, head, base }) => {
       const target = parseRepo(repo);
       requireBranchName(head, "head");
       requireBranchName(base, "base");

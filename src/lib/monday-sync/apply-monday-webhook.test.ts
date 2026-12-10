@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { applyMondayWebhook } from "./apply-monday-webhook";
+import { applyMondayWebhook, MondayItemReadDeferredError } from "./apply-monday-webhook";
 import { mondayFieldChange } from "./map-task";
 import { MondayClientError, type MondayItem } from "./monday-client";
 import { mondayItemEventSchema } from "./monday-webhook-schemas";
@@ -206,6 +206,35 @@ describe("applyMondayWebhook", () => {
         details: expect.objectContaining({ columnId: "text", outcome: "not_performed" }),
       }),
     ]);
+  });
+
+  it("records a read refused for good, such as a revoked token, as an error", async () => {
+    const { apply, readItem, logs } = await setup();
+    readItem.mockRejectedValueOnce(
+      new MondayClientError("Monday.com request failed (401)", { status: 401 }),
+    );
+
+    const result = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    expect(result).toMatchObject({ outcome: "error", patch: {} });
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "error" })]);
+  });
+
+  it.each([
+    { label: "a 5xx", details: { status: 503, retryable: true } },
+    { label: "a 429 with a long Retry-After", details: { status: 429, retryable: false, retryAfterSeconds: 60 } },
+    { label: "no answer", details: { retryable: true } },
+  ])("defers a read that failed with $label, changing and logging nothing", async ({ details }) => {
+    const { apply, readItem, stored, logs } = await setup();
+    const failure = new MondayClientError("Monday.com could not be reached", details);
+    readItem.mockRejectedValueOnce(failure);
+
+    const attempt = apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    await expect(attempt).rejects.toBeInstanceOf(MondayItemReadDeferredError);
+    await expect(attempt).rejects.toMatchObject({ cause: failure });
+    expect(await stored()).toMatchObject({ assignee: "alice@agency.test" });
+    expect(await logs()).toEqual([]);
   });
 
   it("reports a conflict when the Task was deleted before the change was applied", async () => {

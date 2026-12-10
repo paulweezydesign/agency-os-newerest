@@ -7,7 +7,9 @@ import {
 } from "@/lib/projects/project-service";
 import type { DepositRequestRepository } from "./deposit-request-repository";
 import {
+  DEPOSIT_TOO_LARGE_MESSAGE,
   depositAmountSchema,
+  exceedsStripeMaximum,
   type DepositRequest,
 } from "./deposit-request-schemas";
 import type { StripeWebhookEvent } from "./stripe-client";
@@ -147,7 +149,11 @@ export const readDepositEffectPayload = ({
   }
   const amount = depositAmountSchema.safeParse(payload.amount);
   if (!amount.success) {
-    throw new Error("The Deposit amount must be a positive number of dollars in whole cents.");
+    throw new Error(
+      typeof payload.amount === "number" && exceedsStripeMaximum(payload.amount)
+        ? `${DEPOSIT_TOO_LARGE_MESSAGE}.`
+        : "The Deposit amount must be a positive number of dollars in whole cents.",
+    );
   }
   if (payload.currency !== undefined &&
     (typeof payload.currency !== "string" || payload.currency.toLowerCase() !== "usd")) {

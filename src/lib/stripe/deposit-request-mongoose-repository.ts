@@ -21,6 +21,7 @@ const toDepositRequest = (doc: {
   currency: string;
   status: DepositRequest["status"];
   createdAt: Date;
+  expiresAt?: Date | null;
 }): DepositRequest => ({
   id: doc._id.toString(),
   tenantId: doc.tenantId,
@@ -32,6 +33,7 @@ const toDepositRequest = (doc: {
   currency: "usd",
   status: doc.status,
   createdAt: doc.createdAt.toISOString(),
+  ...(doc.expiresAt ? { expiresAt: doc.expiresAt.toISOString() } : {}),
 });
 
 export const createMongooseDepositRequestRepository =

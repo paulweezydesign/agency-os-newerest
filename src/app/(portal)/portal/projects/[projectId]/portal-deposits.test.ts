@@ -40,14 +40,36 @@ describe("Deposit in the Client portal", () => {
   });
 
   it("does not call a return from Checkout a payment", () => {
-    const html = render([request({})], readCheckoutReturn("paid"));
+    const html = render([request({})], readCheckoutReturn("paid", "cs_test_open"));
 
     expect(html).toContain("Stripe is confirming your payment");
     expect(html).not.toContain("Deposit received");
-    // Stripe sent the Client back from a completed Checkout, so the link is not offered again.
+    // Stripe sent the Client back from paying this session, so its link is not offered again.
     expect(html).not.toContain("href=");
     expect(html).toContain("$500.00</span> Deposit requested. No payment has been recorded yet.");
     expect(render([request({})], readCheckoutReturn("cancelled"))).toContain("You left Stripe Checkout before paying.");
+  });
+
+  it("keeps offering the links of the Deposits the Client did not just pay", () => {
+    const other = request({ id: "deposit-2", gateId: "gate-2", sessionId: "cs_test_other",
+      url: "https://checkout.stripe.com/c/pay/cs_test_other", amount: 250 });
+
+    const html = render([request({}), other], readCheckoutReturn("paid", "cs_test_other"));
+
+    expect(html).toContain(`href="${SESSION_URL}"`);
+    expect(html).not.toContain('href="https://checkout.stripe.com/c/pay/cs_test_other"');
+    expect(html).toContain("$250.00</span> Deposit requested. No payment has been recorded yet.");
+  });
+
+  it("hides no link for a paid return that names no Checkout Session", () => {
+    expect(readCheckoutReturn("paid")).toEqual({ outcome: "paid" });
+    expect(readCheckoutReturn("paid", ["cs_test_open", "cs_test_open"])).toEqual({ outcome: "paid" });
+    expect(render([request({})], readCheckoutReturn("paid"))).toContain(`href="${SESSION_URL}"`);
+  });
+
+  it("names the time zone of the payment deadline", () => {
+    expect(render([request({ expiresAt: "2026-12-11T09:30:00.000Z" })]))
+      .toMatch(/The payment link works until Dec 11, 2026, 9:30\sAM UTC\./);
   });
 
   it("shows nothing when no Deposit was requested", () => {

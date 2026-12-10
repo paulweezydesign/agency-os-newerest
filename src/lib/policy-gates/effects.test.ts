@@ -47,6 +47,8 @@ const SESSION_URL = `https://checkout.stripe.com/c/pay/${SESSION_ID}`;
 
 // Trimmed from the "Response" example of Create a Checkout Session:
 // https://docs.stripe.com/api/checkout/sessions/create
+const EXPIRES_AT = 1679686615;
+
 const checkoutSession = (amountTotal: number) => ({
   status: 200,
   json: {
@@ -54,6 +56,7 @@ const checkoutSession = (amountTotal: number) => ({
     object: "checkout.session",
     amount_total: amountTotal,
     currency: "usd",
+    expires_at: EXPIRES_AT,
     mode: "payment",
     payment_status: "unpaid",
     status: "open",
@@ -367,7 +370,8 @@ describe("invoice_or_deposit effect", () => {
     expect(form.get("metadata[tenantId]")).toBe(TENANT);
     expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([
       expect.objectContaining({ tenantId: TENANT, projectId: project.id, gateId: gate.id,
-        sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open" }),
+        sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open",
+        expiresAt: new Date(EXPIRES_AT * 1000).toISOString() }),
     ]);
   });
 
@@ -407,14 +411,26 @@ describe("invoice_or_deposit effect", () => {
     { label: "no amount", payload: {} },
     { label: "a fraction of a cent", payload: { amount: 10.005 } },
     { label: "another currency", payload: { amount: 100, currency: "eur" } },
+    { label: "more than Stripe can charge", payload: { amount: 10_000_000_000 } },
   ])("refuses a Deposit with $label with 400 before the claim", async ({ payload }) => {
-    const { stripe, gates, request, approve, createProject } = setup();
+    const { scripted, stripe, gates, request, approve, createProject } = setup();
     const project = await createProject();
     const gate = await request("invoice_or_deposit", { ...payload, projectId: project.id }, project.id);
 
     expect((await approve(gate.id)).status).toBe(400);
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending" });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
     expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("says why a Deposit above Stripe's maximum is refused", async () => {
+    const { request, approve, createProject } = setup();
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit",
+      { ...depositPayload(project.id), amount: 10_000_000_000 }, project.id);
+
+    expect(await approve(gate.id)).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("Deposit amount is more than Stripe can charge ($9,999,999,999.99).") } });
   });
 
   it("refuses a Deposit for a Project that does not exist with 400 before the claim", async () => {

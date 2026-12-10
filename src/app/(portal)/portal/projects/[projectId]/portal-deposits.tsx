@@ -1,11 +1,31 @@
-import { describeDepositRequest } from "@/app/dashboard/projects/[projectId]/deposit-display";
+import {
+  describeDepositRequest,
+  formatDateTime,
+} from "@/app/dashboard/projects/[projectId]/deposit-display";
 import type { DepositRequest } from "@/lib/stripe/deposit-request-schemas";
 
-/** Where Stripe Checkout sent the Client back to: `?deposit=paid` or `?deposit=cancelled`. */
-export type CheckoutReturn = "paid" | "cancelled" | undefined;
+type SearchParam = string | string[] | undefined;
 
-export const readCheckoutReturn = (value: string | string[] | undefined): CheckoutReturn =>
-  value === "paid" || value === "cancelled" ? value : undefined;
+/**
+ * Where Stripe Checkout sent the Client back to: `?deposit=paid&session_id=…`
+ * or `?deposit=cancelled`. A paid return from a session created before the
+ * Checkout Session id was added to the return link names no session.
+ */
+export type CheckoutReturn =
+  | { outcome: "paid"; sessionId?: string }
+  | { outcome: "cancelled" }
+  | undefined;
+
+export const readCheckoutReturn = (
+  deposit: SearchParam,
+  sessionId?: SearchParam,
+): CheckoutReturn => {
+  if (deposit === "cancelled") return { outcome: "cancelled" };
+  if (deposit !== "paid") return undefined;
+  return typeof sessionId === "string" && sessionId.length > 0
+    ? { outcome: "paid", sessionId }
+    : { outcome: "paid" };
+};
 
 type PortalDepositsProps = {
   requests: DepositRequest[];
@@ -14,7 +34,7 @@ type PortalDepositsProps = {
 };
 
 // Reaching the success page is not a payment record; only the webhook marks a Deposit paid.
-const RETURN_NOTICE: Record<Exclude<CheckoutReturn, undefined>, string> = {
+const RETURN_NOTICE: Record<Exclude<CheckoutReturn, undefined>["outcome"], string> = {
   paid: "Thank you. Stripe is confirming your payment; it shows here as received once confirmed.",
   cancelled: "You left Stripe Checkout before paying.",
 };
@@ -30,13 +50,16 @@ export const PortalDeposits = ({ requests, now, returned }: PortalDepositsProps)
           role="status"
           className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
         >
-          {RETURN_NOTICE[returned]}
+          {RETURN_NOTICE[returned.outcome]}
         </p>
       ) : null}
       {requests.length > 0 ? (
         <ul className="mt-4 divide-y divide-slate-100">
           {requests.map((request) => {
             const deposit = describeDepositRequest(request, now);
+            // Stripe sent the Client back from paying this session, so its link is not offered again.
+            const justPaid =
+              returned?.outcome === "paid" && returned.sessionId === request.sessionId;
             return (
               <li key={deposit.id} className="py-3 text-sm text-slate-700">
                 {deposit.state === "paid" ? (
@@ -50,12 +73,12 @@ export const PortalDeposits = ({ requests, now, returned }: PortalDepositsProps)
                     Deposit requested. Its payment link has expired; ask your
                     agency for a new one.
                   </p>
-                ) : deposit.checkoutUrl && returned !== "paid" ? (
+                ) : deposit.checkoutUrl && !justPaid ? (
                   <>
                     <p>
                       <span className="font-medium text-slate-900">{deposit.amount}</span>{" "}
                       Deposit requested. The payment link works until{" "}
-                      {deposit.linkExpiresAt.toLocaleString()}.
+                      {formatDateTime(deposit.linkExpiresAt)}.
                     </p>
                     <a
                       href={deposit.checkoutUrl}
