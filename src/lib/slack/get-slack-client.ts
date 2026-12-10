@@ -1,16 +1,27 @@
 import {
-  createInMemorySlackClient,
-  type SlackClient,
-} from "./slack-client";
+  notConfiguredError,
+  readIntegration,
+} from "@/lib/integrations/registry";
+import type { SlackClient } from "./slack-client";
+import { createSlackHttpClient } from "./slack-http-client";
 
-let shared: SlackClient | null = null;
+const disconnectedSlackClient: SlackClient = {
+  postMessage: async () => {
+    throw notConfiguredError("slack");
+  },
+};
 
-/** v1 demo Slack client; swap for HTTP Web API when SLACK_BOT_TOKEN is set. */
+/**
+ * The Slack Web API adapter once SLACK_BOT_TOKEN is set. Until then every
+ * post fails with IntegrationNotConfiguredError and nothing leaves AgencyOS.
+ * Notices should go through getSlackNotifier, which skips Slack instead.
+ */
 export const getSlackClient = (): SlackClient => {
-  shared ??= createInMemorySlackClient();
-  return shared;
+  const slack = readIntegration("slack");
+  return slack.configured
+    ? createSlackHttpClient(slack.values)
+    : disconnectedSlackClient;
 };
 
-export const resetSlackClientForTests = (): void => {
-  shared = null;
-};
+/** The factory keeps no client between calls, so there is nothing to reset. */
+export const resetSlackClientForTests = (): void => {};
