@@ -4,7 +4,18 @@ import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { decidePolicyGateAction } from "./actions";
 
-export const PolicyGateDecisionButtons = ({ gateId, recovery = false }: { gateId: string; recovery?: boolean }) => {
+type PolicyGateDecisionButtonsProps = {
+  gateId: string;
+  recovery?: boolean;
+  /** Id of the text that says what approving will do, read with the Approve button. */
+  describedBy?: string;
+};
+
+export const PolicyGateDecisionButtons = ({
+  gateId,
+  recovery = false,
+  describedBy,
+}: PolicyGateDecisionButtonsProps) => {
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,22 +40,27 @@ export const PolicyGateDecisionButtons = ({ gateId, recovery = false }: { gateId
           type="button"
           size="sm"
           disabled={pending}
+          aria-describedby={describedBy}
           onClick={() => onDecide(recovery ? "recover" : "approve")}
         >
           {recovery ? "Recover dry run" : "Approve"}
         </Button>
-        {recovery ? null : <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={pending}
-          onClick={() => onDecide("deny")}
-        >
-          Deny
-        </Button>}
+        {recovery ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={pending}
+            onClick={() => onDecide("deny")}
+          >
+            Deny
+          </Button>
+        )}
       </div>
-      {error ? <p className="text-xs text-red-700">{error}</p> : null}
-      {message ? <p className="text-xs text-teal-800">{message}</p> : null}
+      <div role="status" aria-live="polite">
+        {error ? <p className="text-sm text-red-700">{error}</p> : null}
+        {message ? <p className="text-sm text-teal-800">{message}</p> : null}
+      </div>
     </div>
   );
 };

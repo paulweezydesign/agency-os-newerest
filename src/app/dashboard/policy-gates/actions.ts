@@ -3,15 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { readEmailPayload } from "@/lib/policy-gates/effects";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
+import { InvalidPolicyGateEffectError } from "@/lib/policy-gates/policy-gate-service";
 import {
   handleDecidePolicyGate,
   handleRequestPolicyGate,
 } from "@/lib/policy-gates/policy-gates-api";
+import {
+  decisionChangesQueue,
+  describeDecisionResult,
+  type PolicyGateActionState,
+} from "./gate-display";
 
-export type PolicyGateActionState = {
-  error?: string;
-  success?: string;
+const readField = (formData: FormData, name: string): string => {
+  const value = formData.get(name);
+  return typeof value === "string" ? value : "";
 };
 
 export const requestClientEmailGateAction = async (
@@ -19,29 +26,38 @@ export const requestClientEmailGateAction = async (
   formData: FormData,
 ): Promise<PolicyGateActionState> => {
   const session = toAuthSession(await auth());
+  const payload = {
+    to: readField(formData, "to").trim(),
+    subject: readField(formData, "subject"),
+    body: readField(formData, "body"),
+  };
+  // The same check approval makes, so a gate that could never be sent is not queued.
+  try {
+    readEmailPayload(payload);
+  } catch (error) {
+    if (error instanceof InvalidPolicyGateEffectError) return { error: error.reason };
+    throw error;
+  }
+
   const service = await getPolicyGateService();
   const result = await handleRequestPolicyGate({
     session,
     service,
     body: {
       actionType: "client_email",
-      payload: {
-        to: String(formData.get("to") ?? "client@example.com"),
-        subject: String(formData.get("subject") ?? "AgencyOS update"),
-        body: String(formData.get("body") ?? "Demo gated client email."),
-      },
-      projectId: String(formData.get("projectId") ?? "").trim() || undefined,
+      payload,
+      projectId: readField(formData, "projectId").trim() || undefined,
     },
   });
 
   if (result.status === 201) {
     revalidatePath("/dashboard/policy-gates");
     revalidatePath("/dashboard");
-    return { success: "Client email queued for approval." };
+    return { success: "Email queued for approval. Nothing is sent until it is approved." };
   }
 
   return {
-    error: "error" in result.body ? result.body.error : "Unable to request gate",
+    error: "error" in result.body ? result.body.error : "Unable to queue the email.",
   };
 };
 
@@ -58,24 +74,12 @@ export const decidePolicyGateAction = async (
     body: { decision },
   });
 
-  if (result.status === 503 || result.status === 409) {
+  if (decisionChangesQueue(result.status)) {
     revalidatePath("/dashboard/policy-gates");
   }
-
   if (result.status === 200) {
-    revalidatePath("/dashboard/policy-gates");
     revalidatePath("/dashboard");
-    return {
-      success:
-        result.body.status === "approved"
-          ? result.body.dryRun
-            ? "Dry run recorded; no external message was sent."
-            : "Gate approved; effect completed."
-          : "Gate denied; side effect did not run.",
-    };
   }
 
-  return {
-    error: "error" in result.body ? result.body.error : "Unable to decide gate",
-  };
+  return describeDecisionResult(decision, result);
 };
