@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -11,7 +11,7 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "./deposit-request-repository";
-import { createDepositService } from "./deposit-service";
+import { applyCheckoutCompleted, createDepositService } from "./deposit-service";
 import { createInMemoryStripeClient } from "./stripe-client.fake";
 
 const setup = () => {
@@ -42,7 +42,15 @@ const setup = () => {
     effects.prepare,
   );
   const deposits = createDepositService({ projects, policyGates });
-  return { stripe, clients, projects, policyGates, deposits, depositRequests };
+  return {
+    stripe,
+    clients,
+    projects,
+    projectRepository,
+    policyGates,
+    deposits,
+    depositRequests,
+  };
 };
 
 describe("deposit service", () => {
@@ -121,8 +129,9 @@ describe("deposit service", () => {
     expect(await policyGates.list("t1")).toEqual([]);
   });
 
-  it("records deposit totals from checkout completion", async () => {
-    const { clients, projects, deposits } = setup();
+  it("credits the approved Deposit once from its paid Checkout Session", async () => {
+    const { clients, projects, deposits, stripe, policyGates, depositRequests, projectRepository } =
+      setup();
     const client = await clients.create({ tenantId: "t1", name: "Acme" });
     const project = await projects.create({
       tenantId: "t1",
@@ -132,16 +141,72 @@ describe("deposit service", () => {
       timelineStart: "2026-01-01",
       timelineEnd: "2026-06-01",
     });
-
-    const result = await deposits.applyCheckoutCompleted({
+    const gate = await deposits.requestDeposit({
       tenantId: "t1",
       projectId: project.id,
       amount: 1000,
-      sessionId: "cs_test_1",
+      requestedBy: "operator",
+      correlationId: "c1",
     });
+    await policyGates.approve({
+      tenantId: "t1",
+      gateId: gate.id,
+      decidedBy: "operator",
+      correlationId: "c2",
+    });
+    const session = {
+      id: stripe.sessions[0]!.id,
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "paid" as const,
+      metadata: { tenantId: "t1", projectId: project.id, gateId: gate.id },
+    };
+    const apply = () =>
+      applyCheckoutCompleted({ depositRequests, projects: projectRepository }, session);
 
-    expect(result.depositTotal).toBe(1000);
-    const updated = await projects.get("t1", project.id);
-    expect(updated?.depositTotal).toBe(1000);
+    const results = [await apply(), await apply()];
+
+    expect(results.map((result) => result.outcome)).toEqual(["credited", "already_credited"]);
+    expect(results[0]).toEqual({
+      outcome: "credited",
+      tenantId: "t1",
+      projectId: project.id,
+      depositTotal: 1000,
+    });
+    expect((await projects.get("t1", project.id))?.depositTotal).toBe(1000);
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("paid");
+  });
+
+  it("credits nothing for an unpaid session, an unknown session or another amount", async () => {
+    const { depositRequests, projectRepository } = setup();
+    const getBySessionId = vi.spyOn(depositRequests, "getBySessionId");
+    const session = {
+      id: "cs_test_unknown",
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "unpaid" as const,
+      metadata: { tenantId: "t1", projectId: "p1" },
+    };
+    const deps = { depositRequests, projects: projectRepository };
+
+    expect(await applyCheckoutCompleted(deps, session)).toEqual({ outcome: "awaiting_payment" });
+    expect(getBySessionId).not.toHaveBeenCalled();
+    expect(
+      await applyCheckoutCompleted(deps, { ...session, payment_status: "paid" }),
+    ).toEqual({ outcome: "unknown_session" });
+
+    await depositRequests.create({
+      tenantId: "t1",
+      projectId: "p1",
+      gateId: "g1",
+      sessionId: session.id,
+      url: "https://checkout.stripe.com/c/pay/cs_test_unknown",
+      amount: 1000,
+      currency: "usd",
+    });
+    expect(
+      await applyCheckoutCompleted(deps, { ...session, payment_status: "paid", amount_total: 1000 }),
+    ).toEqual({ outcome: "mismatch" });
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("open");
   });
 });

@@ -44,6 +44,12 @@ export const recordProjectSpendInputSchema = z.object({
   amount: z.coerce.number().positive("Spend amount must be greater than zero"),
 });
 
+/** A paid Checkout Session credited to a Project, in US dollars. */
+export const creditDepositInputSchema = z.object({
+  sessionId: z.string().min(1),
+  amount: z.number().positive().finite(),
+});
+
 export const budgetAlertSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -61,3 +67,4 @@ export type RecordProjectSpendInput = z.infer<
   typeof recordProjectSpendInputSchema
 >;
 export type BudgetAlert = z.infer<typeof budgetAlertSchema>;
+export type CreditDepositInput = z.infer<typeof creditDepositInputSchema>;
