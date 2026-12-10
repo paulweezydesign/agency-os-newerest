@@ -5,7 +5,9 @@ const taskSchema = new Schema(
     tenantId: { type: String, required: true, index: true },
     projectId: { type: String, required: true, index: true },
     title: { type: String, required: true },
-    description: { type: String, required: true, default: "" },
+    // Not `required`: Mongoose's required check refuses an empty string, and a
+    // Task may have no description (the service saves "").
+    description: { type: String, default: "" },
     status: {
       type: String,
       required: true,
