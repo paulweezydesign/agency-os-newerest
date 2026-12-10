@@ -5,7 +5,7 @@ import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { getProjectService } from "@/lib/projects/get-project-service";
 import { getUatService } from "@/lib/uat/get-uat-service";
-import { UatStateError } from "@/lib/uat/uat-service";
+import { UatChecklistNotFoundError, UatStateError } from "@/lib/uat/uat-service";
 
 type RouteContext = { params: Promise<{ projectId: string }> };
 
@@ -39,6 +39,9 @@ export const POST = async (_request: Request, context: RouteContext) => {
   } catch (error) {
     if (error instanceof UatStateError) {
       return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    if (error instanceof UatChecklistNotFoundError) {
+      return NextResponse.json({ error: error.message }, { status: 404 });
     }
     throw error;
   }

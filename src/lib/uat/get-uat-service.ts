@@ -1,13 +1,13 @@
+import { connectMongo } from "@/lib/db/mongodb";
 import { getProjectService } from "@/lib/projects/get-project-service";
-import { createInMemoryUatService, type UatService } from "./uat-service";
-
-let shared: UatService | null = null;
+import { createMongooseUatRepository } from "./mongoose-uat-repository";
+import { createUatService, type UatService } from "./uat-service";
 
 export const getUatService = async (): Promise<UatService> => {
-  if (shared) {
-    return shared;
-  }
+  await connectMongo();
   const projects = await getProjectService();
-  shared = createInMemoryUatService({ projects });
-  return shared;
+  return createUatService({
+    checklists: createMongooseUatRepository(),
+    projects,
+  });
 };

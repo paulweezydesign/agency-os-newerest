@@ -6,8 +6,10 @@ import { findSeedClientIdForUser } from "@/lib/auth/seed-users";
 import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { getProjectService } from "@/lib/projects/get-project-service";
+import { ProjectNotFoundError } from "@/lib/projects/project-service";
 import { createUatChecklistInputSchema } from "@/lib/uat/schemas";
 import { getUatService } from "@/lib/uat/get-uat-service";
+import { UatStateError } from "@/lib/uat/uat-service";
 
 type RouteContext = { params: Promise<{ projectId: string }> };
 
@@ -69,6 +71,13 @@ export const POST = async (request: Request, context: RouteContext) => {
   } catch (error) {
     if (error instanceof ZodError) {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    if (error instanceof ProjectNotFoundError) {
+      return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    }
+    // A signed-off checklist is the Client's acceptance record; it is never replaced.
+    if (error instanceof UatStateError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
     }
     throw error;
   }
