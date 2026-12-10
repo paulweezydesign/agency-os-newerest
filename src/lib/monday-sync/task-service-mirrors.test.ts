@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
-import { notConfiguredError } from "@/lib/integrations/registry";
 import type { LinearClient } from "@/lib/linear/linear-client";
 import { syncTaskToLinear } from "@/lib/linear/push-task-to-linear";
 import { createInMemorySyncLogRepository as createLinearLogs } from "@/lib/linear/sync-log-repository";
@@ -43,19 +42,9 @@ vi.mock("@/lib/linear/get-linear-runtime", () => ({
 
 import { getTaskService } from "@/lib/tasks/get-task-service";
 
-const disconnected = <T extends object>(id: "monday" | "linear", methods: (keyof T)[]): T =>
-  Object.fromEntries(
-    methods.map((method) => [
-      method,
-      async () => {
-        throw notConfiguredError(id);
-      },
-    ]),
-  ) as T;
-
 let projectId: string;
 
-const connect = ({ monday, linear }: { monday: MondayClient; linear: LinearClient }) => {
+const connect = ({ monday, linear }: { monday: MondayClient | null; linear: LinearClient | null }) => {
   const tasks = wiring.tasks!;
   const mondayLogs = createMondayLogs();
   const linearLogs = createLinearLogs();
@@ -95,19 +84,50 @@ beforeEach(async () => {
 });
 
 describe("getTaskService tracker mirrors", () => {
-  it("mirrors a saved Task to both trackers when both are connected", async () => {
+  it("mirrors a saved Task to both trackers when both are connected, outside a request right away", async () => {
     const monday = createNumericMondayClient();
     const linear = createUuidLinearClient();
     connect({ monday: monday.client, linear: linear.client });
 
     const task = await createTask();
 
-    expect(task.mondayItemId).toBe("2000000001");
-    expect(task.linearIssueId).toEqual(expect.any(String));
+    // The Task comes back as saved; each mirror stored its own link.
+    expect(task).toMatchObject({ mondayItemId: null, linearIssueId: null });
     expect(await wiring.tasks!.getByTenantAndId("tenant-a", task.id)).toMatchObject({
       mondayItemId: "2000000001",
-      linearIssueId: task.linearIssueId,
+      linearIssueId: expect.any(String),
     });
+    expect(monday.items.size).toBe(1);
+    expect(linear.issues.size).toBe(1);
+  });
+
+  it("runs the two mirrors side by side", async () => {
+    const order: string[] = [];
+    let releaseMonday = () => undefined as void;
+    const mondayGate = new Promise<void>((resolve) => {
+      releaseMonday = resolve;
+    });
+    const monday = createNumericMondayClient();
+    const create = monday.client.createItem;
+    monday.client.createItem = async (input) => {
+      order.push("monday started");
+      await mondayGate;
+      order.push("monday finished");
+      return create(input);
+    };
+    const linear = createUuidLinearClient();
+    const createIssue = linear.client.createIssue;
+    linear.client.createIssue = async (input) => {
+      order.push("linear started");
+      const issue = await createIssue(input);
+      releaseMonday();
+      return issue;
+    };
+    connect({ monday: monday.client, linear: linear.client });
+
+    await createTask();
+
+    expect(order).toEqual(["monday started", "linear started", "monday finished"]);
   });
 
   it("still mirrors to Linear and saves the Task when Monday.com fails", async () => {
@@ -116,6 +136,9 @@ describe("getTaskService tracker mirrors", () => {
       outcome: "unknown",
     });
     const monday: MondayClient = {
+      readItem: async () => {
+        throw failure;
+      },
       createItem: async () => {
         throw failure;
       },
@@ -128,7 +151,10 @@ describe("getTaskService tracker mirrors", () => {
 
     const task = await createTask();
 
-    expect(task).toMatchObject({ mondayItemId: null, linearIssueId: expect.any(String) });
+    expect(await wiring.tasks!.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+      mondayItemId: null,
+      linearIssueId: expect.any(String),
+    });
     expect(await mondayLogs.listByTenant("tenant-a")).toEqual([
       expect.objectContaining({ outcome: "error" }),
     ]);
@@ -139,22 +165,19 @@ describe("getTaskService tracker mirrors", () => {
 
   it("mirrors to Monday.com alone when Linear is not connected", async () => {
     const monday = createNumericMondayClient();
-    const { linearLogs } = connect({
-      monday: monday.client,
-      linear: disconnected<LinearClient>("linear", ["createIssue", "updateIssue"]),
-    });
+    const { linearLogs } = connect({ monday: monday.client, linear: null });
 
     const task = await createTask();
 
-    expect(task).toMatchObject({ mondayItemId: "2000000001", linearIssueId: null });
+    expect(await wiring.tasks!.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+      mondayItemId: "2000000001",
+      linearIssueId: null,
+    });
     expect(await linearLogs.listByTenant("tenant-a")).toEqual([]);
   });
 
   it("saves the Task and logs nothing when neither tracker is connected", async () => {
-    const { mondayLogs, linearLogs } = connect({
-      monday: disconnected<MondayClient>("monday", ["createItem", "updateItem"]),
-      linear: disconnected<LinearClient>("linear", ["createIssue", "updateIssue"]),
-    });
+    const { mondayLogs, linearLogs } = connect({ monday: null, linear: null });
 
     const task = await createTask();
 

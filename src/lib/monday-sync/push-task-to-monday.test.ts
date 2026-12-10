@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { notConfiguredError } from "@/lib/integrations/registry";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { MondayClientError, type MondayClient } from "./monday-client";
+import type { Task } from "@/lib/tasks/schemas";
+import { MondayClientError, type MondayClient, type MondayItem } from "./monday-client";
 import { createMondayHttpClient } from "./monday-http-client";
 import { syncTaskToMonday } from "./push-task-to-monday";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { createNumericMondayClient } from "./testing/numeric-monday-client";
 
 const setup = async (
-  monday: MondayClient,
+  monday: MondayClient | null,
   taskOverrides: { mondayItemId?: string | null; title?: string; description?: string } = {},
 ) => {
   const tasks = createInMemoryTaskRepository();
@@ -36,6 +36,9 @@ const setup = async (
 };
 
 const failingClient = (error: unknown): MondayClient => ({
+  readItem: async () => {
+    throw error;
+  },
   createItem: async () => {
     throw error;
   },
@@ -167,12 +170,14 @@ describe("syncTaskToMonday", () => {
     ]);
   });
 
-  it("skips without a sync log entry while Monday.com is not connected", async () => {
-    const { sync, task, logs } = await setup(failingClient(notConfiguredError("monday")));
+  it("skips without a sync log entry or a claim while Monday.com is not connected", async () => {
+    const { sync, task, tasks, logs } = await setup(null);
+    const claim = vi.spyOn(tasks, "claimTrackerLink");
 
     const result = await sync(task);
 
     expect(result).toEqual({ status: "skipped", task });
+    expect(claim).not.toHaveBeenCalled();
     expect(await logs()).toEqual([]);
   });
 
@@ -233,7 +238,7 @@ describe("syncTaskToMonday", () => {
   it("logs an error when the new item's link cannot be saved", async () => {
     const monday = createNumericMondayClient();
     const { sync, task, tasks, logs } = await setup(monday.client);
-    vi.spyOn(tasks, "updateByTenantAndId").mockResolvedValueOnce(null);
+    vi.spyOn(tasks, "completeTrackerLink").mockResolvedValueOnce(null);
 
     const result = await sync(task);
 
@@ -256,6 +261,123 @@ describe("syncTaskToMonday", () => {
     expect(item?.title).toBe(`${"t".repeat(254)}…`);
     expect(item?.description).toBe(`${"d".repeat(1_999)}…`);
     expect(await stored()).toMatchObject({ title: "t".repeat(300), description: "d".repeat(2_500) });
+  });
+});
+
+/** A client whose createItem waits until `release` is called. */
+const slowCreate = () => {
+  const monday = createNumericMondayClient();
+  const create = monday.client.createItem;
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = { count: 0 };
+  monday.client.createItem = async (input) => {
+    started.count += 1;
+    await gate;
+    return create(input);
+  };
+  return { monday, started, release: () => release() };
+};
+
+describe("syncTaskToMonday when saves race", () => {
+  it("creates one item for two saves of an unlinked Task, and sends the later save on", async () => {
+    const { monday, release } = slowCreate();
+    const { sync, task, tasks, stored, logs } = await setup(monday.client);
+
+    const first = sync(task);
+    // A second save lands while the first is still creating the item.
+    const second = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    const secondResult = await sync(second);
+    release();
+    const firstResult = await first;
+
+    expect(secondResult).toEqual({ status: "superseded", task: second });
+    expect(firstResult).toMatchObject({ status: "synced", mondayItemId: "2000000001" });
+    expect(monday.calls).toEqual([
+      { method: "createItem" },
+      { method: "updateItem", id: "2000000001" },
+    ]);
+    expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
+    expect((await stored())?.mondayItemId).toBe("2000000001");
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("creates one replacement when two saves find the linked item deleted", async () => {
+    const { monday, started, release } = slowCreate();
+    const { sync, task } = await setup(monday.client, { mondayItemId: "1999999999" });
+
+    const results = Promise.all([sync(task), sync(task)]);
+    await vi.waitFor(() => expect(started.count).toBe(1));
+    release();
+
+    expect((await results).map((result) => result.status).sort()).toEqual(["superseded", "synced"]);
+    expect(monday.calls.filter((call) => call.method === "createItem")).toHaveLength(1);
+  });
+
+  it("gives the claim up when Monday.com refused the create, so the next save creates the item", async () => {
+    const monday = createNumericMondayClient();
+    const create = monday.client.createItem;
+    monday.client.createItem = async () => {
+      throw new MondayClientError("Monday.com refused create_item: Column value is invalid.", {
+        code: "ColumnValueException",
+        outcome: "not_performed",
+      });
+    };
+    const { sync, task, stored } = await setup(monday.client);
+    expect((await sync(task)).status).toBe("failed");
+
+    monday.client.createItem = create;
+    const retry = await sync(task);
+
+    expect(retry).toMatchObject({ status: "synced", mondayItemId: "2000000001" });
+    expect((await stored())?.mondayItemId).toBe("2000000001");
+  });
+
+  it("keeps the claim when Monday.com may have created the item, so the next save does not create another", async () => {
+    let creates = 0;
+    const monday: MondayClient = {
+      ...failingClient(new Error("not used")),
+      createItem: async (): Promise<MondayItem> => {
+        creates += 1;
+        throw new MondayClientError("Monday.com answered with 502.", { status: 502, outcome: "unknown" });
+      },
+    };
+    const { sync, task, logs } = await setup(monday);
+
+    const first = await sync(task);
+    const second = await sync(task);
+
+    expect(first.status).toBe("failed");
+    expect(second).toEqual({ status: "superseded", task });
+    expect(creates).toBe(1);
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "error", details: expect.objectContaining({ outcome: "unknown" }) }),
+    ]);
+  });
+
+  it("logs an error and creates nothing when the claim cannot be written", async () => {
+    const monday = createNumericMondayClient();
+    const { sync, task, tasks, logs } = await setup(monday.client);
+    vi.spyOn(tasks, "claimTrackerLink").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+
+    const result = await sync(task);
+
+    expect(result).toEqual({ status: "failed", task });
+    expect(monday.calls).toEqual([]);
+    const [log] = await logs();
+    expect(log).toMatchObject({ outcome: "error", details: expect.objectContaining({ error: "Error" }) });
+    expect(JSON.stringify(log)).not.toContain("secret");
+  });
+
+  it("returns the Task as linked when the save is the only one", async () => {
+    const monday = createNumericMondayClient();
+    const { sync, task } = await setup(monday.client);
+
+    const result = await sync(task);
+
+    expect(result.task).toMatchObject<Partial<Task>>({ id: task.id, mondayItemId: "2000000001" });
   });
 });
 

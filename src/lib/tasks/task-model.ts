@@ -1,5 +1,14 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
 
+// A save that is creating the Task's tracker record holds one of these until it links it.
+const trackerLinkClaimSchema = new Schema(
+  {
+    token: { type: String, required: true },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
 const taskSchema = new Schema(
   {
     tenantId: { type: String, required: true, index: true },
@@ -17,6 +26,8 @@ const taskSchema = new Schema(
     assignee: { type: String, default: null },
     mondayItemId: { type: String, default: null, index: true },
     linearIssueId: { type: String, default: null, index: true },
+    mondayLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
+    linearLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

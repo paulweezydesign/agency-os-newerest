@@ -2,7 +2,7 @@ import {
   IntegrationError,
   type IntegrationErrorDetails,
 } from "@/lib/integrations/errors";
-import type { MondayOutboundItem } from "./map-task";
+import type { MondayItemStatus, MondayOutboundItem } from "./map-task";
 
 /**
  * An item as Monday.com holds it. Description and assignee are only mirrored
@@ -13,7 +13,19 @@ export type MondayItem = MondayOutboundItem & {
   id: string;
 };
 
+/**
+ * An item as read for an inbound event. Its status is null when the label is
+ * blank or is none of the three AgencyOS mirrors, such as Monday's "Stuck".
+ */
+export type MondayItemSnapshot = Omit<MondayItem, "status"> & {
+  status: MondayItemStatus | null;
+  /** The status column's text as Monday.com holds it; null when empty. */
+  statusLabel: string | null;
+};
+
 export type MondayClient = {
+  /** Reads an item; changes nothing in Monday.com. */
+  readItem: (id: string) => Promise<MondayItemSnapshot>;
   createItem: (input: MondayOutboundItem) => Promise<MondayItem>;
   updateItem: (
     id: string,

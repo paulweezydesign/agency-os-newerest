@@ -47,7 +47,15 @@ describe.skipIf(!enabled)("Monday.com webhook on MongoDB (opt-in)", () => {
       tasks,
       syncLogs,
       events: createMongooseWebhookEventRepository(),
-      readItem: vi.fn(),
+      // Monday.com holds the change the delivery reports.
+      readItem: vi.fn(async (id: string) => ({
+        id,
+        title: "Draft homepage",
+        description: "Agency scope",
+        status: "done" as const,
+        statusLabel: "Done",
+        assignee: "carol@agency.test",
+      })),
     };
     const task = await tasks.create({
       tenantId,

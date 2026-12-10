@@ -9,6 +9,12 @@ export type LinearIssue = LinearOutboundIssue & {
 };
 
 export type LinearClient = {
+  /**
+   * The id of the one active Linear user whose name, display name or email
+   * is `name`, ignoring case, the way an assignee is matched outbound; null
+   * when no user or several match.
+   */
+  findUserId: (name: string) => Promise<string | null>;
   createIssue: (input: LinearOutboundIssue) => Promise<LinearIssue>;
   updateIssue: (
     id: string,
@@ -28,5 +34,16 @@ export class LinearClientError extends IntegrationError {
     super("linear", message, details);
     this.name = "LinearClientError";
     this.code = details.code;
+  }
+}
+
+/**
+ * The linked issue is gone from Linear: it is in the trash, or the issue
+ * query no longer finds it. Nothing was changed in Linear.
+ */
+export class LinearIssueNotFoundError extends LinearClientError {
+  constructor(message: string, details: LinearClientErrorDetails = {}) {
+    super(message, { ...details, outcome: "not_performed" });
+    this.name = "LinearIssueNotFoundError";
   }
 }

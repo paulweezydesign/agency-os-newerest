@@ -1,5 +1,9 @@
 import { sanitizeProviderText } from "@/lib/integrations/http";
-import type { Task, TaskStatus } from "@/lib/tasks/schemas";
+import {
+  isAcceptedTrackerAssignee,
+  type Task,
+  type TaskStatus,
+} from "@/lib/tasks/schemas";
 import type {
   LinearIssueUpdateEvent,
   LinearWebhookUser,
@@ -112,7 +116,13 @@ export const mapLinearIssueUpdate = (
   if (changed(event, "assigneeId")) {
     if (issue.assignee) {
       const assignee = linearUserToAssignee(issue.assignee, task.assignee);
-      if (assignee !== task.assignee) patch.assignee = assignee;
+      if (assignee !== task.assignee && isAcceptedTrackerAssignee(assignee)) {
+        patch.assignee = assignee;
+      } else if (assignee !== task.assignee) {
+        conflicts.push(
+          "The Linear assignee is not a single-line name or email of at most 254 characters, so the Task assignee was left as it is",
+        );
+      }
     } else if (issue.assigneeId) {
       conflicts.push(
         "Linear did not name the new assignee, so the Task assignee was left as it is",

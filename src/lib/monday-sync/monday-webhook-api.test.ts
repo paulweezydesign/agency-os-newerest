@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
+import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
-import { MondayClientError, type MondayItem } from "./monday-client";
+import { MondayClientError, type MondayItemSnapshot } from "./monday-client";
 import { createMondayHttpClient } from "./monday-http-client";
 import {
   handleMondayWebhook,
@@ -32,15 +33,18 @@ const setup = async () => {
   const tasks = createInMemoryTaskRepository();
   const syncLogs = createInMemorySyncLogRepository();
   const events = createInMemoryWebhookEventRepository({ now: () => new Date(now) });
-  const item: MondayItem = {
+  // What Monday.com holds; each test sets the change it delivers.
+  let item: MondayItemSnapshot = {
     id: ITEM_ID,
     title: "Draft homepage",
     description: "Agency scope",
-    status: "working_on_it",
+    status: "done",
+    statusLabel: "Done",
     assignee: "bob@agency.test",
   };
   const readItem = vi.fn(async (_itemId: string) => item);
   const syncTask = vi.fn();
+  const mirrorElsewhere = vi.fn(async (_task: Task) => undefined);
   const runtime: MondayWebhookRuntime & { syncTask: typeof syncTask } = {
     tasks,
     syncLogs,
@@ -66,6 +70,7 @@ const setup = async () => {
       board: BOARD,
       now,
       getRuntime,
+      mirrorElsewhere,
     });
   return {
     tasks,
@@ -73,9 +78,13 @@ const setup = async () => {
     events,
     readItem,
     syncTask,
+    mirrorElsewhere,
     getRuntime,
     task,
     deliver,
+    holds: (changes: Partial<MondayItemSnapshot>) => {
+      item = { ...item, ...changes };
+    },
     stored: () => tasks.getByTenantAndId("tenant-a", task.id),
     logs: () => syncLogs.listByTenant("tenant-a"),
     advance: (ms: number) => {
@@ -128,8 +137,9 @@ describe("handleMondayWebhook", () => {
   });
 
   it("applies a later change to the same column as a change of its own", async () => {
-    const { deliver, stored, logs } = await setup();
+    const { deliver, stored, logs, holds } = await setup();
     await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+    holds({ status: "working_on_it", statusLabel: "Working on it" });
 
     const later = await deliver(
       signedDelivery(
@@ -142,12 +152,59 @@ describe("handleMondayWebhook", () => {
     expect(await logs()).toHaveLength(2);
   });
 
-  it("never pushes an inbound change back to Monday.com", async () => {
-    const { deliver, syncTask } = await setup();
+  it("never pushes an inbound change back to Monday.com, and mirrors it to the other tracker once", async () => {
+    const { deliver, syncTask, mirrorElsewhere, task } = await setup();
 
     await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
 
     expect(syncTask).not.toHaveBeenCalled();
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+  });
+
+  it("mirrors nothing elsewhere when the event changed nothing, was a duplicate or was a conflict", async () => {
+    const { deliver, mirrorElsewhere, holds } = await setup();
+    const payload = statusChangeEvent({ label: "Done" });
+    await deliver(signedDelivery(payload));
+    mirrorElsewhere.mockClear();
+
+    await deliver(signedDelivery(payload));
+    await deliver(
+      signedDelivery(statusChangeEvent({ label: "Done", triggerUuid: "0a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+    holds({ status: null, statusLabel: "Stuck" });
+    const conflict = await deliver(
+      signedDelivery(statusChangeEvent({ label: "Stuck", triggerUuid: "1a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+
+    expect(conflict.body).toMatchObject({ outcome: "conflict" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 when mirroring to the other tracker fails, with the change applied", async () => {
+    const { deliver, mirrorElsewhere, stored } = await setup();
+    mirrorElsewhere.mockRejectedValueOnce(new Error("Synthetic mirror failure"));
+
+    const result = await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(await stored()).toMatchObject({ status: "done" });
+  });
+
+  it("takes the status from Monday.com, so a forged or replayed body cannot choose it", async () => {
+    const { deliver, stored, holds } = await setup();
+    holds({ status: "working_on_it", statusLabel: "Working on it" });
+
+    // Two bodies with fresh trigger ids, both naming Done, under one valid token.
+    const first = await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+    const second = await deliver(
+      signedDelivery(statusChangeEvent({ label: "Done", triggerUuid: "2a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+
+    expect(first.body).toMatchObject({ outcome: "success", patch: { status: "in_progress" } });
+    expect(second.body).toMatchObject({ outcome: "unchanged" });
+    expect(await stored()).toMatchObject({ status: "in_progress" });
   });
 
   it("acknowledges a replayed delivery and changes nothing", async () => {
@@ -229,7 +286,7 @@ describe("handleMondayWebhook", () => {
       { MONDAY_API_TOKEN: "test-token", MONDAY_BOARD_ID: BOARD_ID, MONDAY_ASSIGNEE_COLUMN_ID: "text" },
       { fetch: scripted.fetch, sleep: async () => {} },
     );
-    readItem.mockImplementationOnce((itemId) => monday.updateItem(itemId, {}));
+    readItem.mockImplementationOnce((itemId) => monday.readItem(itemId));
     const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
 
     const result = await deliver(signedDelivery(payload));

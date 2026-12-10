@@ -1,7 +1,16 @@
+import {
+  findIntegrationError,
+  type IntegrationError,
+} from "@/lib/integrations/errors";
+import { sanitizeProviderText } from "@/lib/integrations/http";
 import type { Task } from "@/lib/tasks/schemas";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import type { LinearIssueUpdateEvent } from "./linear-webhook-schemas";
-import { mapLinearIssueUpdate, type LinearInboundPatch } from "./map-task";
+import {
+  mapLinearIssueUpdate,
+  type LinearInboundChange,
+  type LinearInboundPatch,
+} from "./map-task";
 import type { SyncLogRepository } from "./sync-log-repository";
 
 export type ApplyLinearWebhookResult = {
@@ -17,21 +26,77 @@ export type ApplyLinearWebhookDeps = {
   task: Task;
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
+  /** The Linear user an AgencyOS assignee is mirrored to, through the Linear API. */
+  findUserId: (name: string) => Promise<string | null>;
+};
+
+/**
+ * Linear could not be asked who the Task's assignee is, for a reason that
+ * may pass (5xx, 429 or no answer). Nothing was applied or logged; answer so
+ * that Linear sends the event again: https://linear.app/developers/webhooks
+ */
+export class LinearAssigneeCheckDeferredError extends Error {
+  constructor(cause: IntegrationError) {
+    super(`AgencyOS could not check the Linear assignee yet: ${cause.message}`, { cause });
+    this.name = "LinearAssigneeCheckDeferredError";
+  }
+}
+
+const mayPassOnRetry = (error: IntegrationError): boolean =>
+  error.retryable ||
+  error.status === 408 ||
+  error.status === 429 ||
+  (error.status !== undefined && error.status >= 500);
+
+const withoutAssignee = ({ status }: LinearInboundPatch): LinearInboundPatch =>
+  status === undefined ? {} : { status };
+
+/**
+ * Outbound, an AgencyOS assignee is matched to a Linear user by name, display
+ * name or email; the webhook names the user only by name and email. When the
+ * Task's assignee already resolves to the user Linear now names, the event is
+ * the echo of AgencyOS's own update, and the Task keeps its assignee.
+ */
+const dropAssigneeEcho = async (
+  change: LinearInboundChange,
+  { event, task, findUserId }: ApplyLinearWebhookDeps,
+): Promise<LinearInboundChange> => {
+  const user = event.data.assignee;
+  if (typeof change.patch.assignee !== "string" || !user || task.assignee === null) {
+    return change;
+  }
+  let current: string | null;
+  try {
+    current = await findUserId(task.assignee);
+  } catch (error) {
+    const integrationError = findIntegrationError(error);
+    if (integrationError !== null && mayPassOnRetry(integrationError)) {
+      throw new LinearAssigneeCheckDeferredError(integrationError);
+    }
+    return {
+      ...change,
+      patch: withoutAssignee(change.patch),
+      conflicts: [
+        ...change.conflicts,
+        `Linear assigned the issue to ${sanitizeProviderText(change.patch.assignee)}, but AgencyOS could not check whether that is already the Task's assignee, so the Task assignee was left as it is`,
+      ],
+    };
+  }
+  return current === user.id ? { ...change, patch: withoutAssignee(change.patch) } : change;
 };
 
 const list = (items: string[]): string => items.join(" and ");
 
 /**
  * Applies a Linear issue update to its Task through the repository, never the
- * Task service, so the change is not mirrored back to Linear.
+ * Task service, so the change is not mirrored back to Linear. Throws
+ * LinearAssigneeCheckDeferredError when Linear could not be asked for now.
  */
-export const applyLinearIssueUpdate = async ({
-  event,
-  task,
-  tasks,
-  syncLogs,
-}: ApplyLinearWebhookDeps): Promise<ApplyLinearWebhookResult> => {
-  const change = mapLinearIssueUpdate(event, task);
+export const applyLinearIssueUpdate = async (
+  deps: ApplyLinearWebhookDeps,
+): Promise<ApplyLinearWebhookResult> => {
+  const { event, task, tasks, syncLogs } = deps;
+  const change = await dropAssigneeEcho(mapLinearIssueUpdate(event, task), deps);
   const conflicts = [...change.conflicts];
   let applied = Object.keys(change.patch);
 

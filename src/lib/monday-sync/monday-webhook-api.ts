@@ -1,3 +1,4 @@
+import type { TaskMirror } from "@/lib/tasks/mirror-task";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import type { WebhookEventKey } from "@/lib/webhooks/schemas";
 import type { WebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
@@ -7,7 +8,7 @@ import {
   type ApplyMondayWebhookResult,
 } from "./apply-monday-webhook";
 import { mondayFieldChange, type MondayBoardMapping } from "./map-task";
-import type { MondayItem } from "./monday-client";
+import type { MondayItemSnapshot } from "./monday-client";
 import {
   mondayChallengeSchema,
   mondayItemEventSchema,
@@ -28,7 +29,7 @@ export type MondayWebhookRuntime = {
   syncLogs: SyncLogRepository;
   events: WebhookEventRepository;
   /** Reads an item through the Monday.com API. */
-  readItem: (itemId: string) => Promise<MondayItem>;
+  readItem: (itemId: string) => Promise<MondayItemSnapshot>;
 };
 
 export type MondayWebhookOutcome =
@@ -50,6 +51,11 @@ type MondayWebhookInput = {
   board: MondayBoardMapping;
   now?: number;
   getRuntime: () => Promise<MondayWebhookRuntime>;
+  /**
+   * Mirrors a Task changed by this event to the other tracker, never back to
+   * Monday.com. Called once the event is finished; never throws.
+   */
+  mirrorElsewhere?: TaskMirror;
 };
 
 const invalidPayload = {
@@ -106,6 +112,7 @@ export const handleMondayWebhook = async ({
   board,
   now,
   getRuntime,
+  mirrorElsewhere,
 }: MondayWebhookInput): Promise<MondayWebhookApiResult> => {
   if (rawBody.byteLength > MONDAY_WEBHOOK_MAX_BYTES) {
     return { status: 413, body: { error: "Webhook payload too large" } };
@@ -192,7 +199,6 @@ export const handleMondayWebhook = async ({
       event,
       change,
       task: current,
-      board,
       tasks,
       syncLogs,
       readItem,
@@ -209,5 +215,9 @@ export const handleMondayWebhook = async ({
     throw error;
   }
   await events.finish(key, claim.claimId);
+  if (mirrorElsewhere && Object.keys(result.patch).length > 0) {
+    const changed = await tasks.getByTenantAndId(task.tenantId, task.id).catch(() => null);
+    if (changed) await mirrorElsewhere(changed).catch(() => undefined);
+  }
   return { status: 200, body: result };
 };

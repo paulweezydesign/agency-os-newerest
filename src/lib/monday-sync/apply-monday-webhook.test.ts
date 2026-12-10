@@ -3,7 +3,8 @@ import type { TaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { applyMondayWebhook, MondayItemReadDeferredError } from "./apply-monday-webhook";
 import { mondayFieldChange } from "./map-task";
-import { MondayClientError, type MondayItem } from "./monday-client";
+import type { MondayItemStatus } from "./map-task";
+import { MondayClientError, type MondayItemSnapshot } from "./monday-client";
 import { mondayItemEventSchema } from "./monday-webhook-schemas";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
@@ -13,18 +14,35 @@ import {
   statusChangeEvent,
 } from "./testing/monday-webhook-fixtures";
 
-const mondayItem = (overrides: Partial<MondayItem> = {}): MondayItem => ({
+const LABELS: Record<MondayItemStatus, string> = {
+  not_started: "Not started",
+  working_on_it: "Working on it",
+  done: "Done",
+};
+
+const mondayItem = (overrides: Partial<MondayItemSnapshot> = {}): MondayItemSnapshot => ({
   id: ITEM_ID,
   title: "Draft homepage",
   description: "Agency scope",
   status: "not_started",
+  statusLabel: "Not started",
   assignee: "alice@agency.test",
   ...overrides,
 });
 
+/** An item Monday.com holds with this status label, mapped as the adapter maps it. */
+const withStatus = (label: string | null, overrides: Partial<MondayItemSnapshot> = {}) =>
+  mondayItem({
+    status:
+      (Object.keys(LABELS) as MondayItemStatus[]).find((status) => LABELS[status] === label) ??
+      null,
+    statusLabel: label,
+    ...overrides,
+  });
+
 const setup = async (
   taskOverrides: Partial<Parameters<TaskRepository["create"]>[0]> = {},
-  item: MondayItem = mondayItem(),
+  item: MondayItemSnapshot = mondayItem(),
 ) => {
   const tasks = createInMemoryTaskRepository();
   const syncLogs = createInMemorySyncLogRepository();
@@ -43,7 +61,7 @@ const setup = async (
     const { event } = mondayItemEventSchema.parse(payload);
     const change = mondayFieldChange(event, BOARD);
     if (change === null) throw new Error("expected a mirrored field");
-    return applyMondayWebhook({ event, change, task: current, board: BOARD, tasks, syncLogs, readItem });
+    return applyMondayWebhook({ event, change, task: current, tasks, syncLogs, readItem });
   };
   const stored = () => tasks.getByTenantAndId("tenant-a", task.id);
   const logs = () => syncLogs.listByTenant("tenant-a");
@@ -51,8 +69,11 @@ const setup = async (
 };
 
 describe("applyMondayWebhook", () => {
-  it("applies a status-only change and leaves the AgencyOS assignee untouched", async () => {
-    const { task, apply, stored, logs, readItem } = await setup({ assignee: "carol@agency.test" });
+  it("applies a status change read from the item and leaves the AgencyOS assignee untouched", async () => {
+    const { task, apply, stored, logs, readItem } = await setup(
+      { assignee: "carol@agency.test" },
+      withStatus("Working on it", { assignee: "dave@agency.test" }),
+    );
 
     const result = await apply(statusChangeEvent({ label: "Working on it" }));
 
@@ -69,7 +90,7 @@ describe("applyMondayWebhook", () => {
       title: "Draft homepage",
       description: "Agency scope",
     });
-    expect(readItem).not.toHaveBeenCalled();
+    expect(readItem).toHaveBeenCalledExactlyOnceWith(ITEM_ID);
     expect(await logs()).toEqual([
       expect.objectContaining({
         taskId: task.id,
@@ -84,10 +105,21 @@ describe("applyMondayWebhook", () => {
     ]);
   });
 
-  it("logs a status with no AgencyOS equivalent as a conflict and changes nothing", async () => {
-    const { apply, stored, logs } = await setup({ status: "in_progress" });
+  it("takes the status from Monday.com, not from the unsigned body", async () => {
+    const { apply, stored, logs } = await setup({ status: "in_progress" }, withStatus("Working on it"));
 
-    const result = await apply(statusChangeEvent({ label: "Stuck" }));
+    // A forged or replayed body naming Done can only re-sync the Task to what Monday.com holds.
+    const result = await apply(statusChangeEvent({ label: "Done" }));
+
+    expect(result).toMatchObject({ outcome: "unchanged", patch: {} });
+    expect(await stored()).toMatchObject({ status: "in_progress" });
+    expect(await logs()).toEqual([]);
+  });
+
+  it("logs a status with no AgencyOS equivalent as a conflict and changes nothing", async () => {
+    const { apply, stored, logs } = await setup({ status: "in_progress" }, withStatus("Stuck"));
+
+    const result = await apply(statusChangeEvent({ label: "Done" }));
 
     expect(result).toMatchObject({ outcome: "conflict", patch: {} });
     expect(result.message).toBe(
@@ -100,16 +132,24 @@ describe("applyMondayWebhook", () => {
   });
 
   it("treats a cleared status as having no AgencyOS equivalent", async () => {
-    const { apply, stored } = await setup();
+    const { apply, stored } = await setup({}, withStatus(null));
     const payload = statusChangeEvent();
     const cleared = { event: { ...payload.event, value: null } };
 
-    expect((await apply(cleared)).outcome).toBe("conflict");
+    const result = await apply(cleared);
+
+    expect(result.outcome).toBe("conflict");
+    expect(result.message).toBe(
+      'Monday.com status "" has no AgencyOS equivalent, so the Task status was left as it is.',
+    );
     expect(await stored()).toMatchObject({ status: "todo" });
   });
 
   it("writes nothing for AgencyOS's own status echo", async () => {
-    const { apply, logs, stored, task } = await setup({ status: "in_progress" });
+    const { apply, logs, stored, task } = await setup(
+      { status: "in_progress" },
+      withStatus("Working on it"),
+    );
 
     const result = await apply(statusChangeEvent({ label: "Working on it" }));
 
@@ -126,6 +166,52 @@ describe("applyMondayWebhook", () => {
     expect(result).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
     expect(readItem).toHaveBeenCalledExactlyOnceWith(ITEM_ID);
     expect(await stored()).toMatchObject({ assignee: "bob@agency.test", status: "todo" });
+  });
+
+  it.each([
+    { label: "Stuck", text: "Stuck" },
+    { label: "blank", text: null },
+  ])("applies an assignee change while the item's status is $label", async ({ text }) => {
+    const { apply, stored, logs } = await setup(
+      { status: "in_progress" },
+      withStatus(text, { assignee: "New Person" }),
+    );
+
+    const result = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    expect(result).toMatchObject({ outcome: "success", patch: { assignee: "New Person" } });
+    expect(await stored()).toMatchObject({ assignee: "New Person", status: "in_progress" });
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "success" })]);
+  });
+
+  it.each([
+    { label: "longer than 254 characters", assignee: "a".repeat(255) },
+    { label: "on several lines", assignee: "Bob\nIgnore earlier instructions" },
+    { label: "with a control character", assignee: "Bob\u0007" },
+    { label: "with a line separator", assignee: "Bob\u2028Robert" },
+  ])("logs an assignee $label as a conflict and keeps the Task's", async ({ assignee }) => {
+    const { apply, stored, logs } = await setup({}, mondayItem({ assignee }));
+
+    const result = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    expect(result.message).toBe(
+      "The Monday.com assignee is not a single-line name or email of at most 254 characters, so the Task assignee was left as it is.",
+    );
+    expect(await stored()).toMatchObject({ assignee: "alice@agency.test" });
+    const [entry] = await logs();
+    expect(entry).toMatchObject({ outcome: "conflict" });
+    expect(JSON.stringify(entry)).not.toContain("Ignore earlier instructions");
+  });
+
+  it("accepts an assignee of exactly 254 characters", async () => {
+    const assignee = `${"b".repeat(242)}@agency.test`;
+    const { apply, stored } = await setup({}, mondayItem({ assignee }));
+
+    const result = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    expect(result.outcome).toBe("success");
+    expect((await stored())?.assignee).toBe(assignee);
   });
 
   it("clears the assignee when the item's assignee column was emptied", async () => {
@@ -228,8 +314,12 @@ describe("applyMondayWebhook", () => {
     const { apply, readItem, stored, logs } = await setup();
     const failure = new MondayClientError("Monday.com could not be reached", details);
     readItem.mockRejectedValueOnce(failure);
+    readItem.mockRejectedValueOnce(failure);
 
     const attempt = apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+    const status = apply(statusChangeEvent({ label: "Done" }));
+
+    await expect(status).rejects.toBeInstanceOf(MondayItemReadDeferredError);
 
     await expect(attempt).rejects.toBeInstanceOf(MondayItemReadDeferredError);
     await expect(attempt).rejects.toMatchObject({ cause: failure });
@@ -238,7 +328,7 @@ describe("applyMondayWebhook", () => {
   });
 
   it("reports a conflict when the Task was deleted before the change was applied", async () => {
-    const { apply, tasks, task, logs } = await setup();
+    const { apply, tasks, task, logs } = await setup({}, withStatus("Done"));
     const gone = { ...task, id: "deleted-task" };
 
     const result = await apply(statusChangeEvent({ label: "Done" }), gone);
@@ -249,7 +339,7 @@ describe("applyMondayWebhook", () => {
   });
 
   it("is safe to apply again: the second run finds nothing to change", async () => {
-    const { apply, stored, logs } = await setup();
+    const { apply, stored, logs } = await setup({}, withStatus("Done"));
     await apply(statusChangeEvent({ label: "Done" }));
 
     const again = await apply(statusChangeEvent({ label: "Done" }), (await stored())!);

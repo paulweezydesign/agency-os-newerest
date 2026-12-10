@@ -15,6 +15,19 @@ export const updateTaskInputSchema = z.object({
   assignee: z.string().trim().min(1).nullable().optional(),
 });
 
+// An email address is at most 254 characters (RFC 5321), and so is any name AgencyOS takes.
+const TRACKER_ASSIGNEE_MAX_LENGTH = 254;
+
+/**
+ * An assignee typed in Linear or Monday.com. The value reaches agents through
+ * the Task, so only a short, single-line name or email is accepted.
+ */
+const trackerAssigneeSchema = z
+  .string()
+  .min(1)
+  .refine((value) => [...value].length <= TRACKER_ASSIGNEE_MAX_LENGTH)
+  .refine((value) => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value));
+
 export const taskSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
@@ -28,6 +41,9 @@ export const taskSchema = z.object({
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
+
+export const isAcceptedTrackerAssignee = (value: string): boolean =>
+  trackerAssigneeSchema.safeParse(value).success;
 
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type CreateTaskInput = z.infer<typeof createTaskInputSchema>;

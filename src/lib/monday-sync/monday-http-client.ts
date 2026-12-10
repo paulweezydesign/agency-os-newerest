@@ -14,6 +14,7 @@ import {
   MondayClientError,
   type MondayClient,
   type MondayItem,
+  type MondayItemSnapshot,
 } from "./monday-client";
 
 export type MondayHttpClientDeps = {
@@ -425,15 +426,16 @@ const readColumnTexts = (
 };
 
 /**
- * Maps an item Monday returned to the port. After a mutation Monday has
- * already acted, so anything missing is reported as `unknown`.
+ * Reads an item Monday returned. After a mutation Monday has already acted,
+ * so anything missing is reported as `unknown`. The status is null when its
+ * label is blank or is not one of the three configured labels.
  */
-const toMondayItem = (
+const toMondayItemSnapshot = (
   value: unknown,
   board: Board,
   operation: string,
   outcome: IntegrationOutcome,
-): MondayItem => {
+): MondayItemSnapshot => {
   const fail = (what: string) =>
     new MondayClientError(
       outcome === "unknown"
@@ -456,17 +458,11 @@ const toMondayItem = (
     return text;
   };
 
-  const label = textOf(board.statusColumn)?.trim().toLowerCase();
-  const status = LABELS.find(
-    ({ status: candidate }) =>
-      board.labels[candidate].toLowerCase() === label,
-  )?.status;
-  if (status === undefined) {
-    throw new MondayClientError(
-      `Monday.com ${outcome === "unknown" ? "saved" : "holds"} item ${id}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
-      { outcome },
-    );
-  }
+  const statusLabel = textOf(board.statusColumn);
+  const label = statusLabel?.trim().toLowerCase();
+  const status =
+    LABELS.find(({ status: candidate }) => board.labels[candidate].toLowerCase() === label)
+      ?.status ?? null;
 
   const description =
     board.descriptionColumn === undefined
@@ -477,7 +473,62 @@ const toMondayItem = (
       ? null
       : textOf(board.assigneeColumn)?.trim() || null;
 
+  return { id, title, description, status, statusLabel, assignee };
+};
+
+/** An item AgencyOS just wrote or must write over, which always has a mirrored status. */
+const toMondayItem = (
+  value: unknown,
+  board: Board,
+  operation: string,
+  outcome: IntegrationOutcome,
+): MondayItem => {
+  const { id, title, description, status, assignee } = toMondayItemSnapshot(
+    value,
+    board,
+    operation,
+    outcome,
+  );
+  if (status === null) {
+    throw new MondayClientError(
+      `Monday.com ${outcome === "unknown" ? "saved" : "holds"} item ${id}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
+      { outcome },
+    );
+  }
   return { id, title, description, status, assignee };
+};
+
+const requireItemId = (id: string): string => {
+  if (!NUMERIC_ID.test(id)) {
+    throw new MondayClientError(
+      "That is not a Monday.com item id. Item ids are numbers, such as 1234567890.",
+    );
+  }
+  return id;
+};
+
+/** Reads one item; the query changes nothing, so it is retried. */
+const queryItem = async (
+  board: Board,
+  deps: MondayHttpClientDeps,
+  id: string,
+): Promise<unknown> => {
+  // https://developer.monday.com/api-reference/reference/items#get-items
+  const data = await mondayRequest(board, deps, {
+    name: "items",
+    kind: "query",
+    document: ITEM_QUERY,
+    variables: { itemId: id, columnIds: columnIdsOf(board) },
+  });
+  if (!Array.isArray(data.items)) {
+    throw new MondayClientError("Monday.com answered items without a list of items.");
+  }
+  if (data.items.length === 0) {
+    throw new MondayClientError(
+      `Monday.com has no item ${id} that the user of MONDAY_API_TOKEN can see.`,
+    );
+  }
+  return data.items[0];
 };
 
 const requireName = (title: string): string => {
@@ -534,6 +585,12 @@ export const createMondayHttpClient = (
   config: MondayConfig,
   deps: MondayHttpClientDeps = {},
 ): MondayClient => ({
+  readItem: async (id) => {
+    const board = readBoard(config);
+    const item = await queryItem(board, deps, requireItemId(id));
+    return toMondayItemSnapshot(item, board, "items", "not_performed");
+  },
+
   createItem: async (input) => {
     const board = readBoard(config);
     const itemName = requireName(input.title);
@@ -563,11 +620,7 @@ export const createMondayHttpClient = (
 
   updateItem: async (id, input) => {
     const board = readBoard(config);
-    if (!NUMERIC_ID.test(id)) {
-      throw new MondayClientError(
-        "That is not a Monday.com item id. Item ids are numbers, such as 1234567890.",
-      );
-    }
+    requireItemId(id);
     const columnValues = columnValuesFor(board, input);
     if (input.title !== undefined) {
       // The name column takes a plain string under the key "name":
@@ -577,22 +630,7 @@ export const createMondayHttpClient = (
 
     if (Object.keys(columnValues).length === 0) {
       // Nothing to change, so read the item instead of sending an empty update.
-      // https://developer.monday.com/api-reference/reference/items#get-items
-      const data = await mondayRequest(board, deps, {
-        name: "items",
-        kind: "query",
-        document: ITEM_QUERY,
-        variables: { itemId: id, columnIds: columnIdsOf(board) },
-      });
-      if (!Array.isArray(data.items)) {
-        throw new MondayClientError("Monday.com answered items without a list of items.");
-      }
-      if (data.items.length === 0) {
-        throw new MondayClientError(
-          `Monday.com has no item ${id} that the user of MONDAY_API_TOKEN can see.`,
-        );
-      }
-      return toMondayItem(data.items[0], board, "items", "not_performed");
+      return toMondayItem(await queryItem(board, deps, id), board, "items", "not_performed");
     }
 
     // Columns left out keep their values. Not idempotent, so integrationRequest sends it once.

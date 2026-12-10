@@ -3,16 +3,19 @@ import {
   type IntegrationError,
 } from "@/lib/integrations/errors";
 import { sanitizeProviderText } from "@/lib/integrations/http";
-import type { Task, TaskStatus } from "@/lib/tasks/schemas";
+import {
+  isAcceptedTrackerAssignee,
+  type Task,
+  type TaskStatus,
+} from "@/lib/tasks/schemas";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import {
   mirroredDescription,
   mirroredTitle,
-  mondayLabelToStatus,
-  type MondayBoardMapping,
+  mondayStatusToAgency,
   type MondayFieldChange,
 } from "./map-task";
-import type { MondayItem } from "./monday-client";
+import type { MondayItemSnapshot } from "./monday-client";
 import type { MondayItemEvent } from "./monday-webhook-schemas";
 import type { SyncLogRepository } from "./sync-log-repository";
 
@@ -33,11 +36,10 @@ export type ApplyMondayWebhookDeps = {
   event: MondayItemEvent;
   change: MondayFieldChange;
   task: Task;
-  board: MondayBoardMapping;
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
   /** Reads the item through the Monday.com API. */
-  readItem: (itemId: string) => Promise<MondayItem>;
+  readItem: (itemId: string) => Promise<MondayItemSnapshot>;
 };
 
 /**
@@ -73,35 +75,41 @@ const sameText = (left: string | null, right: string | null): boolean =>
 
 /**
  * What the event means for its Task, judged on the one field it is about.
- * A status change carries its label, as documented. Monday.com does not
- * document the webhook value of a text, long text or name change, so those
- * are read from the item itself.
+ * Monday.com does not sign the body, so the new value is read from the item
+ * through the API: a forged or replayed event can only bring the Task in line
+ * with what Monday.com really holds.
  */
 const readChange = async (
-  { event, change, task, board, readItem }: ApplyMondayWebhookDeps,
+  { event, change, task, readItem }: ApplyMondayWebhookDeps,
 ): Promise<InboundChange> => {
   const result: InboundChange = { patch: {}, rejectedFields: [], conflicts: [], details: {} };
 
-  if (change.field === "status") {
-    result.details.mondayStatusLabel =
-      change.label === null ? null : sanitizeProviderText(change.label);
-    const status = mondayLabelToStatus(change.label, board);
-    if (status === undefined) {
-      result.conflicts.push(
-        `Monday.com status "${sanitizeProviderText(change.label ?? "")}" has no AgencyOS equivalent, so the Task status was left as it is`,
-      );
-    } else if (status !== task.status) {
-      result.patch.status = status;
-    }
-    return result;
-  }
-
   const item = await readItem(event.pulseId);
   switch (change.field) {
-    case "assignee":
-      if (!sameText(item.assignee, task.assignee)) {
-        result.patch.assignee = item.assignee;
+    case "status": {
+      const label = item.statusLabel === null ? null : sanitizeProviderText(item.statusLabel);
+      result.details.mondayStatusLabel = label;
+      if (item.status === null) {
+        result.conflicts.push(
+          `Monday.com status "${label ?? ""}" has no AgencyOS equivalent, so the Task status was left as it is`,
+        );
+        break;
       }
+      const status = mondayStatusToAgency(item.status);
+      if (status !== task.status) {
+        result.patch.status = status;
+      }
+      break;
+    }
+    case "assignee":
+      if (sameText(item.assignee, task.assignee)) break;
+      if (item.assignee !== null && !isAcceptedTrackerAssignee(item.assignee)) {
+        result.conflicts.push(
+          "The Monday.com assignee is not a single-line name or email of at most 254 characters, so the Task assignee was left as it is",
+        );
+        break;
+      }
+      result.patch.assignee = item.assignee;
       break;
     case "description":
       // Monday.com holds the description shortened to its limit.

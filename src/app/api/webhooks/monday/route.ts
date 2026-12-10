@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readIntegration } from "@/lib/integrations/registry";
+import { getLinearRuntime } from "@/lib/linear/get-linear-runtime";
 import { getMondayRuntime } from "@/lib/monday-sync/get-monday-runtime";
 import { readMondayBoardMapping } from "@/lib/monday-sync/map-task";
 import {
@@ -10,6 +11,7 @@ import {
   MONDAY_AUTHORIZATION_HEADER,
   requestEndpoint,
 } from "@/lib/monday-sync/monday-webhook-signature";
+import { mirrorTask } from "@/lib/tasks/mirror-task";
 import { readRequestBody } from "@/lib/webhooks/read-request-body";
 
 export const POST = async (request: Request) => {
@@ -40,6 +42,8 @@ export const POST = async (request: Request) => {
     endpoint: requestEndpoint(request.url, request.headers.get("host")),
     board: readMondayBoardMapping(monday.values),
     getRuntime: getMondayRuntime,
+    mirrorElsewhere: (task) =>
+      mirrorTask(task, [async (changed) => (await getLinearRuntime()).syncTask(changed)]),
   });
   return NextResponse.json(result.body, { status: result.status });
 };

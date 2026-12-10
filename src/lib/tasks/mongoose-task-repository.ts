@@ -1,4 +1,10 @@
-import type { TaskRepository, TaskCreateRecord, TaskUpdateRecord } from "./task-repository";
+import {
+  TRACKER_LINK_CLAIM_TTL_MS,
+  type TaskCreateRecord,
+  type TaskRepository,
+  type TaskUpdateRecord,
+  type TrackerLinkField,
+} from "./task-repository";
 import { getTaskModel } from "./task-model";
 import type { Task, TaskStatus } from "./schemas";
 
@@ -28,6 +34,13 @@ const toTask = (doc: {
   updatedAt: doc.updatedAt.toISOString(),
 });
 
+const OBJECT_ID = /^[a-f\d]{24}$/i;
+
+const CLAIM_PATHS: Record<TrackerLinkField, "mondayLinkClaim" | "linearLinkClaim"> = {
+  mondayItemId: "mondayLinkClaim",
+  linearIssueId: "linearLinkClaim",
+};
+
 export const createMongooseTaskRepository = (): TaskRepository => ({
   create: async (input: TaskCreateRecord) => {
     const model = getTaskModel();
@@ -49,7 +62,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
   },
   getByTenantAndId: async (tenantId, id) => {
     const model = getTaskModel();
-    if (!id.match(/^[a-f\d]{24}$/i)) {
+    if (!OBJECT_ID.test(id)) {
       return null;
     }
     const doc = await model.findOne({ _id: id, tenantId }).exec();
@@ -67,12 +80,59 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
   },
   updateByTenantAndId: async (tenantId, id, patch: TaskUpdateRecord) => {
     const model = getTaskModel();
-    if (!id.match(/^[a-f\d]{24}$/i)) {
+    if (!OBJECT_ID.test(id)) {
       return null;
     }
     const doc = await model
-      .findOneAndUpdate({ _id: id, tenantId }, { $set: patch }, { new: true })
+      .findOneAndUpdate({ _id: id, tenantId }, { $set: patch }, { returnDocument: "after" })
       .exec();
     return doc ? toTask(doc) : null;
+  },
+  claimTrackerLink: async (tenantId, id, field, { expected, token, now }) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    const claim = CLAIM_PATHS[field];
+    // One atomic compare-and-set: the link is still the one the save read,
+    // and no other save holds a live claim. `null` also matches a missing field.
+    const doc = await getTaskModel()
+      .findOneAndUpdate(
+        {
+          _id: id,
+          tenantId,
+          [field]: expected,
+          $or: [
+            { [claim]: null },
+            { [`${claim}.at`]: { $lte: new Date(now.getTime() - TRACKER_LINK_CLAIM_TTL_MS) } },
+          ],
+        },
+        { $set: { [claim]: { token, at: now } } },
+        { returnDocument: "after" },
+      )
+      .exec();
+    return doc ? toTask(doc) : null;
+  },
+  completeTrackerLink: async (tenantId, id, field, token, link) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    const claim = CLAIM_PATHS[field];
+    const doc = await getTaskModel()
+      .findOneAndUpdate(
+        { _id: id, tenantId, [`${claim}.token`]: token },
+        { $set: { [field]: link }, $unset: { [claim]: 1 } },
+        { returnDocument: "after" },
+      )
+      .exec();
+    return doc ? toTask(doc) : null;
+  },
+  releaseTrackerLink: async (tenantId, id, field, token) => {
+    if (!OBJECT_ID.test(id)) {
+      return;
+    }
+    const claim = CLAIM_PATHS[field];
+    await getTaskModel()
+      .updateOne({ _id: id, tenantId, [`${claim}.token`]: token }, { $unset: { [claim]: 1 } })
+      .exec();
   },
 });

@@ -21,6 +21,22 @@ export type TaskUpdateRecord = {
   linearIssueId?: string | null;
 };
 
+/** The Task field that links it to a record in a tracker. */
+export type TrackerLinkField = "mondayItemId" | "linearIssueId";
+
+export type TrackerLinkClaim = {
+  /** The link the Task must still hold: null, a stand-in id or a deleted record's id. */
+  expected: string | null;
+  token: string;
+  now: Date;
+};
+
+/**
+ * How long a claim to create a Task's tracker record holds. A save whose
+ * process stopped while creating gives way to the next save after this.
+ */
+export const TRACKER_LINK_CLAIM_TTL_MS = 5 * 60_000;
+
 export type TaskRepository = {
   create: (input: TaskCreateRecord) => Promise<Task>;
   listByTenantAndProject: (
@@ -35,10 +51,49 @@ export type TaskRepository = {
     id: string,
     patch: TaskUpdateRecord,
   ) => Promise<Task | null>;
+  /**
+   * Claims the right to create the Task's record in a tracker, so two saves
+   * cannot both create one. Null when the link is no longer `expected` or
+   * another save holds a claim younger than TRACKER_LINK_CLAIM_TTL_MS.
+   */
+  claimTrackerLink: (
+    tenantId: string,
+    id: string,
+    field: TrackerLinkField,
+    claim: TrackerLinkClaim,
+  ) => Promise<Task | null>;
+  /**
+   * Saves the link and drops the claim, while the claim `token` still holds.
+   * Returns the Task as stored then, with every save made in the meantime.
+   */
+  completeTrackerLink: (
+    tenantId: string,
+    id: string,
+    field: TrackerLinkField,
+    token: string,
+    link: string,
+  ) => Promise<Task | null>;
+  /** Drops the claim `token` without linking, so the next save can create the record. */
+  releaseTrackerLink: (
+    tenantId: string,
+    id: string,
+    field: TrackerLinkField,
+    token: string,
+  ) => Promise<void>;
 };
+
+const claimHolds = (
+  claim: { token: string; at: Date } | undefined,
+  now: Date,
+): boolean =>
+  claim !== undefined && now.getTime() - claim.at.getTime() < TRACKER_LINK_CLAIM_TTL_MS;
 
 export const createInMemoryTaskRepository = (): TaskRepository => {
   const tasks: Task[] = [];
+  const claims = new Map<string, { token: string; at: Date }>();
+  const claimKey = (id: string, field: TrackerLinkField) => `${id}:${field}`;
+  const find = (tenantId: string, id: string) =>
+    tasks.findIndex((task) => task.tenantId === tenantId && task.id === id);
 
   return {
     create: async (input) => {
@@ -71,9 +126,7 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
     getByLinearIssueId: async (linearIssueId) =>
       tasks.find((task) => task.linearIssueId === linearIssueId) ?? null,
     updateByTenantAndId: async (tenantId, id, patch) => {
-      const index = tasks.findIndex(
-        (task) => task.tenantId === tenantId && task.id === id,
-      );
+      const index = find(tenantId, id);
       if (index < 0) {
         return null;
       }
@@ -86,6 +139,34 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
       };
       tasks[index] = updated;
       return updated;
+    },
+    claimTrackerLink: async (tenantId, id, field, { expected, token, now }) => {
+      const task = tasks[find(tenantId, id)];
+      const key = claimKey(id, field);
+      if (!task || task[field] !== expected || claimHolds(claims.get(key), now)) {
+        return null;
+      }
+      claims.set(key, { token, at: now });
+      return task;
+    },
+    completeTrackerLink: async (tenantId, id, field, token, link) => {
+      const index = find(tenantId, id);
+      const key = claimKey(id, field);
+      if (index < 0 || claims.get(key)?.token !== token) return null;
+      claims.delete(key);
+      const updated: Task = {
+        ...tasks[index]!,
+        [field]: link,
+        updatedAt: new Date().toISOString(),
+      };
+      tasks[index] = updated;
+      return updated;
+    },
+    releaseTrackerLink: async (tenantId, id, field, token) => {
+      const key = claimKey(id, field);
+      if (find(tenantId, id) >= 0 && claims.get(key)?.token === token) {
+        claims.delete(key);
+      }
     },
   };
 };

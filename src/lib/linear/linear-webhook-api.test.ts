@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
+import { LinearClientError } from "./linear-client";
 import {
   handleLinearWebhook,
   LINEAR_WEBHOOK_MAX_BYTES,
@@ -27,10 +29,13 @@ const setup = async () => {
   const syncLogs = createInMemorySyncLogRepository();
   const events = createInMemoryWebhookEventRepository({ now: () => new Date(now) });
   const syncTask = vi.fn();
+  const findUserId = vi.fn(async (_name: string): Promise<string | null> => null);
+  const mirrorElsewhere = vi.fn(async (_task: Task) => undefined);
   const runtime: LinearWebhookRuntime & { syncTask: typeof syncTask } = {
     tasks,
     syncLogs,
     events,
+    findUserId,
     syncTask,
   };
   const getRuntime = vi.fn(async () => runtime);
@@ -44,12 +49,14 @@ const setup = async () => {
     linearIssueId: LINEAR_ISSUE_ID,
   });
   const deliver = (delivery: { rawBody: Uint8Array; signature: string | null }) =>
-    handleLinearWebhook({ ...delivery, secret: WEBHOOK_SECRET, now, getRuntime });
+    handleLinearWebhook({ ...delivery, secret: WEBHOOK_SECRET, now, getRuntime, mirrorElsewhere });
   return {
     tasks,
     syncLogs,
     events,
     syncTask,
+    findUserId,
+    mirrorElsewhere,
     getRuntime,
     task,
     deliver,
@@ -116,12 +123,56 @@ describe("handleLinearWebhook", () => {
     expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(2);
   });
 
-  it("never pushes an inbound change back to Linear", async () => {
-    const { syncTask, deliver } = await setup();
+  it("never pushes an inbound change back to Linear, and mirrors it to the other tracker once", async () => {
+    const { syncTask, mirrorElsewhere, task, deliver } = await setup();
 
     await deliver(signedDelivery(issueUpdatePayload(statusChange)));
 
     expect(syncTask).not.toHaveBeenCalled();
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "in_progress", assignee: "carol@agency.test" }),
+    );
+  });
+
+  it("mirrors nothing elsewhere for an echo, a duplicate or a conflict", async () => {
+    const { mirrorElsewhere, deliver } = await setup();
+    const delivery = signedDelivery(issueUpdatePayload(statusChange));
+    await deliver(delivery);
+    mirrorElsewhere.mockClear();
+
+    await deliver(delivery);
+    await deliver(
+      signedDelivery(issueUpdatePayload({ ...statusChange, createdAt: "2026-12-10T11:59:59.500Z" })),
+    );
+    const conflict = await deliver(
+      signedDelivery(
+        issueUpdatePayload({ state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.inProgress.id } }),
+      ),
+    );
+
+    expect(conflict.body).toMatchObject({ outcome: "conflict" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 and gives the claim up when Linear cannot be asked about the assignee for now", async () => {
+    const { tasks, events, syncLogs, task, findUserId, deliver } = await setup();
+    await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "jdoe" });
+    findUserId.mockRejectedValueOnce(
+      new LinearClientError("Linear request failed (503)", { status: 503, retryable: true }),
+    );
+    const change = { assignee: LINEAR_USERS.bob, updatedFrom: { assigneeId: LINEAR_USERS.alice.id } };
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(change)));
+
+    expect(result).toEqual({
+      status: 503,
+      body: { error: "Linear could not be asked about the assignee just now; send this change again" },
+    });
+    expect(await events.get(keyOf(change))).toBeNull();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+
+    const retry = await deliver(signedDelivery(issueUpdatePayload(change)));
+    expect(retry.body).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
   });
 
   it("acknowledges a replayed delivery and changes nothing", async () => {

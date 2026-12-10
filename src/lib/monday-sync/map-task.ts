@@ -21,7 +21,7 @@ export type MondayBoardMapping = {
 
 /** Which mirrored field a Monday.com webhook event is about. */
 export type MondayFieldChange =
-  | { field: "status"; label: string | null }
+  | { field: "status" }
   | { field: "assignee" }
   | { field: "description" }
   | { field: "title" };
@@ -111,38 +111,16 @@ export const readMondayBoardMapping = (
   },
 });
 
-/** The AgencyOS status of a Monday.com status label, matched like the adapter does. */
-export const mondayLabelToStatus = (
-  label: string | null,
-  board: MondayBoardMapping,
-): TaskStatus | undefined => {
-  const wanted = label?.trim().toLowerCase();
-  if (!wanted) return undefined;
-  const statuses = Object.keys(board.labels) as MondayItemStatus[];
-  const match = statuses.find(
-    (status) => board.labels[status].trim().toLowerCase() === wanted,
-  );
-  return match === undefined ? undefined : mondayStatusToAgency(match);
-};
-
-const readStatusLabel = (value: unknown): string | null => {
-  if (typeof value !== "object" || value === null) return null;
-  const label = (value as { label?: unknown }).label;
-  if (typeof label !== "object" || label === null) return null;
-  const text = (label as { text?: unknown }).text;
-  return typeof text === "string" ? text : null;
-};
-
 /**
  * The mirrored field a webhook event changed, or null for an event AgencyOS
- * does not mirror. A column change is `update_column_value`, and a status
- * change carries its label in `value.label.text`:
+ * does not mirror. A column change is `update_column_value`:
  * https://developer.monday.com/api-reference/reference/webhooks#sample-payload-for-webhook-events
  * Monday.com does not document the payload of a name change; "update_name" is
- * accepted as its type, and the name itself is read through the API.
+ * accepted as its type. The body is not signed, so the new value is always
+ * read from the item through the API, never from the event.
  */
 export const mondayFieldChange = (
-  event: { type: string; columnId?: string; value?: unknown },
+  event: { type: string; columnId?: string },
   board: MondayBoardMapping,
 ): MondayFieldChange | null => {
   if (event.type === "update_name") return { field: "title" };
@@ -151,7 +129,7 @@ export const mondayFieldChange = (
   }
   switch (event.columnId) {
     case board.statusColumn:
-      return { field: "status", label: readStatusLabel(event.value) };
+      return { field: "status" };
     case board.assigneeColumn:
       return { field: "assignee" };
     case board.descriptionColumn:

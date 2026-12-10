@@ -8,6 +8,7 @@ import {
 import type { IntegrationValues } from "@/lib/integrations/registry";
 import {
   LinearClientError,
+  LinearIssueNotFoundError,
   type LinearClient,
   type LinearIssue,
 } from "./linear-client";
@@ -27,6 +28,8 @@ type Operation = {
   kind: "query" | "mutation";
   document: string;
   variables: Record<string, unknown>;
+  /** The root field of a lookup whose "invalid input" error means the entity is not there. */
+  lookup?: string;
 };
 
 type GraphQLFailure = {
@@ -81,6 +84,7 @@ const ISSUE_FIELDS = `
       identifier
       title
       description
+      trashed
       state { type }
       assignee { id name displayName email }`;
 
@@ -186,6 +190,35 @@ const hintFor = (
 const withHint = (message: string, hint: string | undefined): string =>
   hint === undefined ? message : `${sentence(message)} ${hint}`;
 
+/**
+ * Query.issue "fails if the issue does not exist or you cannot access it"
+ * (schema.graphql), with the standard GraphQL error whose `path` names the
+ * field. Linear does not document the error's code, so the lookup's own
+ * field failing as "invalid input" (the SDK's InvalidInput type) is read as
+ * the entity being gone; its only input is the id.
+ */
+const isMissingEntity = (
+  operation: Operation,
+  failure: GraphQLFailure | undefined,
+): boolean =>
+  operation.lookup !== undefined &&
+  failure?.field === operation.lookup &&
+  failure.type === "invalid input";
+
+const missingEntityError = (
+  operation: Operation,
+  failure: GraphQLFailure | undefined,
+  status: number,
+  apiKey: string,
+): LinearIssueNotFoundError =>
+  new LinearIssueNotFoundError(
+    sanitizeProviderText(
+      `Linear has no ${operation.lookup} with that id: ${failure?.explanation ?? "no explanation given"}`,
+      [apiKey],
+    ),
+    { status, code: failure?.code },
+  );
+
 const readApiKey = (config: LinearConfig): string => {
   const apiKey = config.LINEAR_API_KEY;
   if (!HEADER_VALUE.test(apiKey)) {
@@ -232,6 +265,9 @@ const linearRequest = async (
     },
     createError: (message: string, details: IntegrationErrorDetails) => {
       const failure = details.status === undefined ? undefined : failed;
+      if (details.status !== undefined && details.status < 500 && isMissingEntity(operation, failure)) {
+        return missingEntityError(operation, failure, details.status, apiKey);
+      }
       // https://linear.app/developers/rate-limiting#handling-rate-limit-errors
       const waited =
         details.status === 429 && details.retryAfterSeconds !== undefined
@@ -255,6 +291,11 @@ const linearRequest = async (
     isRecord(response.json) && isRecord(response.json.data)
       ? response.json.data
       : undefined;
+
+  // A failure inside an entity that did come back is not a missing entity.
+  if (isMissingEntity(operation, failure) && data?.[operation.lookup ?? ""] == null) {
+    throw missingEntityError(operation, failure, response.status, apiKey);
+  }
 
   if (failure !== undefined) {
     // "GraphQL queries can partially succeed with a 200 HTTP status, returning
@@ -457,7 +498,7 @@ const findUserId = async (
   config: LinearConfig,
   deps: LinearHttpClientDeps,
   name: string,
-): Promise<string | undefined> => {
+): Promise<string | null> => {
   const operation = "UsersByName";
   // Query.users excludes disabled accounts unless includeDisabled is true; eqIgnoreCase
   // "Matches the full string, ignoring case": https://linear.app/developers/filtering
@@ -477,7 +518,7 @@ const findUserId = async (
   const [only] = users;
   return users.length === 1 && only !== undefined && matchesName(only, name)
     ? only.id
-    : undefined;
+    : null;
 };
 
 /** IssuePayload is `{ success, issue }`; success false means Linear did not act. */
@@ -537,8 +578,15 @@ export const createLinearHttpClient = (
       kind: "query",
       document: ISSUE_QUERY,
       variables: { id },
+      lookup: "issue",
     });
     if (!isRecord(data.issue)) throw unreadable("issue", "the issue");
+    // Deleting an issue in Linear moves it to the trash for 30 days, where
+    // the query still finds it: "true for a trashed issue, null otherwise".
+    if (data.issue.trashed === true) {
+      const label = sanitizeProviderText(readString(data.issue, "identifier") ?? id);
+      throw new LinearIssueNotFoundError(`Linear issue ${label} is in the trash.`);
+    }
     return data.issue;
   };
 
@@ -553,10 +601,15 @@ export const createLinearHttpClient = (
     const name = assignee.trim();
     if (name.length === 0) return {};
     const userId = await findUserId(config, deps, name);
-    return userId === undefined ? {} : { assigneeId: userId };
+    return userId === null ? {} : { assigneeId: userId };
   };
 
   return {
+    findUserId: async (name) => {
+      const wanted = name.trim();
+      return wanted.length === 0 ? null : findUserId(config, deps, wanted);
+    },
+
     createIssue: async (input: LinearOutboundIssue) => {
       const title = requireTitle(input.title);
       const team = await loadTeamStates();
