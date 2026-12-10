@@ -1,6 +1,12 @@
+import {
+  IntegrationError,
+  type IntegrationErrorDetails,
+} from "@/lib/integrations/errors";
+
 export type StripeCheckoutSession = {
   id: string;
   url: string;
+  /** Dollars. */
   amount: number;
   currency: string;
   projectId: string;
@@ -8,14 +14,20 @@ export type StripeCheckoutSession = {
   status: "open" | "complete";
 };
 
+export type StripeCheckoutEventType =
+  | "checkout.session.completed"
+  | "checkout.session.async_payment_succeeded";
+
 export type StripeWebhookEvent = {
   id: string;
-  type: "checkout.session.completed";
+  type: StripeCheckoutEventType;
   data: {
     object: {
       id: string;
+      /** Cents, as Stripe sends it. */
       amount_total: number;
       currency: string;
+      payment_status?: "paid" | "unpaid" | "no_payment_required";
       metadata: {
         projectId: string;
         tenantId: string;
@@ -29,9 +41,15 @@ export type StripeClient = {
   createCheckoutSession: (input: {
     tenantId: string;
     projectId: string;
+    /** Dollars. */
     amount: number;
     currency?: string;
     gateId?: string;
+    /**
+     * Stripe returns the first result for a repeated key for at least 24
+     * hours, so a retry or a second approval cannot create a second session.
+     */
+    idempotencyKey?: string;
   }) => Promise<StripeCheckoutSession>;
   constructWebhookEvent: (input: {
     payload: string;
@@ -39,63 +57,43 @@ export type StripeClient = {
   }) => StripeWebhookEvent;
 };
 
-export class StripeClientError extends Error {
-  constructor(message: string) {
-    super(message);
+export type StripeClientErrorDetails = IntegrationErrorDetails & {
+  /** Stripe's machine-readable error `code`, for example `api_key_expired`. */
+  code?: string;
+};
+
+export class StripeClientError extends IntegrationError {
+  readonly code?: string;
+
+  constructor(message: string, details: StripeClientErrorDetails = {}) {
+    super("stripe", message, details);
     this.name = "StripeClientError";
+    this.code = details.code;
   }
 }
 
-export type InMemoryStripeClient = StripeClient & {
-  sessions: StripeCheckoutSession[];
-  webhookSecret: string;
-};
+/**
+ * Why a webhook delivery was refused. `signature` means it is not proven to
+ * come from Stripe; the other two come with a valid signature.
+ */
+export type StripeWebhookRejection =
+  | "signature"
+  | "malformed_event"
+  | "unsupported_event";
 
-export const createInMemoryStripeClient = (
-  webhookSecret = "whsec_test",
-): InMemoryStripeClient => {
-  const sessions: StripeCheckoutSession[] = [];
-  let seq = 0;
+export class StripeWebhookError extends StripeClientError {
+  readonly reason: StripeWebhookRejection;
+  /** The event type, once the signature is valid and the type is readable. */
+  readonly eventType?: string;
 
-  return {
-    sessions,
-    webhookSecret,
-    createCheckoutSession: async ({
-      tenantId,
-      projectId,
-      amount,
-      currency = "usd",
-      gateId,
-    }) => {
-      if (amount <= 0) {
-        throw new StripeClientError("amount must be positive");
-      }
-
-      seq += 1;
-      const session: StripeCheckoutSession = {
-        id: `cs_test_${seq}`,
-        url: `https://checkout.stripe.test/pay/cs_test_${seq}`,
-        amount,
-        currency,
-        projectId,
-        tenantId,
-        status: "open",
-      };
-      sessions.push(session);
-      // gateId reserved for metadata parity with real Stripe
-      void gateId;
-      return session;
-    },
-    constructWebhookEvent: ({ payload, signature }) => {
-      if (signature !== webhookSecret) {
-        throw new StripeClientError("Invalid webhook signature");
-      }
-
-      const parsed = JSON.parse(payload) as StripeWebhookEvent;
-      if (parsed.type !== "checkout.session.completed") {
-        throw new StripeClientError(`Unsupported event type: ${parsed.type}`);
-      }
-      return parsed;
-    },
-  };
-};
+  constructor(
+    message: string,
+    reason: StripeWebhookRejection,
+    eventType?: string,
+  ) {
+    super(message, { outcome: "not_performed", retryable: false });
+    this.name = "StripeWebhookError";
+    this.reason = reason;
+    this.eventType = eventType;
+  }
+}

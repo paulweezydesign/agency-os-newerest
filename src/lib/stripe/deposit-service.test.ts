@@ -15,7 +15,7 @@ import {
   createDepositService,
   createStripeAwareEffectRunner,
 } from "./deposit-service";
-import { createInMemoryStripeClient } from "./stripe-client";
+import { createInMemoryStripeClient } from "./stripe-client.fake";
 
 const setup = () => {
   const stripe = createInMemoryStripeClient();

@@ -12,7 +12,7 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createDepositService } from "./deposit-service";
-import { createInMemoryStripeClient } from "./stripe-client";
+import { createInMemoryStripeClient } from "./stripe-client.fake";
 import { handleStripeWebhook } from "./webhook-api";
 
 describe("handleStripeWebhook", () => {

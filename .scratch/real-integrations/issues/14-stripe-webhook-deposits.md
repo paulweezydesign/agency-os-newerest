@@ -15,6 +15,7 @@
 - Event types AgencyOS does not act on are acknowledged with 200 so Stripe stops retrying them.
 - Stripe's fulfillment guide (https://docs.stripe.com/checkout/fulfillment) sets the rules: credit on `checkout.session.completed` only when `payment_status` is not `unpaid`, and on `checkout.session.async_payment_succeeded` for delayed payment methods. The same payment can arrive as two different events, more than once, concurrently and in any order (https://docs.stripe.com/webhooks), so crediting must be idempotent on the Checkout Session id, not only on the event id.
 - The `Stripe-Signature` header can carry several `v1` entries and unknown entries; accept any matching `v1` and ignore the rest.
+- From the Stripe adapter review: `constructStripeWebhookEvent` (`src/lib/stripe/stripe-signature.ts`) throws `StripeWebhookError` with `reason` `signature` (answer 401), `unsupported_event` (answer 200, nothing changes) or `malformed_event` (answer 400). Pass it the unmodified body from `request.text()` and the `Stripe-Signature` header. Stripe sends `amount_total` in cents and AgencyOS stores dollars, which is another reason to credit the amount recorded on the Deposit request. A `checkout.session.completed` with `payment_status: "unpaid"` credits nothing; the later `checkout.session.async_payment_succeeded` for the same session credits it once.
 
 - [ ] The same paid event delivered three times credits the Project once
 - [ ] Two deliveries racing each other credit the Project once

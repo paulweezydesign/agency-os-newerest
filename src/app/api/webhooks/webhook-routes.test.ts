@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemorySyncLogRepository as createLinearLogs } from "@/lib/linear/sync-log-repository";
 import { createInMemorySyncLogRepository as createMondayLogs } from "@/lib/monday-sync/sync-log-repository";
-import { createInMemoryStripeClient } from "@/lib/stripe/stripe-client";
+import { createInMemoryStripeClient } from "@/lib/stripe/stripe-client.fake";
 
 const factories = vi.hoisted(() => ({
   unavailable: new Error("Synthetic storage unavailable"),
