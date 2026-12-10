@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
-import { createInMemoryResendClient } from "@/lib/email/resend-client";
+import { createInMemoryResendClient } from "@/lib/email/resend-client.fake";
 import {
   createDemoEffectStore,
   createResendAwareEffectRunner,

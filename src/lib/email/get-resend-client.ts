@@ -1,15 +1,24 @@
 import {
-  createInMemoryResendClient,
-  type ResendClient,
-} from "./resend-client";
+  notConfiguredError,
+  readIntegration,
+} from "@/lib/integrations/registry";
+import type { ResendClient } from "./resend-client";
+import { createResendHttpClient } from "./resend-http-client";
 
-let shared: ResendClient | null = null;
+const disconnectedResendClient: ResendClient = {
+  sendEmail: async () => {
+    throw notConfiguredError("resend");
+  },
+};
 
 /**
- * v1 uses an in-memory Resend client so approve-path demos work without keys.
- * Swap for a real HTTP client when RESEND_API_KEY is configured in later work.
+ * The Resend adapter once RESEND_API_KEY and AGENCYOS_EMAIL_FROM are set.
+ * Until then every send fails with IntegrationNotConfiguredError and nothing
+ * leaves AgencyOS.
  */
 export const getResendClient = (): ResendClient => {
-  shared ??= createInMemoryResendClient();
-  return shared;
+  const resend = readIntegration("resend");
+  return resend.configured
+    ? createResendHttpClient(resend.values)
+    : disconnectedResendClient;
 };
