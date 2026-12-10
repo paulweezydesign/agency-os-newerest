@@ -13,7 +13,7 @@
 
 1. On a Project, create a `brief` artifact.
 2. Generate a `sow` artifact from agreed scope.
-3. `sendSowToClient` opens a `sow_send` policy gate (no silent client email).
+3. `sendSowToClient` opens a `sow_send` policy gate that stores the recipient, subject and body (no silent client email; refused when the Client has no usable contact email, and the Project page shows why).
 4. After human approval (or in parallel for internal work), `buildMVPScaffold` records the MVP scaffold artifact.
 5. Agent action logs carry a `correlationId` across the chain.
 
@@ -27,7 +27,7 @@
 
 - **Change Request** — impact fields; agency + client decision path, stored in MongoDB.
 - **UAT** — checklist items + sign-off (no e-sign vendor), stored in MongoDB.
-- **Deposit** — approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. The Client's return from Checkout credits nothing.
+- **Deposit** — approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
 
 ## Scenario tests
 

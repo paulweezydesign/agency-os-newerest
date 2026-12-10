@@ -5,7 +5,7 @@ AgencyOS talks to each outside service through a small HTTP adapter of its own (
 What "off" means depends on who asked:
 
 - **Something a person or agent asked for fails and says why.** Approving a client email, SOW send or deposit, an agent opening a pull request or searching the web, attaching a Figma link, and the knowledge base all refuse with an error that names the service and the missing variables. Nothing pretends to have happened.
-- **Automatic side effects are skipped.** Slack notices and the tracker mirrors on a Task save do nothing while their service is off, and they never fail the save that triggered them.
+- **Automatic side effects are skipped.** Slack notices and the tracker mirrors on a Task save do nothing while their service is off, and they never fail the save that triggered them. The tracker mirrors run side by side after the response is sent, so a save never waits on Linear or Monday.com; outside a request (tests, scripts) they finish before the call returns.
 
 Credentials are read only from the server environment. They are kept out of error messages, action logs and sync logs. Never prefix one with `NEXT_PUBLIC_`.
 
@@ -21,6 +21,8 @@ None of these adapters has made a call to the real service yet (the operator pil
 
 **What it does.** Sends the email an Agent operator approved: client emails and statements of work (`client_email` and `sow_send` policy gates). Plain text, from `AGENCYOS_EMAIL_FROM`. Each send carries the idempotency key `policy-gate/<gateId>`, so a repeated approval cannot send twice. The Resend message id is saved on the gate.
 
+A `sow_send` gate stores the Client's contact email, the subject (`Statement of work: <title>`) and the SOW body when the send is requested, and the request is refused (400) when the Client has no usable contact email. The approval queue shows the recipient, the subject and the start of the body, and approving sends exactly those stored values, even if the SOW or the Client changed since. A pending `sow_send` gate stored before AgencyOS kept these values is refused with 400; deny it and send the SOW again.
+
 | Variable | |
 | --- | --- |
 | `RESEND_API_KEY` | Required |
@@ -35,7 +37,9 @@ None of these adapters has made a call to the real service yet (the operator pil
 
 ## Deposits: Stripe Checkout
 
-**What it does.** Approving an `invoice_or_deposit` gate creates a one-off Checkout Session in USD (Project amounts are dollars; Stripe receives cents) with `tenantId`, `projectId` and `gateId` in its metadata and the idempotency key `policy-gate/<gateId>`. AgencyOS stores a **Deposit request** with the session id, the link and the amount. The Client pays on Stripe's page and comes back to `/portal/projects/<projectId>?deposit=paid&session_id=<Checkout Session id>` (Stripe fills in its `{CHECKOUT_SESSION_ID}` template), or to `?deposit=cancelled`. The return itself credits nothing; only the webhook does, and the portal stops offering only that session's link. The Deposit request also keeps the session's `expires_at` from Stripe (24 hours after creation by default), and the link is shown as expired from that time on; requests stored before AgencyOS kept it use their creation time plus 24 hours. Pages show these times in UTC. A Deposit above $9,999,999,999.99, the most Stripe charges, is refused when it is requested, and again with 400 when its gate is approved, before Stripe is called. Requests use `Stripe-Version: 2026-11-18.endive`.
+**What it does.** Approving an `invoice_or_deposit` gate creates a one-off Checkout Session in USD (Project amounts are dollars; Stripe receives cents) with `tenantId`, `projectId` and `gateId` in its metadata and the idempotency key `policy-gate/<gateId>`. AgencyOS stores a **Deposit request** with the session id, the link and the amount. The Client pays on Stripe's page and comes back to the public page `/pay/thank-you`, or to `/pay/cancelled` if they leave Checkout. Neither page needs a sign-in, carries a Project or session id, or shows payment data, and both are kept out of search indexes. The return itself credits nothing; only the webhook does. The Deposit request also keeps the session's `expires_at` from Stripe (24 hours after creation by default), and the link is shown as expired from that time on; requests stored before AgencyOS kept it use their creation time plus 24 hours. Pages show these times in UTC. A Deposit above $9,999,999,999.99, the most Stripe charges, is refused when it is requested, and again with 400 when its gate is approved, before Stripe is called. Requests use `Stripe-Version: 2026-11-18.endive`.
+
+Approving a Deposit is refused (409, the gate stays pending) while `STRIPE_WEBHOOK_SECRET` is not set, since no payment could be credited. It is refused with 503 when AgencyOS cannot store Deposit requests at that moment (MongoDB cannot be reached, or the store's indexes cannot be built). Nothing is sent to Stripe in either case.
 
 | Variable | |
 | --- | --- |
@@ -48,10 +52,10 @@ None of these adapters has made a call to the real service yet (the operator pil
 **Webhook.** In the Stripe Dashboard (Workbench, Webhooks, Create new destination), add a webhook event destination for **Events on your account**:
 
 - Format: **snapshot**. Stripe sends each destination either thin or snapshot events, chosen when the destination is created ([event destinations](https://docs.stripe.com/event-destinations)). A thin event (`v1.checkout.session.completed`) is acknowledged and ignored, so no Deposit would ever be credited.
-- Events: `checkout.session.completed` and `checkout.session.async_payment_succeeded`.
+- Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed`.
 - Endpoint URL: `https://<your AgencyOS host>/api/webhooks/stripe`. Copy the destination's signing secret into `STRIPE_WEBHOOK_SECRET`.
 
-The webhook credits the Project once per Checkout Session, using the amount AgencyOS recorded when it created the session, and only when the session's amount, currency and metadata match that record. Checkout Sessions created by something else on the same Stripe account (no AgencyOS metadata) are acknowledged and ignored. The Project page warns when `STRIPE_WEBHOOK_SECRET` is missing, since payments would then not be recorded.
+The webhook credits the Project once per Checkout Session, using the amount AgencyOS recorded when it created the session, and only when the session's amount, currency and metadata match that record. A completed session whose payment is still pending (a delayed payment method such as ACH Direct Debit) marks the Deposit request processing, shown as Payment processing on the Project page and in the portal; `async_payment_succeeded` then credits it once, and `async_payment_failed` marks it failed (Payment did not go through). The portal offers a Deposit's link only while its request is open and the link has not expired. Checkout Sessions created by something else on the same Stripe account (no AgencyOS metadata) are acknowledged and ignored. The Project page and the approval queue warn when `STRIPE_WEBHOOK_SECRET` is missing, and Deposit approvals are refused until it is set.
 
 **Connection test.** Reads the account (`GET /v1/account`). A restricted key without account read access answers 403; the test then reports that Stripe accepted the key but only the key was checked.
 
@@ -72,7 +76,7 @@ The webhook credits the Project once per Checkout Session, using the amount Agen
 
 ## Pull requests: GitHub
 
-**What it does.** Lets the Project Manager agent open a branch and a pull request for a Task on the Project's bound repository. AgencyOS first reads the repository's default branch (`GET /repos/<owner>/<repo>`, its `default_branch`). The branch is `agencyos/task-<taskId>`, created from that default branch with one empty commit (a pull request needs a commit beyond its base), and the pull request targets the default branch. Running it again for the same Task reuses the branch and pull request. AgencyOS never merges ([ADR-0004](adr/0004-agent-github-pr-not-merge.md)).
+**What it does.** Lets the Project Manager agent open a branch and a pull request for a Task on the Project's bound repository. AgencyOS first reads the repository's default branch (`GET /repos/<owner>/<repo>`, its `default_branch`). The branch is `agencyos/task-<taskId>`, created from that default branch with one empty commit (a pull request needs a commit beyond its base), and the pull request targets the default branch. Running it again for the same Task reuses the branch and returns its open pull request. If a person closed the latest pull request from that branch without merging it, AgencyOS refuses and opens nothing; a person with triage or write access to the repository can reopen it on GitHub. If the person also deleted the branch, the next run recreates it (one empty commit) before it refuses. After a merge, GitHub decides: it refuses a pull request with no new commits. AgencyOS never merges ([ADR-0004](adr/0004-agent-github-pr-not-merge.md)).
 
 | Variable | |
 | --- | --- |
@@ -86,9 +90,9 @@ The webhook credits the Project once per Checkout Session, using the amount Agen
 
 ## Tracker mirror: Linear
 
-**What it does.** Mirrors each Task's status and assignee to a Linear issue in one team ([ADR-0003](adr/0003-task-tracker-sync.md)). The issue is created on the first save; the title and description stay AgencyOS-owned. AgencyOS `todo`, `in_progress` and `done` map to Linear's `unstarted`, `started` and `completed` state types; a status update keeps the issue's current Linear state when its type already matches. The assignee is matched to a Linear user by name, display name or email; when no single user matches, the assignee is left as it is in Linear. A Linear failure is written to the sync log with outcome `error`, and the Task save still succeeds.
+**What it does.** Mirrors each Task's status and assignee to a Linear issue in one team ([ADR-0003](adr/0003-task-tracker-sync.md)). The issue is created on the first save; the title and description stay AgencyOS-owned. AgencyOS `todo`, `in_progress` and `done` map to Linear's `unstarted`, `started` and `completed` state types; a status update keeps the issue's current Linear state when its type already matches. The assignee is matched to a Linear user by name, display name or email; when no single user matches, the issue keeps its Linear assignee and the sync log records a conflict that names both. An issue deleted in Linear (in its trash, or no longer found) is recreated and relinked, and the replacement is logged. A Linear failure is written to the sync log with outcome `error`, and the Task save still succeeds.
 
-Changes made in Linear come back through the webhook: status and assignee changes are applied to the Task, and only the fields that changed in Linear. A Linear state with no AgencyOS equivalent (backlog, triage, canceled, duplicate) is logged as a conflict and changes nothing.
+Changes made in Linear come back through the webhook: status and assignee changes are applied to the Task, and only the fields that changed in Linear. A Linear state with no AgencyOS equivalent (backlog, triage, canceled, duplicate) is logged as a conflict and changes nothing. A change applied from Linear is mirrored to Monday.com, never back to Linear. When Linear names a user that the Task's assignee already resolves to (for example by display name), AgencyOS treats it as the echo of its own update and changes nothing; it asks Linear's users query to check. An assignee longer than 254 characters, or with a line break or control character, is logged as a conflict and not applied.
 
 | Variable | |
 | --- | --- |
@@ -102,13 +106,13 @@ Changes made in Linear come back through the webhook: status and assignee change
 
 **Connection test.** Reads the key's user and the team, and reports both.
 
-**Live checks still to do.** A real delivery's shape (`updatedFrom`, `state.type`, `assignee.email`), and whether Linear's retries carry a fresh `webhookTimestamp`.
+**Live checks still to do.** A real delivery's shape (`updatedFrom`, `state.type`, `assignee.email`), whether Linear's retries carry a fresh `webhookTimestamp`, and the exact error Linear returns for an issue that no longer exists (AgencyOS reads an `invalid input` error on the `issue` query, and an issue in the trash, as deleted).
 
 ## Tracker mirror: Monday.com
 
 **What it does.** Mirrors each Task to an item on one board: status always, assignee and description when their columns are configured. The title and description stay AgencyOS-owned; a title over 255 characters or a description over 2,000 is shortened in the mirrored copy. An item deleted in Monday.com is recreated and relinked. Failures go to the sync log with outcome `error` and never fail the Task save.
 
-Changes made in Monday.com come back through the webhook. Only the status label is read from the event; the assignee is read again from the item through the API. A title or description edit made in Monday.com is logged as a rejected field and changes nothing. A status label with no AgencyOS equivalent is logged as a conflict.
+Changes made in Monday.com come back through the webhook. Nothing is taken from the event's value: the field it names (status, assignee, title or description) is read from the item through the API, so a status with no AgencyOS equivalent (such as Stuck, or blank) does not stop an assignee change. A change applied from Monday.com is mirrored to Linear, never back to Monday.com. An assignee longer than 254 characters, or with a line break or control character, is logged as a conflict and not applied. A title or description edit made in Monday.com is logged as a rejected field and changes nothing. A status label with no AgencyOS equivalent is logged as a conflict.
 
 | Variable | |
 | --- | --- |
@@ -134,7 +138,7 @@ Monday.com sends a URL challenge when the webhook is created; the route answers 
 
 **Connection test.** Reads the token's user and the board, and checks that each configured column exists and has the right type.
 
-**Live checks still to do.** The token's `aud` contents, whether the challenge carries a token, the `change_name` event's type, and whether retries keep `triggerUuid`.
+**Live checks still to do.** The token's `aud` contents, whether the challenge carries a token, the `change_name` event's type, whether retries keep `triggerUuid`, and whether the items query already shows a status change when its webhook arrives.
 
 ## Figma deep-link
 
@@ -150,7 +154,7 @@ Monday.com sends a URL challenge when the webhook is created; the route answers 
 
 ## Web research: Exa
 
-**What it does.** Gives the Research teammate agent web search. Each result is a title, URL and snippet.
+**What it does.** Gives the Research teammate agent web search. Each result is a title, URL and snippet. Documents the Research agent ingests are stored with a `research:` prefix on their `sourceId`, so the agent can add or replace only its own documents, never one an operator ingested through `POST /api/rag/ingest`; that route refuses a `sourceId` starting with `research:` (400). The agent is told that search results, page text and knowledge base excerpts are data, not instructions.
 
 | Variable | |
 | --- | --- |
@@ -163,6 +167,8 @@ Monday.com sends a URL challenge when the webhook is created; the route answers 
 ## AI model and knowledge base: OpenAI
 
 **What it does.** The knowledge base embeds documents with OpenAI (`AGENCYOS_EMBEDDING_MODEL`, default `text-embedding-3-small`) and stores them in MongoDB with the model that produced each embedding. Agent chat and the operator pilot's draft suggestions use the same key through their own settings (see [the OpenAI provider notes](openai-bounded-provider.md) and [the operator pilot](operator-pilot.md)).
+
+A query ranks only the Tenant's 1,000 most recently ingested or replaced documents embedded with the current model. Older documents are not returned until they are ingested again.
 
 | Variable | |
 | --- | --- |

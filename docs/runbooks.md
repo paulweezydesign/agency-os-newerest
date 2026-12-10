@@ -17,7 +17,7 @@ Every outside service adapter goes through `integrationRequest` (`src/lib/integr
 
 | Integration | When it is not connected | When the provider fails |
 | --- | --- | --- |
-| Resend, Stripe (approval effects) | Approval refused with 409 before the gate is claimed; it stays pending | Refused by the provider: gate `failed` (502), nothing left AgencyOS; fix the cause and request the action again. Ambiguous: gate `unknown` (503); check the provider before acting |
+| Resend, Stripe (approval effects) | Approval refused with 409 before the gate is claimed; it stays pending. A Deposit also needs `STRIPE_WEBHOOK_SECRET` | Refused by the provider: gate `failed` (502), nothing left AgencyOS; fix the cause and request the action again. Ambiguous: gate `unknown` (503); check the provider before acting |
 | Slack | Notices skipped | Written to AgentActionLog as an error; never fails the triggering operation |
 | Linear, Monday.com (Task mirror) | Mirror skipped | Written to the sync log with outcome `error`; the Task save still succeeds |
 | GitHub, Exa, knowledge base (agent tools) | The tool call fails and names the missing variables | The tool call fails with the provider's scrubbed message |
@@ -38,12 +38,15 @@ Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Qu
 ## Common failures
 
 - **Figma attach 400** — the link is not a `figma.com/file/<key>` or `/design/<key>` URL, or Figma refused it (the token's account cannot view the file, or the token expired). **503** means `FIGMA_ACCESS_TOKEN` is not set.
-- **Approval refused with 409** — the gate's provider is not connected, or a variable is set but unusable (for example a publishable Stripe key or a relative `AGENCYOS_APP_URL`); the message names the variable and the gate stays pending. Fix it, restart, and approve again. A 409 also means the gate was already decided.
-- **Approval refused with 400** — the saved action is not valid (for example a recipient with a display name, or a non-USD deposit); the gate stays pending.
+- **Approval refused with 409** — the gate's provider is not connected, or a variable is set but unusable (for example a publishable Stripe key or a relative `AGENCYOS_APP_URL`); the message names the variable and the gate stays pending. A Deposit is also refused while `STRIPE_WEBHOOK_SECRET` is not set. Fix it, restart, and approve again. A 409 also means the gate was already decided.
+- **Approval refused with 400** — the saved action is not valid (for example a recipient with a display name, or a non-USD deposit); the gate stays pending. A SOW send requested before AgencyOS stored its recipient and content is refused this way: deny it and send the SOW again. A SOW send for a Client without a usable contact email is refused with 400 when it is requested, and no gate is opened.
+- **Approval refused with 503, cannot store the Deposit request** — MongoDB could not be reached, or the Deposit request store's indexes could not be built. Nothing reached Stripe and the gate stays pending; approve again once MongoDB is healthy.
 - **Gate `failed` (502)** — the provider refused the call and nothing left AgencyOS. Fix the cause and request the action again.
 - **Gate `unknown` (503)** — AgencyOS cannot tell whether the provider acted. Check the Resend log or the Stripe Dashboard for the gate's idempotency key `policy-gate/<gateId>` before doing anything else.
 - **Portal 404** — ensure Client id matches `SEED_CLIENT_ID` for the seed client user.
 - **Deposit paid but not credited** — check the Stripe event destination's delivery log. 401 means `STRIPE_WEBHOOK_SECRET` does not match the destination; 503 means it is not set; an `ignored` thin event means the destination uses thin payloads instead of snapshot; `mismatch` or `unknown_session` means the session does not match a stored Deposit request.
+- **Deposit shown as Payment processing** — a delayed payment Stripe has not settled yet; it is credited when `checkout.session.async_payment_succeeded` arrives. **Payment did not go through** means Stripe sent `checkout.session.async_payment_failed` and nothing was credited.
+- **Deposit gate with an unknown outcome, or possibly interrupted** — find its Checkout Session: the approval queue shows its id when AgencyOS recorded one; otherwise look in the Stripe Dashboard for a session whose metadata `gateId` is the gate's id. Then check whether that session is listed in the Project's Deposits. If it is not, a payment through it would not be credited: do not send its link, and while it is open expire it with `POST /v1/checkout/sessions/<id>/expire` before requesting the Deposit again.
 - **Tracker change not applied** — read the sync log (`/api/sync-logs`, `/api/monday-sync-logs`). A Monday.com 401 usually means the webhook was not created by the monday app, or a proxy rewrote the `Host` header.
 
 ## Incident checklist
