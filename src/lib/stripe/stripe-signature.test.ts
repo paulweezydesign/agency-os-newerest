@@ -258,6 +258,20 @@ describe("constructStripeWebhookEvent", () => {
     });
   });
 
+  it.each([
+    { label: "no metadata", object: { ...session, metadata: undefined } },
+    { label: "empty metadata", object: { ...session, metadata: {} } },
+    { label: "another integration's metadata", object: { ...session, metadata: { order: "1042" } } },
+  ])("ignores a Checkout Session with $label, which AgencyOS did not create", ({ object }) => {
+    const payload = JSON.stringify({ ...completedEvent, data: { object } });
+    const error = captureWebhookError(() => construct(payload));
+
+    expect(error).toMatchObject({
+      reason: "unsupported_event",
+      eventType: "checkout.session.completed",
+    });
+  });
+
   it("is a StripeClientError, so existing webhook handling still refuses it", () => {
     const error = captureWebhookError(() => construct("{}", "bad"));
 

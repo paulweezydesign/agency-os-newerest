@@ -370,6 +370,21 @@ describe("handleStripeWebhook", () => {
     it("answers 400 for a signed event without the Checkout Session AgencyOS needs", async () => {
       const { request, getRuntime } = await setup();
       const event = checkoutEventFor(request);
+      const { projectId: _projectId, ...withoutProject } = event.data.object.metadata;
+
+      const result = await handleStripeWebhook({
+        ...signedDelivery({ ...event, data: { object: { ...event.data.object, metadata: withoutProject } } }),
+        secret: WEBHOOK_SECRET,
+        getRuntime,
+      });
+
+      expect(result).toEqual({ status: 400, body: { error: "Invalid webhook payload" } });
+      expect(getRuntime).not.toHaveBeenCalled();
+    });
+
+    it("acknowledges and ignores a Checkout Session another integration created", async () => {
+      const { request, getRuntime } = await setup();
+      const event = checkoutEventFor(request);
       const { metadata: _metadata, ...withoutMetadata } = event.data.object;
 
       const result = await handleStripeWebhook({
@@ -378,7 +393,7 @@ describe("handleStripeWebhook", () => {
         getRuntime,
       });
 
-      expect(result).toEqual({ status: 400, body: { error: "Invalid webhook payload" } });
+      expect(result).toMatchObject({ status: 200, body: { received: true, outcome: "ignored" } });
       expect(getRuntime).not.toHaveBeenCalled();
     });
 

@@ -206,6 +206,18 @@ const readCheckoutSession = (value: unknown): CheckoutSessionObject | null => {
   };
 };
 
+// A Checkout Session from another integration on the same Stripe account
+// (a Payment Link, another app) carries none of AgencyOS's metadata. It is
+// acknowledged and ignored: refusing it would make Stripe retry it for days.
+const isForeignCheckoutSession = (value: unknown): boolean => {
+  if (!isRecord(value) || value.object !== "checkout.session") return false;
+  const metadata = value.metadata;
+  return (
+    !isRecord(metadata) ||
+    (metadata.tenantId === undefined && metadata.projectId === undefined)
+  );
+};
+
 /**
  * Verifies a delivery and returns the Checkout Session event it carries.
  * Throws StripeWebhookError for a bad signature, an unreadable event, or a
@@ -261,9 +273,15 @@ export const constructStripeWebhookEvent = ({
     );
   }
 
-  const session = readCheckoutSession(
-    isRecord(event.data) ? event.data.object : undefined,
-  );
+  const object = isRecord(event.data) ? event.data.object : undefined;
+  if (isForeignCheckoutSession(object)) {
+    throw new StripeWebhookError(
+      `AgencyOS did not create this Checkout Session, so it does not act on this ${type} event.`,
+      "unsupported_event",
+      type,
+    );
+  }
+  const session = readCheckoutSession(object);
   if (!session) {
     throw new StripeWebhookError(
       `The Stripe ${type} event does not carry a Checkout Session with its amount, currency, payment status, tenantId and projectId.`,
