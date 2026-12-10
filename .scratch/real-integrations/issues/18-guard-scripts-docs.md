@@ -27,6 +27,7 @@
   - Changing a variable takes effect after a restart or redeploy.
 - `docs/webhook-safety.md`: document each route's responses (503 without its secret, 413, 401, 400, 409 while another delivery applies the same event, 200 applied, ignored or duplicate) and the focused regression command with the new test files.
 - `docs/plan.md`: update the "what is real today" table and Slice K, and add a progress-log row for 2026-12-10 with the database verification in `/tmp/claude-0/s/001571369537/scratchpad/followups.md` (MongoDB 8.0.40; 1,941 tests passing; restart scenarios passed).
+- Copilot's review of the pull request flagged two docs that now say the opposite of the code: `README.md` line 7 still says nothing can leave the app, and `docs/architecture.md` line 17 still says design reviews, change requests, UAT and the knowledge base are in memory. Both must describe services as disconnected until configured, and the records as stored in MongoDB.
 - ADR-0010 records the decision. `docs/integrations.md` says, per service, what it does in AgencyOS, the variables to set, the scopes or permissions the credential needs, the webhook URL and events to subscribe, and how to test the connection.
 
 - [ ] The guard test fails when a stand-in is wired back into a factory (prove it once, then revert)
