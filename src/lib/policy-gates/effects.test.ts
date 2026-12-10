@@ -121,6 +121,29 @@ describe("client_email effect", () => {
     ]);
   });
 
+  it.each([
+    { name: "a sender that is not an address", env: { ...CONNECTED, AGENCYOS_EMAIL_FROM: "studio" }, variable: "AGENCYOS_EMAIL_FROM" },
+    { name: "a reply-to listing two addresses", env: { ...CONNECTED, AGENCYOS_EMAIL_REPLY_TO: "a@example.test, b@example.test" }, variable: "AGENCYOS_EMAIL_REPLY_TO" },
+  ])("refuses with 409 before the claim when Resend has $name", async ({ env, variable }) => {
+    const { scripted, resend, gates, request, approve, decisionLogs } = setup({ env });
+    const gate = await request("client_email", email);
+
+    const result = await approve(gate.id);
+
+    expect(result.status).toBe(409);
+    expect("error" in result.body && result.body.error).toBe(
+      `Approval not recorded. ${variable} is set but cannot be used. Set it to ${
+        variable === "AGENCYOS_EMAIL_FROM"
+          ? "one sender address, such as name@example.com or Name <name@example.com>"
+          : "one reply-to address, such as name@example.com"
+      }.`,
+    );
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await decisionLogs(gate.correlationId)).toEqual([]);
+    expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
   it("refuses with 409 while Resend is not connected and records nothing", async () => {
     const { scripted, resend, stripe, gates, request, approve, decisionLogs } = setup({ env: {} });
     const gate = await request("client_email", email);
@@ -346,6 +369,24 @@ describe("invoice_or_deposit effect", () => {
       expect.objectContaining({ tenantId: TENANT, projectId: project.id, gateId: gate.id,
         sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open" }),
     ]);
+  });
+
+  it.each([
+    { name: "a publishable key", env: { ...CONNECTED, STRIPE_SECRET_KEY: "pk_test_placeholder" }, variable: "STRIPE_SECRET_KEY" },
+    { name: "a relative app URL", env: { ...CONNECTED, AGENCYOS_APP_URL: "agencyos.example.test" }, variable: "AGENCYOS_APP_URL (or AUTH_URL)" },
+  ])("refuses with 409 before the claim when Stripe has $name", async ({ env, variable }) => {
+    const { scripted, stripe, gates, depositRequests, request, approve, createProject } = setup({ env });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 409,
+      body: { error: expect.stringContaining(`Approval not recorded. ${variable} is set but cannot be used.`) } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
   });
 
   it("refuses with 409 while Stripe is not connected", async () => {

@@ -1,8 +1,11 @@
 import type { ClientRepository } from "@/lib/clients/client-repository";
 import type { ResendClient } from "@/lib/email/resend-client";
+import { checkResendSettings, isResendRecipient } from "@/lib/email/resend-http-client";
+import { IntegrationError } from "@/lib/integrations/errors";
 import {
   notConfiguredError,
   readIntegration,
+  requireIntegration,
   type EnvSource,
 } from "@/lib/integrations/registry";
 import type { ArtifactRepository } from "@/lib/project-artifacts/artifact-repository";
@@ -10,6 +13,7 @@ import type { ProjectRepository } from "@/lib/projects/project-repository";
 import type { DepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import { readDepositEffectPayload } from "@/lib/stripe/deposit-service";
 import type { StripeClient } from "@/lib/stripe/stripe-client";
+import { checkStripeSettings } from "@/lib/stripe/stripe-http-client";
 import {
   InvalidPolicyGateEffectError,
   PolicyGateEffectUnrecordedError,
@@ -53,17 +57,11 @@ const PROVIDER = {
 export const policyGateIdempotencyKey = (gateId: string): string =>
   `policy-gate/${gateId}`;
 
-const MAX_ADDRESS_LENGTH = 320;
-
-// The Resend adapter's own recipient rule (src/lib/email/resend-http-client.ts):
-// one mailbox, no display name, no list separators, whitespace or control
-// characters. Applied before the claim so the adapter never refuses after it.
-const ADDRESS =
-  /^[^\s\x00-\x1f\x7f@<>()[\]\\,;:"]+@[^\s\x00-\x1f\x7f@<>()[\]\\,;:"]+\.[^\s\x00-\x1f\x7f@<>()[\]\\,;:"]+$/;
-
+// The Resend adapter's own recipient rule, applied before the claim so the
+// adapter never refuses a recipient after it.
 const readRecipient = (value: unknown, label: string): string => {
   const to = typeof value === "string" ? value.trim() : "";
-  if (to.length > MAX_ADDRESS_LENGTH || !ADDRESS.test(to)) {
+  if (!isResendRecipient(to)) {
     throw new InvalidPolicyGateEffectError(
       `${label} must be one email address such as name@example.com, without a display name.`,
     );
@@ -84,6 +82,24 @@ export const readEmailPayload = (payload: Record<string, unknown>): Email => ({
   body: readText(payload.body, "The email has no body."),
   clientId: typeof payload.clientId === "string" ? payload.clientId : undefined,
 });
+
+// Settings that are set but unusable are refused here, before the claim,
+// with the adapter's own explanation, so the gate stays pending.
+const checkProviderSettings = (provider: Effect["provider"], env?: EnvSource): void => {
+  if (!readIntegration(provider, env).configured) {
+    throw new PolicyGateNotConnectedError(notConfiguredError(provider, env));
+  }
+  try {
+    if (provider === "resend") {
+      checkResendSettings(requireIntegration("resend", env));
+    } else {
+      checkStripeSettings(requireIntegration("stripe", env));
+    }
+  } catch (error) {
+    if (error instanceof IntegrationError) throw new PolicyGateNotConnectedError(error);
+    throw error;
+  }
+};
 
 export const createPolicyGateEffects = (
   deps: PolicyGateEffectDeps,
@@ -148,10 +164,7 @@ export const createPolicyGateEffects = (
   return {
     prepare: async (input) => {
       await resolve(input);
-      const provider = PROVIDER[input.actionType];
-      if (!readIntegration(provider, deps.env).configured) {
-        throw new PolicyGateNotConnectedError(notConfiguredError(provider, deps.env));
-      }
+      checkProviderSettings(PROVIDER[input.actionType], deps.env);
     },
     run: async (input): Promise<PolicyGateEffectReference> => {
       const effect = await resolve(input);

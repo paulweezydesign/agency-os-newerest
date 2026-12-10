@@ -104,6 +104,11 @@ const readSettings = (config: StripeConfig): Settings => ({
   appUrl: readAppUrl(config.AGENCYOS_APP_URL),
 });
 
+/** Throws the StripeClientError createCheckoutSession would raise for settings that are set but unusable. */
+export const checkStripeSettings = (config: StripeConfig): void => {
+  readSettings(config);
+};
+
 type KeyMode = "test" | "live" | "unknown";
 
 // "Sandbox secret keys start with sk_test_"; live keys start with sk_live_ or rk_live_:

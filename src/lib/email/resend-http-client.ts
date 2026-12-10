@@ -106,6 +106,14 @@ const readSettings = (config: ResendConfig): Settings => {
   return { apiKey, from, replyTo: replyTo.header };
 };
 
+/** The recipient rule sendEmail applies, for checks made before anything is decided. */
+export const isResendRecipient = (value: string): boolean => isMailbox(value.trim());
+
+/** Throws the ResendClientError sendEmail would raise for settings that are set but unusable. */
+export const checkResendSettings = (config: ResendConfig): void => {
+  readSettings(config);
+};
+
 // Provider text may already end a sentence, or end in the ellipsis of a cut-off explanation.
 const sentence = (text: string): string =>
   /[.!?…]$/.test(text) ? text : `${text}.`;

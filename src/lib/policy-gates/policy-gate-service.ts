@@ -3,7 +3,8 @@ import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import {
   findIntegrationError,
-  type IntegrationNotConfiguredError,
+  IntegrationNotConfiguredError,
+  type IntegrationError,
 } from "@/lib/integrations/errors";
 import { sanitizeProviderText } from "@/lib/integrations/http";
 import type { IntegrationId } from "@/lib/integrations/registry";
@@ -60,15 +61,16 @@ export class InvalidPolicyGateEffectError extends Error {
 }
 
 /** The action's provider has no credentials here. Found before the claim, it leaves the gate pending. */
+/** The provider is not connected, or its settings are set but unusable. */
 export class PolicyGateNotConnectedError extends Error {
   readonly service: IntegrationId;
   readonly missing: readonly string[];
 
-  constructor(cause: IntegrationNotConfiguredError) {
+  constructor(cause: IntegrationError) {
     super(`Approval not recorded. ${cause.message}`, { cause });
     this.name = "PolicyGateNotConnectedError";
     this.service = cause.service;
-    this.missing = cause.missing;
+    this.missing = cause instanceof IntegrationNotConfiguredError ? cause.missing : [];
   }
 }
 
