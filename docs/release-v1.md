@@ -14,7 +14,7 @@ Release a private, single-tenant operator beta, not a public or fully automated 
 
 ## Hard release blockers
 - [ ] Remove publicly known seed passwords from deployed authentication; rate-limit sign-in and test roles.
-- [ ] Replace or explicitly disable demo integration effects (in-memory Resend, Stripe, Slack, tracker clients) in private beta.
+- [x] Replace or explicitly disable demo integration effects (in-memory Resend, Stripe, Slack, tracker clients) in private beta. Done on 2026-12-10: every stand-in is replaced by a real adapter that does nothing until its server variables are set, and a guard test keeps stand-ins out of runtime code (ADR-0010). Before connecting any service, follow `docs/integrations.md` and the rollout rule below.
 - [ ] Run `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`; record results.
 - [ ] Verify MongoDB backups/restore, auth secrets, least-privilege database access and tenant boundaries.
 - [ ] Verify the approval queue, failure outcomes, and retry/idempotency against persisted data.

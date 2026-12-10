@@ -5,7 +5,7 @@ import {
   type ScriptedStep,
 } from "@/lib/integrations/testing/scripted-fetch";
 import { getStripeClient } from "./get-stripe-client";
-import { StripeClientError, StripeWebhookError } from "./stripe-client";
+import { StripeClientError } from "./stripe-client";
 import {
   createStripeHttpClient,
   verifyStripeConnection,
@@ -674,20 +674,6 @@ describe("getStripeClient", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
-  it("refuses webhook events while STRIPE_WEBHOOK_SECRET is not set", () => {
-    stubStripeEnv({ STRIPE_SECRET_KEY: KEY, AGENCYOS_APP_URL: APP_URL });
-
-    let thrown: unknown;
-    try {
-      getStripeClient().constructWebhookEvent({ payload: "{}", signature: "t=1,v1=00" });
-    } catch (error) {
-      thrown = error;
-    }
-
-    expect(thrown).toBeInstanceOf(IntegrationNotConfiguredError);
-    expect(thrown).toMatchObject({ service: "stripeWebhook", missing: ["STRIPE_WEBHOOK_SECRET"] });
-  });
-
   it("returns the HTTP adapter once the key and app URL are set", async () => {
     const scripted = createScriptedFetch([{ status: 200, json: sessionBody }]);
     vi.stubGlobal("fetch", scripted.fetch);
@@ -703,17 +689,15 @@ describe("getStripeClient", () => {
     expect(scripted.requests[0]?.headers.authorization).toBe(`Bearer ${KEY}`);
   });
 
-  it("verifies webhook events with the signing secret even when the API key is not set", () => {
-    stubStripeEnv({ STRIPE_WEBHOOK_SECRET: "whsec_placeholder" });
+  it("stays disconnected when only the webhook signing secret is set", async () => {
+    const scripted = createScriptedFetch([]);
+    vi.stubGlobal("fetch", scripted.fetch);
+    stubStripeEnv({ STRIPE_WEBHOOK_SECRET: "whsec_placeholder", AGENCYOS_APP_URL: APP_URL });
 
-    let thrown: unknown;
-    try {
-      getStripeClient().constructWebhookEvent({ payload: "{}", signature: "t=1,v1=00" });
-    } catch (error) {
-      thrown = error;
-    }
-
-    expect(thrown).toBeInstanceOf(StripeWebhookError);
-    expect(thrown).toMatchObject({ reason: "signature" });
+    await expect(getStripeClient().createCheckoutSession(deposit)).rejects.toMatchObject({
+      service: "stripe",
+      missing: ["STRIPE_SECRET_KEY"],
+    });
+    expect(scripted.requests).toHaveLength(0);
   });
 });

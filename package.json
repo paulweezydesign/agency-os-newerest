@@ -10,8 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "seed": "node scripts/seed.mjs",
-    "demo": "node scripts/demo.mjs",
+    "test:scenarios": "vitest run src/lib/demo/demo-paths.test.ts src/lib/demo/seed-data.test.ts",
     "demo:workflow": "node scripts/workflow-demo/run.mjs"
   },
   "dependencies": {

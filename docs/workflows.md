@@ -7,7 +7,7 @@
 3. Score ≥ 70 → stages `prospect` → `qualify` → `onboard` and queue a policy-gated welcome email.
 4. Score 40–69 → `nurture` + gated nurture email.
 5. Score &lt; 40 → `disqualified`.
-6. Operators approve/deny the gate in the policy-gate queue; demo effect runner + Slack notify on transitions.
+6. Operators approve/deny the gate in the policy-gate queue. Approving sends the email through Resend once (idempotency key `policy-gate/<gateId>`); without Resend connected the approval is refused and the gate stays pending. Slack is notified on transitions when it is connected.
 
 ## Brief → SOW → scaffold
 
@@ -20,16 +20,15 @@
 ## Design review (+ Figma)
 
 1. Operator creates a design review with `assetUrl` and/or `figmaUrl`.
-2. Figma URLs are validated via `FigmaClient` (mocked in v1); failures log + return actionable errors.
+2. Figma URLs are resolved through the Figma API (`GET /v1/files/<key>/meta`) to store the file name. Failures are logged and return actionable errors; attaching while Figma is not connected answers 503.
 3. Client portal lists reviews, opens asset/Figma links, annotates, approves or rejects.
 
 ## Delivery controls
 
-- **Change Request** — impact fields; agency + client decision path.
-- **UAT** — checklist items + sign-off (no e-sign vendor).
-- **Deposit** — `invoice_or_deposit` gate → Stripe Checkout → webhook updates `Project.depositTotal`.
+- **Change Request** — impact fields; agency + client decision path, stored in MongoDB.
+- **UAT** — checklist items + sign-off (no e-sign vendor), stored in MongoDB.
+- **Deposit** — approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. The Client's return from Checkout credits nothing.
 
-## Demo runners
+## Scenario tests
 
-- `npm run seed` — sample Clients/Projects/Tasks/artifacts.
-- `npm run demo` — exercises lead→onboard and brief→SOW→scaffold in-memory.
+`npm run test:scenarios` runs lead → onboard and brief → SOW → scaffold, and a sample seed of Clients, a Project, Tasks and a brief, as tests on in-memory repositories. They write nothing to MongoDB and call no outside service. For a browser walk-through against a real, isolated MongoDB, use `npm run demo:workflow` ([local workflow demo](local-workflow-demo.md)).

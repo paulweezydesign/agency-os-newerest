@@ -14,37 +14,48 @@ Operators use `getSessionContext` + `resolveDashboardAccess` for `/dashboard`. C
 
 MongoDB is the primary store (ADR-0001). `connectMongo` is a Next-safe singleton. Documents carry `tenantId`; v1 runs one tenant in practice. The operator pilot keeps its leads in a separate `agencyos_pilot_*` database.
 
-Not everything is persisted yet. Design reviews, change requests, UAT checklists and the Research knowledge base use in-memory repositories, so they do not survive a restart and are not shared between server instances. Every external client (Resend, Slack, Stripe, GitHub, Linear, Monday, Figma, Exa) is an in-memory stand-in: nothing is sent, charged, opened or fetched. `docs/plan.md` keeps the current list.
+Design reviews, change requests, UAT checklists, Deposit requests, the webhook event ledger and the Research knowledge base (documents with their OpenAI embeddings) are stored in MongoDB too. Review, change request and UAT decisions use compare-and-set updates, so two decisions on the same record cannot both win.
+
+In-memory repositories (`createInMemory*`) exist only as test doubles beside their ports. `src/lib/integrations/no-stand-ins.test.ts` fails the build if code that ships in the app imports a `*.fake.ts` module or a `testing/` directory, or uses an in-memory factory (ADR-0010).
+
+## Outside services
+
+Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa and the OpenAI embeddings each have a small HTTP adapter written on `fetch` through `integrationRequest` (`src/lib/integrations/http.ts`), which applies the timeout and retry rules of ADR-0007 and scrubs credentials from errors. No vendor SDKs. Agent chat, agent runs and draft suggestions reach OpenAI through Mastra. `src/lib/integrations/registry.ts` owns the variable names of every service.
+
+A service stays disconnected until its server environment variables are set (ADR-0010). A requested operation (an approval effect, an agent tool call, a Figma attach, a knowledge base call) then fails with `IntegrationNotConfiguredError`, which names the missing variables. An automatic side effect (a Slack notice, a tracker mirror on a Task save) is skipped and never fails the operation that triggered it. An approval checks that its provider is connected before it claims the gate, and records `failed` or `unknown` honestly when the provider call does not succeed. See `docs/integrations.md` for each service and `docs/webhook-safety.md` for the webhook routes.
 
 ## Domain modules (`src/lib`)
 
 | Area | Responsibility |
 | --- | --- |
-| `clients` / `client-pipeline` | Tenant Client CRUD + lead-score branching (prospect → qualify → nurture/onboard) with gated Resend |
+| `clients` / `client-pipeline` | Tenant Client CRUD + lead-score branching (prospect → qualify → nurture/onboard) with policy-gated email |
 | `projects` / `tasks` / `agent-action-logs` | Engagement SoR, task board, correlation-id audit trail |
 | `project-artifacts` | Brief → SOW → MVP scaffold; SOW send is policy-gated |
-| `policy-gates` | Human approve/deny for client email, SOW send, invoice/deposit |
+| `policy-gates` | Human approve/deny for client email, SOW send, invoice/deposit; an approval runs the real effect (Resend email or Stripe Checkout) once |
 | `linear` / `monday-sync` | Tracker mirrors (AgencyOS tasks remain SoR) |
 | `github` | Repo bind + agent open-PR (no merge) |
-| `exa` / `rag` | Research search + ingest/query tools |
+| `exa` / `rag` | Research web search (Exa) + knowledge base ingest/query (OpenAI embeddings in MongoDB) |
 | `design-reviews` / `figma` | Asset URL and/or Figma deep-link; portal annotate/approve/reject |
 | `change-requests` / `uat` | CR impact + dual approve; UAT checklist sign-off (no e-sign) |
-| `slack` / `stripe` / `email` | Ops notifications, Checkout deposits + webhook, Resend |
+| `slack` / `stripe` / `email` | Ops notifications, Checkout deposits, Deposit requests + payment webhook, Resend email |
 | `http/with-retry` | Shared timeout + exponential backoff for external calls |
-| `webhooks` | Guard that keeps the Linear, Monday and Stripe webhook routes at 503 until a verified receiver exists |
+| `integrations` | Service registry, `integrationRequest`, connection tests for the Connections page, scripted fetch for tests |
+| `webhooks` | Raw-body reader with a size cap and the event ledger that applies each verified webhook once |
 | `agent-runs` | Bounded fictional Task → brief run through OpenAI; off by default, needs a MongoDB replica set (ADR-0008) |
 | `operator-pilot` | Opt-in, no-send lead pilot for one operator, with optional AI draft suggestions (ADR-0009) |
-| `demo` | Seed + demo path runners (`npm run seed` / `npm run demo`) |
+| `demo` | Test-only scenarios (`npm run test:scenarios`) and the local workflow demo's tests |
 
 ## UI surfaces
 
 - `/dashboard` — agency operators (clients, projects, tasks, artifacts, design reviews)
 - `/dashboard/policy-gates` — approval queue for client-facing and money actions
+- `/dashboard/connections` — which outside services are connected, with a read-only connection test
 - `/dashboard/agents` — chat with the Project Manager and the seed teammates
 - `/dashboard/operator-pilot` — the opt-in pilot; returns not found unless enabled
 - `/portal` — client status, artifacts, design review decisions
 - `/api/*` — thin route handlers calling `*-api.ts` handlers with RBAC
+- `/api/webhooks/{stripe,linear,monday}` — signed provider webhooks; 503 until their secret is set
 
 ## ADRs
 
-See `docs/adr/` (Mongo SoR, Mastra-in-monolith, tracker sync, agent PR not merge, defer e-sign / Stripe deposits, Figma deep-link, external API retries, bounded synthetic agent execution, operator-requested draft suggestions).
+See `docs/adr/` (Mongo SoR, Mastra-in-monolith, tracker sync, agent PR not merge, defer e-sign / Stripe deposits, Figma deep-link, external API retries, bounded synthetic agent execution, operator-requested draft suggestions, real integrations with no stand-ins).

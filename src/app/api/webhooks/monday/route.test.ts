@@ -48,10 +48,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("POST /api/webhooks/monday", () => {
-  it.each(["development", "test", "production"])(
-    "answers 503 in %s without reading the body while MONDAY_SIGNING_SECRET is not set",
-    async (node) => {
+  it.each([
+    { label: "development", node: "development", vercel: undefined, vercelEnv: undefined },
+    { label: "test", node: "test", vercel: undefined, vercelEnv: undefined },
+    { label: "production", node: "production", vercel: undefined, vercelEnv: undefined },
+    { label: "Vercel Production", node: "production", vercel: "1", vercelEnv: "production" },
+    { label: "a Vercel Preview", node: "development", vercel: "1", vercelEnv: "preview" },
+    { label: "a Vercel Preview with test NODE_ENV", node: "test", vercel: undefined, vercelEnv: "preview" },
+    { label: "Vercel with no tier", node: "development", vercel: "1", vercelEnv: undefined },
+    { label: "Vercel development", node: "development", vercel: undefined, vercelEnv: "development" },
+    { label: "an unset NODE_ENV", node: undefined, vercel: undefined, vercelEnv: undefined },
+    { label: "an unknown NODE_ENV", node: "staging", vercel: undefined, vercelEnv: undefined },
+  ])(
+    "answers 503 in $label without reading the body while MONDAY_SIGNING_SECRET is not set",
+    async ({ node, vercel, vercelEnv }) => {
       vi.stubEnv("NODE_ENV", node);
+      vi.stubEnv("VERCEL", vercel);
+      vi.stubEnv("VERCEL_ENV", vercelEnv);
       vi.stubEnv("MONDAY_API_TOKEN", "test-token");
       vi.stubEnv("MONDAY_BOARD_ID", BOARD_ID);
       const request = post(JSON.stringify(statusChangeEvent()), { authorization: freshToken() });

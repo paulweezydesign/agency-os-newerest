@@ -1,19 +1,43 @@
-# Webhook availability and local fixture safety
+# Webhook safety
 
-The Linear, Monday and Stripe HTTP webhook routes are disabled in every runtime, including development and test. They return `503 {"error":"Live webhooks are not configured"}` before parsing requests, constructing a provider client, or initializing storage. Adding a secret, changing `NODE_ENV`, or supplying a fixture signature or header does not enable them.
+AgencyOS receives three webhooks: Stripe (`/api/webhooks/stripe`), Linear (`/api/webhooks/linear`) and Monday.com (`/api/webhooks/monday`). Each route is off until its signing secret is set, and each one checks the provider's signature over the exact bytes it received before it parses anything or touches the database. [Connecting outside services](integrations.md) says how to set each one up.
 
-## Local fixtures
+## The bar every route meets
 
-Test the synthetic domain handlers directly with injected in-memory dependencies; do not expose a fixture receiver over HTTP. The Linear and Monday fixtures use simplified event formats, and the Stripe fixture signature is not production signature verification. Direct tests cover valid tracker updates and synthetic deposits as well as rejection before storage for invalid inputs. No live delivery or provider authentication is implied.
+1. **Off until configured.** Without its secret the route answers 503 and does not read the body, open the database or build a provider client. `NODE_ENV`, Vercel settings, request headers and test fixtures do not change this.
+2. **Size cap before reading.** The body is read up to a fixed limit (1 MiB for Stripe and Linear, 256 KiB for Monday.com). A larger body gets 413 and is never held in memory in full.
+3. **Signature over the raw bytes.** The signature is checked before any parsing, and a bad, missing or stale signature gets 401.
+4. **One application per event.** A verified event is claimed in a ledger in MongoDB under a key that names the change. For Stripe and Linear the key is built only from signed fields; Monday.com signs no part of the body, so its key comes from the event's own `triggerUuid`, item and column. A finished event is answered 200 `duplicate`. While another delivery holds the claim the route answers 409, so the provider sends it again later. A claim that is not finished within 60 seconds lapses and the next delivery applies the event again, so every effect is written to be safe to repeat.
+5. **No retry storms for events AgencyOS ignores.** Event types and items AgencyOS does not act on are answered 200 `ignored`, so the provider does not keep retrying them.
+6. **A failure while applying releases the claim.** An unexpected error answers 500 and gives the claim up, so the provider's retry can apply the event.
 
-## Before any live webhook integration
+## Responses by route
 
-Keep these deployed routes unavailable until a separately reviewed implementation provides provider-specific verification over the original request bytes, configured server-side secrets, authenticated tenant/account binding, full event-schema handling, replay protection/idempotency, and tests proving invalid events cannot initialize storage or mutate data. In particular, the current deposit fixture does not establish safe handling of repeated real payment events.
+| Response | Stripe | Linear | Monday.com |
+| --- | --- | --- | --- |
+| 503 | `STRIPE_WEBHOOK_SECRET` not set | `LINEAR_WEBHOOK_SECRET` not set | `MONDAY_SIGNING_SECRET` not set, or Monday.com itself (`MONDAY_API_TOKEN`, `MONDAY_BOARD_ID`) not connected |
+| 413 | Body over 1 MiB | Body over 1 MiB | Body over 256 KiB |
+| 401 | `Stripe-Signature` does not match, or its timestamp is more than 5 minutes off | `Linear-Signature` does not match, or `webhookTimestamp` is more than 60 seconds off | The `Authorization` token is missing, not signed with the Signing Secret, expired, or issued for another address |
+| 400 | Signed, but not a Checkout Session event AgencyOS can read | Signed, but not a Linear event AgencyOS can read | Signed, but not a Monday.com event AgencyOS can read |
+| 409 | Another delivery is applying the same event | Another delivery is applying the same change | Another delivery is applying the same change |
+| 200 | `credited`, `already_credited`, `awaiting_payment`, `mismatch`, `unknown_session`, `ignored` or `duplicate` | The change applied, `ignored` or `duplicate` | The URL `challenge` echoed, the change applied, `ignored` or `duplicate` |
 
-No provider settings, signing secrets, endpoint subscriptions, credentials, or deployed services were changed by this guard.
+Details per route:
+
+- **Stripe.** Only `checkout.session.completed` and `checkout.session.async_payment_succeeded` act. A Checkout Session without AgencyOS's metadata (created by something else on the same account) is ignored. A paid session is matched to its stored Deposit request by session id, and the Project is credited only when the amount, currency and metadata match that record. The credit is idempotent on the session id. `unknown_session` releases the claim, so a resend from the Stripe Dashboard can still credit it once the Deposit request exists. The ledger key is the event id, which Stripe signs.
+- **Linear.** Only issue updates for issues linked to a Task act; other events and unlinked issues are ignored. Only fields that changed in Linear are applied, and a Linear state with no AgencyOS equivalent is logged as a conflict. The ledger key is built from the issue id, `createdAt` and a hash of `updatedFrom` (the values the change replaced), because the `Linear-Delivery` header is not signed.
+- **Monday.com.** Monday.com's token covers the address and the time, not the body. So only the status label is taken from the body; the assignee is read again from the item through the Monday.com API. The URL challenge is answered without a token and touches no storage. The token's audience is checked against the `Host` header plus the route path, so a reverse proxy must pass the original `Host`.
+
+## Known gaps
+
+- Linear and Monday.com events have no version watermark: a late retry of an older change can overwrite a newer one.
+- No alert is raised when a paid Checkout Session ends as `mismatch` or `unknown_session`; only Stripe's delivery log shows it.
+- None of the routes has received a real delivery yet. The live checks still to do are listed per service in [Connecting outside services](integrations.md).
 
 ## Focused regression command
 
 ```sh
-npm test -- --run src/app/api/webhooks/webhook-routes.test.ts src/lib/linear/linear-webhook-api.test.ts src/lib/monday-sync/monday-webhook-api.test.ts src/lib/stripe/webhook-api.test.ts
+npx vitest run src/app/api/webhooks src/lib/stripe/webhook-api.test.ts src/lib/stripe/stripe-signature.test.ts src/lib/stripe/deposit-service.test.ts src/lib/linear/linear-webhook-api.test.ts src/lib/linear/linear-webhook-signature.test.ts src/lib/linear/apply-linear-webhook.test.ts src/lib/monday-sync/monday-webhook-api.test.ts src/lib/monday-sync/monday-webhook-signature.test.ts src/lib/monday-sync/apply-monday-webhook.test.ts src/lib/monday-sync/monday-webhook-mongo.test.ts src/lib/stripe/deposit-request-mongoose-repository.test.ts src/lib/projects/mongoose-project-repository.deposits.test.ts src/lib/webhooks
 ```
+
+Set `MONGODB_TEST_URI` to a loopback database whose name contains `test` to also run the MongoDB cases: the event ledger, the Monday.com webhook end to end, the Stripe webhook's credit, the Deposit request store and the Project's once-only credit. Without it those cases are skipped.

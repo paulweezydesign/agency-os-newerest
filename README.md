@@ -4,7 +4,7 @@ Hybrid agency CRM/PM with an internal AI agent workforce (Mastra-in-Next + Mongo
 
 ## Where it stands
 
-A private, single-tenant beta. The operator side stores its core records in MongoDB and sits behind allowlisted GitHub sign-in. Every outside service (email, payments, Slack, GitHub, Linear, Monday, Figma, search) is still an in-memory stand-in, so nothing is sent, charged or opened. `docs/plan.md` lists what is built, what is connected and what is still open.
+A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, OpenAI) has a real adapter but stays disconnected until its server environment variables are set. Until then a requested action fails with a message that names the missing variables, and nothing is sent, charged or opened. None of these adapters has made a live call yet. [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open.
 
 ## Setup
 
@@ -30,20 +30,22 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run test` — Vitest unit/smoke tests
 - `npm run typecheck` — TypeScript
 - `npm run lint` — ESLint
-- `npm run build` — production build
+- `npm run build` — lint, typecheck, tests, then the production build
+- `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
 
 ## Docs
 
 - `CONTEXT.md` — domain glossary
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
+- `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
 - `docs/v1-release-readiness.md` — release evidence and the remaining gates
 - `docs/operator-pilot.md` — the opt-in, no-send operator pilot
 - `.scratch/agencyos-v1/issues/` — tickets
 
 ## Local durable workflow demonstration
 
-See [the repeatable local demo](docs/local-workflow-demo.md) for `npm run demo:workflow`: isolated Mongo, existing local-demo sign-in, synthetic approval/denial and real Mastra resume, with browser and persisted evidence. The older `demo`/`seed` scripts run test stand-ins.
+See [the repeatable local demo](docs/local-workflow-demo.md) for `npm run demo:workflow`: isolated Mongo, existing local-demo sign-in, synthetic approval/denial and real Mastra resume, with browser and persisted evidence.
 
 ## OpenAI synthetic agent run
 

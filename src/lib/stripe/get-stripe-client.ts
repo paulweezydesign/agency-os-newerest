@@ -4,32 +4,21 @@ import {
 } from "@/lib/integrations/registry";
 import type { StripeClient } from "./stripe-client";
 import { createStripeHttpClient } from "./stripe-http-client";
-import { constructStripeWebhookEvent } from "./stripe-signature";
 
 /**
  * Checkout Sessions go through the Stripe adapter once STRIPE_SECRET_KEY and
- * AGENCYOS_APP_URL are set; webhook events are verified once
- * STRIPE_WEBHOOK_SECRET is set. Each half is switched on separately, and until
- * then fails with IntegrationNotConfiguredError and nothing leaves AgencyOS.
+ * AGENCYOS_APP_URL are set. Until then every call fails with
+ * IntegrationNotConfiguredError and nothing leaves AgencyOS. Webhook events
+ * are verified by the route with STRIPE_WEBHOOK_SECRET, not by this client.
  */
 export const getStripeClient = (): StripeClient => {
   const stripe = readIntegration("stripe");
-  const webhook = readIntegration("stripeWebhook");
 
   return {
     createCheckoutSession: stripe.configured
       ? createStripeHttpClient(stripe.values).createCheckoutSession
       : async () => {
           throw notConfiguredError("stripe");
-        },
-    constructWebhookEvent: webhook.configured
-      ? (input) =>
-          constructStripeWebhookEvent({
-            ...input,
-            secret: webhook.values.STRIPE_WEBHOOK_SECRET,
-          })
-      : () => {
-          throw notConfiguredError("stripeWebhook");
         },
   };
 };

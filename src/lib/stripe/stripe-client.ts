@@ -51,10 +51,6 @@ export type StripeClient = {
      */
     idempotencyKey?: string;
   }) => Promise<StripeCheckoutSession>;
-  constructWebhookEvent: (input: {
-    payload: string;
-    signature: string;
-  }) => StripeWebhookEvent;
 };
 
 export type StripeClientErrorDetails = IntegrationErrorDetails & {
