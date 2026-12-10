@@ -1,21 +1,17 @@
+import { connectMongo } from "@/lib/db/mongodb";
 import { getProjectService } from "@/lib/projects/get-project-service";
-import { createInMemoryChangeRequestRepository } from "./change-request-repository";
 import {
   createChangeRequestService,
   type ChangeRequestService,
 } from "./change-request-service";
-
-let shared: ChangeRequestService | null = null;
+import { createMongooseChangeRequestRepository } from "./mongoose-change-request-repository";
 
 export const getChangeRequestService =
   async (): Promise<ChangeRequestService> => {
-    if (shared) {
-      return shared;
-    }
+    await connectMongo();
     const projects = await getProjectService();
-    shared = createChangeRequestService({
-      changeRequests: createInMemoryChangeRequestRepository(),
+    return createChangeRequestService({
+      changeRequests: createMongooseChangeRequestRepository(),
       projects,
     });
-    return shared;
   };
