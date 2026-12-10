@@ -16,6 +16,10 @@
 - After the claim: a failure with `outcome: "not_performed"` is recorded as `failed` with the provider's explanation, and the API says nothing left AgencyOS and the action can be requested again. Anything else is `unknown` and needs reconciliation, as today.
 - The Slack notice uses `getSlackNotifier`.
 - The demo effect runner becomes a test double in `effects.fake.ts`.
+- Notes from the adapter reviews:
+  - The Resend adapter refuses recipients the old fake accepted (a display name such as `Lead <lead@client.test>`, several addresses, control characters). The pre-claim check must apply the same rule, ideally by reusing the adapter's own check, so such a gate is refused with 400 before it is claimed instead of failing after.
+  - `sendEmail` takes `idempotencyKey`; Stripe's `createCheckoutSession` does too. Pass `policy-gate/<gateId>` to both.
+  - `integrationRequest` now reports a retried write as `unknown` once any attempt may have gone out, so trust the error's `outcome`.
 
 - [ ] Approving with the provider not connected: 409, gate pending, no decision recorded, no action log, no provider factory called
 - [ ] Approving with the provider connected: one provider call carrying the gate's idempotency key; the gate shows `succeeded` and the provider reference

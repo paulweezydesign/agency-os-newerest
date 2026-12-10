@@ -131,6 +131,50 @@ describe("integrationRequest", () => {
     expect(scripted.requests.every((request) => request.headers["idempotency-key"] === "policy-gate/1")).toBe(true);
   });
 
+  it("keeps a retried write unknown once any attempt may have been carried out", async () => {
+    const scripted = createScriptedFetch([
+      new TypeError("fetch failed"),
+      { status: 429 },
+      { status: 422, json: { message: "Idempotency key reused with a different body" } },
+    ]);
+
+    const error = await capture(
+      integrationRequest({
+        service: "stripe",
+        method: "POST",
+        url: "https://api.example.test/v1/checkout/sessions",
+        headers: { "idempotency-key": "policy-gate/1" },
+        retry: "safe",
+        describeFailure: (response) => readString(response.json, "message"),
+        fetch: scripted.fetch,
+        sleep: noSleep,
+      }),
+    );
+
+    expect(scripted.requests).toHaveLength(3);
+    expect(error.status).toBe(422);
+    expect(error.outcome).toBe("unknown");
+  });
+
+  it("reports a retried write as not performed when every attempt was refused", async () => {
+    const scripted = createScriptedFetch([{ status: 429 }, { status: 429 }, { status: 429 }]);
+
+    const error = await capture(
+      integrationRequest({
+        service: "stripe",
+        method: "POST",
+        url: "https://api.example.test/v1/checkout/sessions",
+        headers: { "idempotency-key": "policy-gate/2" },
+        retry: "safe",
+        fetch: scripted.fetch,
+        sleep: noSleep,
+      }),
+    );
+
+    expect(scripted.requests).toHaveLength(3);
+    expect(error.outcome).toBe("not_performed");
+  });
+
   it("retries reads on 429, 5xx and transport failures, then gives up", async () => {
     const scripted = createScriptedFetch([
       { status: 429 },

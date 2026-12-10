@@ -97,11 +97,19 @@ export const integrationRequest = async (
   const doFetch: IntegrationFetch = options.fetch ?? fetch;
   const secrets = options.secrets ?? [];
 
+  // Once one attempt may have been carried out, a later refusal does not undo
+  // it: every error after that reports the outcome as unknown.
+  let mayHaveActed = false;
+
   const fail = (message: string, details: IntegrationErrorDetails) => {
     const clean = sanitizeProviderText(message, secrets);
+    if (details.outcome === "unknown") mayHaveActed = true;
+    const settled: IntegrationErrorDetails = mayHaveActed
+      ? { ...details, outcome: "unknown" }
+      : details;
     return options.createError
-      ? options.createError(clean, details)
-      : new IntegrationError(options.service, clean, details);
+      ? options.createError(clean, settled)
+      : new IntegrationError(options.service, clean, settled);
   };
 
   const attempt = async (): Promise<IntegrationResponse> => {
