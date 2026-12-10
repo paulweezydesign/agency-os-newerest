@@ -3,6 +3,11 @@ export type RetryOptions = {
   timeoutMs?: number;
   baseDelayMs?: number;
   shouldRetry?: (error: unknown) => boolean;
+  /**
+   * Overrides the backoff for one failure, e.g. to honour a provider's
+   * Retry-After. Return undefined to use exponential backoff.
+   */
+  delayMs?: (error: unknown, attempt: number) => number | undefined;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 };
@@ -25,18 +30,24 @@ const withTimeout = async <T>(
   now: () => number,
 ): Promise<T> => {
   const started = now();
-  return Promise.race([
-    operation(),
-    new Promise<never>((_, reject) => {
-      setTimeout(() => {
-        reject(
-          new TimeoutError(
-            `Operation timed out after ${timeoutMs}ms (started ${started})`,
-          ),
-        );
-      }, timeoutMs);
-    }),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new TimeoutError(
+              `Operation timed out after ${timeoutMs}ms (started ${started})`,
+            ),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    // A settled attempt must not leave its deadline timer holding the process open.
+    if (timer) clearTimeout(timer);
+  }
 };
 
 /** Retry transient external API failures with exponential backoff + timeout. */
@@ -65,7 +76,7 @@ export const withRetry = async <T>(
       if (attempt >= retries || !shouldRetry(error)) {
         throw error;
       }
-      await sleep(baseDelayMs * 2 ** attempt);
+      await sleep(options.delayMs?.(error, attempt) ?? baseDelayMs * 2 ** attempt);
     }
   }
 

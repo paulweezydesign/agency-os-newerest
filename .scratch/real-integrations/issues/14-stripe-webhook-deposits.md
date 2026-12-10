@@ -1,0 +1,21 @@
+# 14 — Stripe webhook and Deposit records
+
+**What to build:** The Stripe webhook route verifies, de-duplicates and credits a paid Deposit exactly once. It meets the bar in `docs/webhook-safety.md`.
+
+**Blocked by:** 13 — Policy gate effects
+
+**Status:** ready-for-agent
+
+**Owns:** `src/app/api/webhooks/stripe/`, `src/lib/stripe/webhook-api.ts`, `webhook-api.test.ts`, `src/lib/webhooks/` (all files), the deposit methods in `src/lib/projects/` and their tests, and `applyCheckoutCompleted` in `src/lib/stripe/deposit-service.ts`.
+
+- 503 when `STRIPE_WEBHOOK_SECRET` is not set, before reading the body. A missing or bad signature is refused before anything is parsed or stored.
+- A webhook event ledger in `src/lib/webhooks/`: a port with an in-memory implementation beside it and a Mongoose implementation with a unique index on provider and event id. A finished event that arrives again is acknowledged and changes nothing; an event that was started but not finished is applied again.
+- A paid Checkout Session is matched to the Deposit request AgencyOS stored when it created the session. Tenant, Project and amount come from that record, not from the event. An unknown session or a mismatched amount credits nothing.
+- Crediting the Project is one atomic update that is idempotent on the session id. Read-then-write of `depositTotal` goes away.
+- Event types AgencyOS does not act on are acknowledged with 200 so Stripe stops retrying them.
+
+- [ ] The same paid event delivered three times credits the Project once
+- [ ] Two deliveries racing each other credit the Project once
+- [ ] An event for a session AgencyOS did not create changes nothing
+- [ ] Invalid events never initialise storage
+- [ ] Own tests, `npx tsc --noEmit` and `npx eslint` on the owned files pass

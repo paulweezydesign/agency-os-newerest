@@ -49,4 +49,36 @@ describe("withRetry", () => {
       }),
     ).rejects.toBeInstanceOf(TimeoutError);
   });
+
+  it("uses a caller-supplied delay for one failure instead of backoff", async () => {
+    const waits: number[] = [];
+    let calls = 0;
+    await withRetry(
+      async () => {
+        calls += 1;
+        if (calls < 3) throw new Error("rate limit");
+        return "ok";
+      },
+      {
+        retries: 2,
+        baseDelayMs: 50,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+        delayMs: (_error, attempt) => (attempt === 0 ? 1_500 : undefined),
+      },
+    );
+
+    expect(waits).toEqual([1_500, 100]);
+  });
+
+  it("clears its deadline timer once the attempt settles", async () => {
+    vi.useFakeTimers();
+    try {
+      await withRetry(async () => "ok", { timeoutMs: 60_000, retries: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
