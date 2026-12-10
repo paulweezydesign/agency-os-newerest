@@ -4,7 +4,7 @@ import {
   ProjectNotFoundError,
   type ProjectService,
 } from "@/lib/projects/project-service";
-import type { StripeCheckoutSession, StripeClient } from "./stripe-client";
+import { depositAmountSchema } from "./deposit-request-schemas";
 
 export type DepositService = {
   requestDeposit: (input: {
@@ -33,9 +33,7 @@ export const createDepositService = (deps: {
     requestedBy,
     correlationId,
   }) => {
-    if (!(amount > 0)) {
-      throw new Error("Deposit amount must be positive");
-    }
+    depositAmountSchema.parse(amount);
 
     const project = await deps.projects.get(tenantId, projectId);
     if (!project) {
@@ -70,49 +68,22 @@ export const createDepositService = (deps: {
   },
 });
 
+/** The Deposit an approved `invoice_or_deposit` gate asks for. Throws with the reason it cannot be charged. */
 export const readDepositEffectPayload = ({
   payload,
   projectId: gateProjectId,
 }: { payload: Record<string, unknown>; projectId?: string }) => {
-  const amount = payload.amount;
   const projectId = gateProjectId ?? (typeof payload.projectId === "string" ? payload.projectId : undefined);
-  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || !projectId) {
-    throw new Error("invoice_or_deposit requires amount and projectId");
+  if (!projectId) {
+    throw new Error("The Deposit names no Project.");
   }
-  return { amount, projectId, currency: typeof payload.currency === "string" ? payload.currency : "usd" };
-};
-
-export const createStripeAwareEffectRunner = (deps: {
-  base: (
-    input: {
-      actionType: "client_email" | "sow_send" | "invoice_or_deposit";
-      payload: Record<string, unknown>;
-      projectId?: string;
-      tenantId: string;
-    },
-  ) => Promise<unknown>;
-  stripe: StripeClient;
-  sessionsByGate?: Map<string, StripeCheckoutSession>;
-}): ((input: {
-  actionType: "client_email" | "sow_send" | "invoice_or_deposit";
-  payload: Record<string, unknown>;
-  projectId?: string;
-  tenantId: string;
-}) => Promise<unknown>) => {
-  return async (args) => {
-    if (args.actionType === "invoice_or_deposit") {
-      const session = await deps.stripe.createCheckoutSession({
-        tenantId: args.tenantId,
-        ...readDepositEffectPayload(args),
-      });
-
-      return {
-        effectRan: true,
-        kind: "invoice_or_deposit",
-        session,
-      };
-    }
-
-    return deps.base(args);
-  };
+  const amount = depositAmountSchema.safeParse(payload.amount);
+  if (!amount.success) {
+    throw new Error("The Deposit amount must be a positive number of dollars in whole cents.");
+  }
+  if (payload.currency !== undefined &&
+    (typeof payload.currency !== "string" || payload.currency.toLowerCase() !== "usd")) {
+    throw new Error("Deposits are collected in US dollars only.");
+  }
+  return { amount: amount.data, projectId, currency: "usd" as const };
 };

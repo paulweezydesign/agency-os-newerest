@@ -1,0 +1,422 @@
+import { describe, expect, it, vi } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import type { AuthSession } from "@/lib/auth/session-context";
+import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
+import { createResendHttpClient } from "@/lib/email/resend-http-client";
+import type { EnvSource } from "@/lib/integrations/registry";
+import {
+  createScriptedFetch,
+  type ScriptedStep,
+} from "@/lib/integrations/testing/scripted-fetch";
+import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifact-repository";
+import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
+import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
+import { createStripeHttpClient } from "@/lib/stripe/stripe-http-client";
+import { createPolicyGateEffects } from "./effects";
+import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
+import { createPolicyGateService } from "./policy-gate-service";
+import { handleDecidePolicyGate } from "./policy-gates-api";
+import type { PolicyGateActionType } from "./schemas";
+
+const TENANT = "tenant-a";
+const RESEND_ENV = {
+  RESEND_API_KEY: "test-token",
+  AGENCYOS_EMAIL_FROM: "studio@example.test",
+};
+const STRIPE_ENV = {
+  STRIPE_SECRET_KEY: "test-token",
+  AGENCYOS_APP_URL: "https://agencyos.example.test",
+};
+const CONNECTED: EnvSource = { ...RESEND_ENV, ...STRIPE_ENV };
+
+const operator: AuthSession = {
+  user: { id: "operator-1", role: "agent-operator", tenantId: TENANT },
+};
+
+// The "Response" example of Send Email: https://resend.com/docs/api-reference/emails/send-email
+const RESEND_SENT = { status: 200, json: { id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" } };
+
+// Resend's error body: https://resend.com/docs/api-reference/errors
+const resendError = (statusCode: number, name: string, message: string) => ({
+  status: statusCode,
+  json: { statusCode, name, message },
+});
+
+const SESSION_ID = "cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u";
+const SESSION_URL = `https://checkout.stripe.com/c/pay/${SESSION_ID}`;
+
+// Trimmed from the "Response" example of Create a Checkout Session:
+// https://docs.stripe.com/api/checkout/sessions/create
+const checkoutSession = (amountTotal: number) => ({
+  status: 200,
+  json: {
+    id: SESSION_ID,
+    object: "checkout.session",
+    amount_total: amountTotal,
+    currency: "usd",
+    mode: "payment",
+    payment_status: "unpaid",
+    status: "open",
+    url: SESSION_URL,
+  },
+});
+
+const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: EnvSource } = {}) => {
+  const scripted = createScriptedFetch(steps);
+  const http = { fetch: scripted.fetch, sleep: async () => {} };
+  const resend = vi.fn(() => createResendHttpClient(RESEND_ENV, http));
+  const stripe = vi.fn(() => createStripeHttpClient(STRIPE_ENV, http));
+  const gates = createInMemoryPolicyGateRepository();
+  const actionLogs = createInMemoryAgentActionLogRepository();
+  const clients = createInMemoryClientRepository();
+  const projects = createInMemoryProjectRepository();
+  const artifacts = createInMemoryArtifactRepository();
+  const depositRequests = createInMemoryDepositRequestRepository();
+  const effects = createPolicyGateEffects({
+    resend, stripe, artifacts, projects, clients, depositRequests, env,
+  });
+  const service = createPolicyGateService(gates, actionLogs, effects.run, undefined, effects.prepare);
+
+  const request = (actionType: PolicyGateActionType, payload: Record<string, unknown>, projectId?: string) =>
+    service.request({ tenantId: TENANT, actionType, payload, projectId,
+      requestedBy: "operator", correlationId: `corr-${actionType}` });
+  const approve = (gateId: string) =>
+    handleDecidePolicyGate({ session: operator, service, gateId, body: { decision: "approve" } });
+  const decisionLogs = async (correlationId: string) =>
+    (await actionLogs.listByCorrelationId(TENANT, correlationId))
+      .filter((log) => log.toolName !== "policyGates.request");
+
+  const createProject = async (contactEmail?: string) => {
+    const client = await clients.create({ tenantId: TENANT, name: "Client Co", contactEmail });
+    return projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 5000, timelineStart: "2026-01-01", timelineEnd: "2026-06-01" });
+  };
+
+  return { scripted, resend, stripe, gates, clients, artifacts, depositRequests, request, approve,
+    decisionLogs, createProject };
+};
+
+const email = { to: "lead@client.test", subject: "Kickoff", body: "Hello from the studio." };
+
+describe("client_email effect", () => {
+  it("sends once through Resend with the gate's idempotency key and stores the email id", async () => {
+    const { scripted, gates, request, approve, decisionLogs } = setup({ steps: [RESEND_SENT] });
+    const gate = await request("client_email", email);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 200, body: { status: "approved", effectRan: true,
+      effectStatus: "succeeded", effectReference: { provider: "resend", id: RESEND_SENT.json.id } } });
+    expect(scripted.requests).toHaveLength(1);
+    expect(scripted.requests[0]).toMatchObject({
+      method: "POST",
+      url: "https://api.resend.com/emails",
+      headers: { "idempotency-key": `policy-gate/${gate.id}` },
+      json: { to: ["lead@client.test"], subject: "Kickoff", text: "Hello from the studio." },
+    });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({
+      effectReference: { provider: "resend", id: RESEND_SENT.json.id } });
+    expect(await decisionLogs(gate.correlationId)).toEqual([
+      expect.objectContaining({ toolName: "policyGates.approve", status: "success" }),
+    ]);
+  });
+
+  it("refuses with 409 while Resend is not connected and records nothing", async () => {
+    const { scripted, resend, stripe, gates, request, approve, decisionLogs } = setup({ env: {} });
+    const gate = await request("client_email", email);
+
+    const result = await approve(gate.id);
+
+    expect(result.status).toBe(409);
+    expect("error" in result.body && result.body.error).toBe(
+      "Approval not recorded. Email delivery (Resend) is not connected. Set RESEND_API_KEY, AGENCYOS_EMAIL_FROM in the server environment.",
+    );
+    const stored = await gates.getByTenantAndId(TENANT, gate.id);
+    expect(stored).toMatchObject({ status: "pending", effectRan: false, effectStatus: "idle" });
+    expect(stored?.decidedBy).toBeUndefined();
+    expect(stored?.decidedAt).toBeUndefined();
+    expect(await decisionLogs(gate.correlationId)).toEqual([]);
+    expect(resend).not.toHaveBeenCalled();
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it.each([
+    "Lead <lead@client.test>",
+    "lead@client.test, other@client.test",
+    "lead@client.test\r\nBcc: other@client.test",
+    "not-an-address",
+  ])("refuses the recipient %j with 400 before the claim", async (to) => {
+    const { scripted, resend, gates, request, approve, decisionLogs } = setup();
+    const gate = await request("client_email", { ...email, to });
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 400, body: { error: expect.stringContaining("one email address") } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await decisionLogs(gate.correlationId)).toEqual([]);
+    expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  // The pre-claim check copies the adapter's rule; this keeps the two from drifting apart.
+  it.each([
+    { label: "a plain address", to: "lead@client.test" },
+    { label: "a padded address", to: " lead@client.test " },
+    { label: "a display name", to: "Lead <lead@client.test>" },
+    { label: "two addresses", to: "lead@client.test; other@client.test" },
+    { label: "a doubled @", to: "lead@@client.test" },
+    { label: "a domain without a dot", to: "lead@client" },
+    { label: "a 320-character address", to: `${"a".repeat(308)}@client.test` },
+    { label: "a 321-character address", to: `${"a".repeat(309)}@client.test` },
+  ])("refuses $label before the claim exactly when the Resend adapter would", async ({ to }) => {
+    const probe = createScriptedFetch([RESEND_SENT]);
+    const adapterAccepts = await createResendHttpClient(RESEND_ENV, { fetch: probe.fetch })
+      .sendEmail({ ...email, to }).then(() => true, () => false);
+    const { request, approve } = setup({ steps: [RESEND_SENT] });
+    const gate = await request("client_email", { ...email, to });
+
+    expect((await approve(gate.id)).status).toBe(adapterAccepts ? 200 : 400);
+  });
+
+  it("records a Resend refusal as failed with Resend's explanation", async () => {
+    const { scripted, gates, request, approve, decisionLogs } = setup({
+      steps: [resendError(422, "validation_error", "The domain example.test is not verified.")],
+    });
+    const gate = await request("client_email", email);
+
+    const result = await approve(gate.id);
+
+    expect(result.status).toBe(502);
+    expect("error" in result.body && result.body.error).toMatch(
+      /^Nothing left AgencyOS\. .*The domain example\.test is not verified\. The action can be requested again\.$/,
+    );
+    const stored = await gates.getByTenantAndId(TENANT, gate.id);
+    expect(stored).toMatchObject({ status: "approved", effectRan: false, effectStatus: "failed",
+      effectError: expect.stringContaining("is not verified") });
+    expect(stored?.effectReference).toBeUndefined();
+    expect(await decisionLogs(gate.correlationId)).toEqual([
+      expect.objectContaining({ status: "error", output: expect.objectContaining({ effectStatus: "failed" }) }),
+    ]);
+    expect(await approve(gate.id)).toMatchObject({ status: 409 });
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it("records a lost response as unknown and never sends again", async () => {
+    const lost = () => new TypeError("socket hang up");
+    const { scripted, gates, request, approve } = setup({ steps: [lost(), lost(), lost()] });
+    const gate = await request("client_email", email);
+
+    const result = await approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({
+      status: "approved", effectRan: false, effectStatus: "unknown",
+      effectError: expect.stringContaining("could not be reached") });
+    expect(await approve(gate.id)).toMatchObject({ status: 409 });
+    // integrationRequest retried the keyed write itself; every attempt carried the same key.
+    expect(new Set(scripted.requests.map((sent) => sent.headers["idempotency-key"])))
+      .toEqual(new Set([`policy-gate/${gate.id}`]));
+  });
+
+  it("makes one provider call for two concurrent approvals", async () => {
+    const { scripted, request, approve } = setup({ steps: [RESEND_SENT] });
+    const gate = await request("client_email", email);
+
+    const results = await Promise.all([approve(gate.id), approve(gate.id)]);
+
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it("approves a dry-run gate without checking or contacting a provider", async () => {
+    const { resend, gates, approve } = setup({ env: {} });
+    const gate = await gates.create({ tenantId: TENANT, actionType: "client_email",
+      payload: { to: "lead@example.test" }, requestedBy: "operator", correlationId: "dry", dryRun: true });
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 200, body: { effectRan: true, effectReceipt: { mode: "dry-run" } } });
+    expect(resend).not.toHaveBeenCalled();
+  });
+});
+
+describe("sow_send effect", () => {
+  it("emails the SOW to the Client's contact email", async () => {
+    const { scripted, artifacts, request, approve, createProject } = setup({ steps: [RESEND_SENT] });
+    const project = await createProject("owner@client.test");
+    const sow = await artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
+      title: "Website rebuild", body: "Scope, timeline and price." });
+    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id, title: sow.title }, project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 200, body: { effectStatus: "succeeded",
+      effectReference: { provider: "resend", id: RESEND_SENT.json.id } } });
+    expect(scripted.requests).toHaveLength(1);
+    expect(scripted.requests[0]).toMatchObject({
+      headers: { "idempotency-key": `policy-gate/${gate.id}` },
+      json: { to: ["owner@client.test"], subject: "Statement of work: Website rebuild",
+        text: "Scope, timeline and price." },
+    });
+  });
+
+  it.each([
+    { label: "the artifact is missing", contactEmail: "owner@client.test", artifact: "missing" },
+    { label: "the artifact is not a SOW", contactEmail: "owner@client.test", artifact: "brief" },
+    { label: "the Client has no contact email", contactEmail: undefined, artifact: "sow" },
+  ] as const)("refuses with 400 before the claim when $label", async ({ contactEmail, artifact }) => {
+    const { scripted, resend, gates, artifacts, request, approve, createProject } = setup();
+    const project = await createProject(contactEmail);
+    const artifactId = artifact === "missing" ? "no-such-artifact" : (await artifacts.create({
+      tenantId: TENANT, projectId: project.id, kind: artifact, title: "Doc", body: "Body" })).id;
+    const gate = await request("sow_send", { artifactId, projectId: project.id }, project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result.status).toBe(400);
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("refuses with 400 before the claim when the SOW belongs to another Project", async () => {
+    const { scripted, resend, gates, artifacts, request, approve, createProject } = setup();
+    const project = await createProject("owner@client.test");
+    const other = await createProject("other@client.test");
+    const sow = await artifacts.create({ tenantId: TENANT, projectId: other.id, kind: "sow",
+      title: "Other rebuild", body: "Another Project's scope." });
+    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("The SOW artifact no longer exists on this Project.") } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("records failed, with nothing sent, when the contact email is removed after the check", async () => {
+    const { scripted, resend, gates, clients, artifacts, request, approve, createProject } = setup();
+    const project = await createProject("owner@client.test");
+    const sow = await artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
+      title: "Website rebuild", body: "Scope, timeline and price." });
+    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id);
+    const client = (await clients.getByTenantAndId(TENANT, project.clientId))!;
+    // The check before the claim still sees the address; the send after it no longer does.
+    vi.spyOn(clients, "getByTenantAndId")
+      .mockResolvedValueOnce(client)
+      .mockResolvedValueOnce({ ...client, contactEmail: undefined });
+
+    const result = await approve(gate.id);
+
+    expect(result).toEqual({ status: 502, body: { error:
+      "Nothing left AgencyOS. The Project's Client has no contact email. The action can be requested again." } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "approved", effectRan: false,
+      effectStatus: "failed", effectError: "The Project's Client has no contact email." });
+    expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+});
+
+describe("invoice_or_deposit effect", () => {
+  const depositPayload = (projectId: string) => ({ kind: "deposit", amount: 1250.5, projectId, currency: "usd" });
+
+  it("creates one Checkout Session with the gate's key and stores an open Deposit request", async () => {
+    const { scripted, depositRequests, request, approve, createProject } = setup({
+      steps: [checkoutSession(125050)],
+    });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 200, body: { effectStatus: "succeeded",
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL } } });
+    expect(scripted.requests).toHaveLength(1);
+    const sent = scripted.requests[0]!;
+    expect(sent).toMatchObject({ method: "POST", url: "https://api.stripe.com/v1/checkout/sessions",
+      headers: { "idempotency-key": `policy-gate/${gate.id}` } });
+    const form = new URLSearchParams(sent.body);
+    expect(form.get("line_items[0][price_data][unit_amount]")).toBe("125050");
+    expect(form.get("metadata[gateId]")).toBe(gate.id);
+    expect(form.get("metadata[tenantId]")).toBe(TENANT);
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([
+      expect.objectContaining({ tenantId: TENANT, projectId: project.id, gateId: gate.id,
+        sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open" }),
+    ]);
+  });
+
+  it("refuses with 409 while Stripe is not connected", async () => {
+    const { scripted, stripe, gates, request, approve, createProject } = setup({ env: RESEND_ENV });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 409,
+      body: { error: expect.stringContaining("STRIPE_SECRET_KEY, AGENCYOS_APP_URL (or AUTH_URL)") } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending" });
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { label: "no amount", payload: {} },
+    { label: "a fraction of a cent", payload: { amount: 10.005 } },
+    { label: "another currency", payload: { amount: 100, currency: "eur" } },
+  ])("refuses a Deposit with $label with 400 before the claim", async ({ payload }) => {
+    const { stripe, gates, request, approve, createProject } = setup();
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", { ...payload, projectId: project.id }, project.id);
+
+    expect((await approve(gate.id)).status).toBe(400);
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending" });
+    expect(stripe).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Deposit for a Project that does not exist with 400 before the claim", async () => {
+    const { scripted, stripe, gates, depositRequests, request, approve } = setup();
+    const gate = await request("invoice_or_deposit", depositPayload("no-such-project"), "no-such-project");
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("The Project no longer exists.") } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await depositRequests.listByProject(TENANT, "no-such-project")).toEqual([]);
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("records a Stripe refusal as failed and stores no Deposit request", async () => {
+    const { gates, depositRequests, request, approve, createProject } = setup({
+      steps: [{ status: 400, json: { error: { type: "invalid_request_error", message: "Not a valid URL" } } }],
+    });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 502, body: { error: expect.stringContaining("Not a valid URL") } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "failed", effectRan: false });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+  });
+
+  it("leaves the gate unknown, with the session id, when the Deposit request cannot be stored", async () => {
+    const { gates, depositRequests, request, approve, createProject } = setup({
+      steps: [checkoutSession(125050)],
+    });
+    vi.spyOn(depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result.status).toBe(503);
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({
+      effectStatus: "unknown", effectRan: false, effectError: "effect_completion_unconfirmed",
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL } });
+  });
+});

@@ -3,7 +3,7 @@ import type {
   PolicyGateRepository,
 } from "./policy-gate-repository";
 import { getPolicyGateModel } from "./policy-gate-model";
-import type { PolicyGate } from "./schemas";
+import { policyGateEffectReferenceSchema, type PolicyGate } from "./schemas";
 
 const toPolicyGate = (doc: {
   _id: { toString: () => string };
@@ -23,6 +23,7 @@ const toPolicyGate = (doc: {
   effectStatus?: string | null;
   effectError?: string | null;
   effectReceipt?: PolicyGate["effectReceipt"] | null;
+  effectReference?: unknown;
   createdAt: Date;
   decidedAt?: Date | null;
 }): PolicyGate => ({
@@ -43,6 +44,7 @@ const toPolicyGate = (doc: {
   effectStatus: (doc.effectStatus ?? (doc.effectRan ? "succeeded" : "idle")) as PolicyGate["effectStatus"],
   effectError: doc.effectError ?? undefined,
   effectReceipt: doc.effectReceipt ?? undefined,
+  effectReference: policyGateEffectReferenceSchema.safeParse(doc.effectReference).data,
   createdAt: doc.createdAt.toISOString(),
   decidedAt: doc.decidedAt?.toISOString(),
 });
@@ -135,20 +137,20 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
     ).exec();
     return doc ? toPolicyGate(doc) : null;
   },
-  completeEffect: async (tenantId, id) => {
+  completeEffect: async (tenantId, id, effectReference) => {
     if (!id.match(/^[a-f\d]{24}$/i)) return null;
     const doc = await getPolicyGateModel().findOneAndUpdate(
       { _id: id, tenantId, status: "approved", effectStatus: "running", effectRan: false },
-      { $set: { effectRan: true, effectStatus: "succeeded" } },
+      { $set: { effectRan: true, effectStatus: "succeeded", ...(effectReference ? { effectReference } : {}) } },
       { new: true },
     ).exec();
     return doc ? toPolicyGate(doc) : null;
   },
-  failEffect: async (tenantId, id, status, errorCode) => {
+  failEffect: async (tenantId, id, status, error, effectReference) => {
     if (!id.match(/^[a-f\d]{24}$/i)) return;
     await getPolicyGateModel().updateOne(
       { _id: id, tenantId, status: "approved", effectRan: false },
-      { $set: { effectStatus: status, effectError: errorCode } },
+      { $set: { effectStatus: status, effectError: error, ...(effectReference ? { effectReference } : {}) } },
     ).exec();
   },
 });

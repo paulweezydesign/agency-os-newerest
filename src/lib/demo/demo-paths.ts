@@ -7,7 +7,7 @@ import { createClientService } from "@/lib/clients/client-service";
 import {
   createDemoEffectRunner,
   createDemoEffectStore,
-} from "@/lib/policy-gates/demo-effects";
+} from "@/lib/policy-gates/effects.fake";
 import { createInMemoryPolicyGateRepository } from "@/lib/policy-gates/policy-gate-repository";
 import { createPolicyGateService } from "@/lib/policy-gates/policy-gate-service";
 import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifact-repository";

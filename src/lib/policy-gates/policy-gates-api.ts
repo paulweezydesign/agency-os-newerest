@@ -5,6 +5,8 @@ import type { AuthSession } from "@/lib/auth/session-context";
 import {
   HistoricalPolicyGateError,
   InvalidPolicyGateEffectError,
+  PolicyGateEffectFailedError,
+  PolicyGateNotConnectedError,
   PolicyGateNotFoundError,
   PolicyGateNotPendingError,
   PolicyGateExecutionError,
@@ -21,7 +23,7 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403 | 404 | 409 | 503; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 409 | 502 | 503; body: ErrorBody };
 
 type HandlerDeps = {
   session: AuthSession;
@@ -195,6 +197,12 @@ export const handleDecidePolicyGate = async ({
     }
     if (error instanceof InvalidPolicyGateEffectError) {
       return { status: 400, body: { error: error.message } };
+    }
+    if (error instanceof PolicyGateNotConnectedError) {
+      return { status: 409, body: { error: error.message } };
+    }
+    if (error instanceof PolicyGateEffectFailedError) {
+      return { status: 502, body: { error: error.message } };
     }
     if (error instanceof PolicyGateExecutionError) {
       return { status: 503, body: { error: error.message } };

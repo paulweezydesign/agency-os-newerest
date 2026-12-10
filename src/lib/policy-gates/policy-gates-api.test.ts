@@ -4,7 +4,7 @@ import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/
 import {
   createDemoEffectRunner,
   createDemoEffectStore,
-} from "./demo-effects";
+} from "./effects.fake";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import { createPolicyGateService } from "./policy-gate-service";
 import {

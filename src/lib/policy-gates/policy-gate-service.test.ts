@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { IntegrationError } from "@/lib/integrations/errors";
+import { notConfiguredError } from "@/lib/integrations/registry";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
-import { createPolicyGateService } from "./policy-gate-service";
+import {
+  createPolicyGateService,
+  PolicyGateNotConnectedError,
+} from "./policy-gate-service";
 
 const createService = () => {
   const repository = createInMemoryPolicyGateRepository();
@@ -252,5 +257,98 @@ describe("createPolicyGateService", () => {
       .toMatchObject({ decisionCorrelationId: "corr-approve" });
     expect(denyLogs.find((log) => log.toolName === "policyGates.deny")?.input)
       .toMatchObject({ decisionCorrelationId: "corr-deny" });
+  });
+
+  describe("live effects", () => {
+    const liveSetup = (runEffect = vi.fn(async (): Promise<unknown> => undefined),
+      prepareEffect = vi.fn(async () => {})) => {
+      const repository = createInMemoryPolicyGateRepository();
+      const actionLogs = createInMemoryAgentActionLogRepository();
+      const notifier = { notifyPolicyGate: vi.fn(async () => {}) };
+      const service = createPolicyGateService(repository, actionLogs, runEffect, notifier, prepareEffect);
+      const request = () => service.request({ tenantId: "tenant-a", actionType: "client_email",
+        payload: { to: "lead@example.test" }, requestedBy: "operator", correlationId: "live" });
+      const decide = (gateId: string) => ({ tenantId: "tenant-a", gateId,
+        decidedBy: "operator", correlationId: "live-decision" });
+      return { repository, actionLogs, notifier, service, request, decide, runEffect, prepareEffect };
+    };
+
+    it("passes the gate id and correlation id to the runner and stores its reference", async () => {
+      const runEffect = vi.fn(async () => ({ provider: "resend", id: "email-1" }));
+      const { service, request, decide, prepareEffect } = liveSetup(runEffect);
+      const gate = await request();
+
+      const approved = await service.approve(decide(gate.id));
+
+      expect(prepareEffect).toHaveBeenCalledWith(expect.objectContaining({ gateId: gate.id, correlationId: "live" }));
+      expect(runEffect).toHaveBeenCalledWith(expect.objectContaining({ gateId: gate.id, correlationId: "live" }));
+      expect(approved).toMatchObject({ effectStatus: "succeeded",
+        effectReference: { provider: "resend", id: "email-1" } });
+    });
+
+    it("leaves the gate pending, unlogged and unrun when preparation refuses", async () => {
+      const prepareEffect = vi.fn(async () => {
+        throw new PolicyGateNotConnectedError(notConfiguredError("resend", {}));
+      });
+      const { repository, actionLogs, notifier, service, request, decide, runEffect } =
+        liveSetup(undefined, prepareEffect);
+      const gate = await request();
+      notifier.notifyPolicyGate.mockClear();
+
+      await expect(service.approve(decide(gate.id))).rejects.toThrow("RESEND_API_KEY");
+
+      expect(await repository.getByTenantAndId("tenant-a", gate.id))
+        .toMatchObject({ status: "pending", effectStatus: "idle" });
+      expect((await actionLogs.listByCorrelationId("tenant-a", "live")).map((log) => log.toolName))
+        .toEqual(["policyGates.request"]);
+      expect(runEffect).not.toHaveBeenCalled();
+      expect(notifier.notifyPolicyGate).not.toHaveBeenCalled();
+      expect(await service.deny(decide(gate.id))).toMatchObject({ status: "denied" });
+    });
+
+    it("records a refusal that never left AgencyOS as failed with its reason", async () => {
+      const runEffect = vi.fn(async () => {
+        throw new IntegrationError("resend", "Resend refused the sender", { outcome: "not_performed", status: 403 });
+      });
+      const { repository, service, request, decide } = liveSetup(runEffect);
+      const gate = await request();
+
+      await expect(service.approve(decide(gate.id))).rejects.toThrow(
+        "Nothing left AgencyOS. Resend refused the sender. The action can be requested again.");
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toMatchObject({
+        status: "approved", effectRan: false, effectStatus: "failed", effectError: "Resend refused the sender" });
+      await expect(service.approve(decide(gate.id))).rejects.toThrow(/already approved/);
+      expect(runEffect).toHaveBeenCalledTimes(1);
+    });
+
+    it("records an ambiguous provider failure as unknown", async () => {
+      const runEffect = vi.fn(async () => {
+        throw new IntegrationError("resend", "Resend did not answer within 10000ms", { outcome: "unknown" });
+      });
+      const { repository, service, request, decide } = liveSetup(runEffect);
+      const gate = await request();
+
+      await expect(service.approve(decide(gate.id))).rejects.toThrow("manual reconciliation");
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toMatchObject({
+        effectStatus: "unknown", effectError: "Resend did not answer within 10000ms" });
+    });
+
+    it("keeps the provider's reference on an unknown gate when its success cannot be recorded", async () => {
+      const runEffect = vi.fn(async () => ({ provider: "resend", id: "email-1" }));
+      const { repository, actionLogs, service, request, decide } = liveSetup(runEffect);
+      vi.spyOn(repository, "completeEffect").mockRejectedValueOnce(new Error("Write failed"));
+      const gate = await request();
+
+      await expect(service.approve(decide(gate.id))).rejects.toThrow("manual reconciliation");
+
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toMatchObject({
+        status: "approved", effectRan: false, effectStatus: "unknown",
+        effectError: "effect_completion_unconfirmed", effectReference: { provider: "resend", id: "email-1" } });
+      expect((await actionLogs.listByCorrelationId("tenant-a", "live"))
+        .find((log) => log.toolName === "policyGates.approve")).toMatchObject({ status: "error",
+        output: { completionUnconfirmed: true, effectReference: { provider: "resend", id: "email-1" } } });
+      await expect(service.approve(decide(gate.id))).rejects.toThrow(/already approved/);
+      expect(runEffect).toHaveBeenCalledTimes(1);
+    });
   });
 });

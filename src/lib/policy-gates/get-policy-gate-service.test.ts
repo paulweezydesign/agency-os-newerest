@@ -6,7 +6,7 @@ vi.mock("@/lib/db/mongodb", () => ({ connectMongo: vi.fn() }));
 vi.mock("./mongoose-policy-gate-repository", () => ({ createMongoosePolicyGateRepository: mocks.repo }));
 vi.mock("@/lib/agent-action-logs/mongoose-agent-action-log-repository", () => ({ createMongooseAgentActionLogRepository: mocks.logs }));
 vi.mock("@/lib/email/get-resend-client", () => ({ getResendClient: mocks.provider }));
-vi.mock("@/lib/slack/get-slack-client", () => ({ getSlackClient: mocks.provider }));
+vi.mock("@/lib/slack/get-slack-notifier", () => ({ getSlackNotifier: mocks.provider }));
 vi.mock("@/lib/stripe/get-stripe-client", () => ({ getStripeClient: mocks.provider }));
 import { getPolicyGateService } from "./get-policy-gate-service";
 import { createPolicyGateService } from "./policy-gate-service";
@@ -26,6 +26,7 @@ describe("foundation-shaped synthetic gate wiring", () => {
   });
   it.each([
     { actionType: "client_email", payload: { to: "lead@example.test", body: "Test" } },
+    { actionType: "client_email", payload: { to: "Lead <lead@example.test>", subject: "Test", body: "Test" } },
     { actionType: "invoice_or_deposit", payload: { projectId: "test-project" } },
   ] as const)("keeps malformed $actionType approvals pending and deniable", async ({ actionType, payload }) => {
     const repo = createInMemoryPolicyGateRepository();
@@ -43,5 +44,24 @@ describe("foundation-shaped synthetic gate wiring", () => {
     expect((await repo.getByTenantAndId("test", gate.id))?.decidedBy).toBeUndefined();
     const denial = createPolicyGateService(repo, logs, mocks.provider);
     expect(await denial.deny({ tenantId: "test", gateId: gate.id, decidedBy: "test", correlationId: "test" })).toMatchObject({ status: "denied", effectRan: false });
+  });
+  it("refuses a valid client_email with 409 while Resend is not connected", async () => {
+    const repo = createInMemoryPolicyGateRepository();
+    const logs = createInMemoryAgentActionLogRepository();
+    mocks.repo.mockReturnValue(repo);
+    mocks.logs.mockReturnValue(logs);
+    const gate = await repo.create({ tenantId: "test", actionType: "client_email",
+      payload: { to: "lead@example.test", subject: "Test", body: "Test" }, requestedBy: "test", correlationId: "test" });
+    const service = await getPolicyGateService();
+    const session = { user: { id: "test", role: "agent-operator", tenantId: "test" } };
+
+    const result = await handleDecidePolicyGate({ session, service, gateId: gate.id, body: { decision: "approve" } });
+
+    expect(result).toMatchObject({ status: 409, body: { error: expect.stringContaining("RESEND_API_KEY") } });
+    const stored = await repo.getByTenantAndId("test", gate.id);
+    expect(stored).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(stored?.decidedBy).toBeUndefined();
+    expect(await logs.listByCorrelationId("test", "test")).toEqual([]);
+    expect(mocks.provider).not.toHaveBeenCalled();
   });
 });

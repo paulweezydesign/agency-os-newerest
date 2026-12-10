@@ -31,6 +31,8 @@ const policyGateSchema = new Schema(
     },
     effectError: { type: String },
     effectReceipt: { type: Schema.Types.Mixed },
+    // { provider, id, url? } from the provider that performed the effect.
+    effectReference: { type: Schema.Types.Mixed },
     decidedAt: { type: Date, required: false },
   },
   {

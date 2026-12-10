@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type {
   PolicyGate,
   PolicyGateActionType,
+  PolicyGateEffectReference,
   PolicyGateStatus,
 } from "./schemas";
 
@@ -37,8 +38,19 @@ export type PolicyGateRepository = {
     decision: PolicyGateDecisionRecord,
   ) => Promise<PolicyGate | null>;
   completeDryRun: (tenantId: string, id: string) => Promise<PolicyGate | null>;
-  completeEffect: (tenantId: string, id: string) => Promise<PolicyGate | null>;
-  failEffect: (tenantId: string, id: string, status: "failed" | "unknown", errorCode: string) => Promise<void>;
+  completeEffect: (
+    tenantId: string,
+    id: string,
+    effectReference?: PolicyGateEffectReference,
+  ) => Promise<PolicyGate | null>;
+  /** `error` is shown to the Agent operator: a code or a provider explanation, never a credential. */
+  failEffect: (
+    tenantId: string,
+    id: string,
+    status: "failed" | "unknown",
+    error: string,
+    effectReference?: PolicyGateEffectReference,
+  ) => Promise<void>;
 };
 
 export const createInMemoryPolicyGateRepository = (): PolicyGateRepository => {
@@ -105,18 +117,22 @@ export const createInMemoryPolicyGateRepository = (): PolicyGateRepository => {
       delete gate.effectError;
       return structuredClone(gate);
     },
-    completeEffect: async (tenantId, id) => {
+    completeEffect: async (tenantId, id, effectReference) => {
       const gate = gates.find((entry) => entry.tenantId === tenantId && entry.id === id &&
         entry.status === "approved" && entry.effectStatus === "running" && !entry.effectRan);
       if (!gate) return null;
       gate.effectRan = true;
       gate.effectStatus = "succeeded";
+      if (effectReference) gate.effectReference = structuredClone(effectReference);
       return structuredClone(gate);
     },
-    failEffect: async (tenantId, id, status, errorCode) => {
+    failEffect: async (tenantId, id, status, error, effectReference) => {
       const gate = gates.find((entry) => entry.tenantId === tenantId && entry.id === id &&
         entry.status === "approved" && !entry.effectRan);
-      if (gate) { gate.effectStatus = status; gate.effectError = errorCode; }
+      if (!gate) return;
+      gate.effectStatus = status;
+      gate.effectError = error;
+      if (effectReference) gate.effectReference = structuredClone(effectReference);
     },
   };
 };
