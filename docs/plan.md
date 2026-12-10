@@ -2,6 +2,26 @@
 
 Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` and `docs/adr/`.
 
+## Reading this board
+
+Last reconciled with the code on 2026-12-10.
+
+`done` means built and covered by tests. It does not mean connected to the live service. Most slices were built against in-memory stand-ins, and the table below says what is real today.
+
+| Area | State today |
+| --- | --- |
+| Hosting | Vercel. Pushes to `main` deploy to Production; other branches and pull requests get Preview deployments |
+| Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development |
+| Client portal sign-in | Local development only. The seed client account is the only client identity |
+| Clients, Projects, Tasks, audit log, policy gates, artifacts, budget alerts, spawned agents, workflow runs, agent runs, tracker sync logs | Stored in MongoDB |
+| Design reviews, change requests, UAT checklists, Research knowledge base | Held in process memory. Lost on restart and not shared between server instances |
+| Resend, Slack, Stripe, GitHub, Linear, Monday, Figma, Exa | In-memory stand-ins. Nothing is sent, charged, opened or fetched |
+| Linear, Monday and Stripe webhooks | Switched off. The routes answer 503 in every runtime |
+| Agent chat (Project Manager and teammates) | Calls the model named by `MASTRA_MODEL`, default `openai/gpt-4o-mini`, so it needs that provider's key on the server. Task tools write to MongoDB; the GitHub tool uses the stand-in |
+| Durable client pipeline (dry run) | Local development and Vercel Preview only, behind `AGENCYOS_DRY_RUN_WORKFLOW`. Production shows the older, non-durable pipeline form |
+| Bounded agent run (Task to brief) | Built, off by default, rejected in production. Never run against the live provider |
+| Operator pilot and AI draft suggestions | Built, off by default, cannot be enabled in Vercel Production. One live suggestion recorded on 2026-12-06 |
+
 ## Product spine (locked)
 
 | Decision | Choice |
@@ -95,20 +115,19 @@ Note: Ticket 05 — list/create Task tools + streaming chat; full CRUD/retries d
 
 ## Slice E — Linear + Monday sync
 
-**Status:** `in_progress`
+**Status:** `done`
 
-- [ ] Outbound sync: AgencyOS task → Linear + Monday (create/update)
+- [x] Linear outbound sync: AgencyOS task → Linear (create/update) (ticket 07)
+- [x] Linear inbound handler: status/assignee → Mongo, with a sync log at `/api/sync-logs` (ticket 07)
 - [x] Monday outbound sync: AgencyOS task → Monday (create/update) (ticket 08)
 - [x] Monday inbound webhook: status/assignee → Mongo (ticket 08)
-- [ ] Inbound webhooks: status/assignee → Mongo (Linear)
 - [x] Scope/description edits from Monday ignored/parked with sync log (ticket 08)
 - [x] Monday sync conflict log + operator visibility (`/api/monday-sync-logs`)
 - [x] Tests for Monday mapping + conflict rules (ticket 08)
-- [ ] Linear half of Slice E (ticket 07)
 
 **Exit:** status/assignee round-trip; scope remains AgencyOS-owned.
 
-Note: Ticket 07 shipped Linear-only mirror with mocked Linear client; Monday remains open.
+Note: Tickets 07 and 08 shipped both mirrors against in-memory tracker clients. The inbound HTTP routes have answered 503 in every runtime since 2026-11-14, so the round-trip is proved in tests only. `docs/webhook-safety.md` lists what a live receiver needs first.
 
 ---
 
@@ -131,11 +150,13 @@ Note: Ticket 07 shipped Linear-only mirror with mocked Linear client; Monday rem
 **Status:** `in_progress`
 
 - [x] Tools: `createProjectBrief`, `generateSOW`, `buildMVPScaffold` (ticket 11)
-- [ ] Workflows: `agency-delivery`, `client-pipeline` (lead score branching), plus stubs for lifecycle/sprint/code-review as needed
+- [x] Workflow: `client-pipeline` with lead-score branching (ticket 12). Since 2026-11-04 also a durable Mastra workflow that suspends at the approval and records a dry-run receipt
+- [ ] Workflow: `agency-delivery`. Not built. Brief → SOW → scaffold run as service calls, not as a registered workflow
 - [x] Exa search tools (ticket 13); Resend email tools remain with policy-gate queue (ticket 09/12)
 - [x] Persist brief/SOW/scaffold on Project; show on project detail (ticket 11; SOW send policy-gated)
 - [x] RAG ingest/query baseline for Research (hash embedding stand-in for `text-embedding-3-small`, source attribution) (ticket 13)
-- [ ] Integration tests for delivery + pipeline happy paths
+- [x] Integration tests for the pipeline: opt-in suites in `src/integration/` that need a MongoDB replica set
+- [ ] Integration tests for the delivery path
 
 **Exit:** demo path lead → qualify → nurture → onboard → brief → SOW → scaffold with logs.
 
@@ -146,11 +167,13 @@ Note: Ticket 07 shipped Linear-only mirror with mocked Linear client; Monday rem
 **Status:** `in_progress`
 
 - [x] `(portal)` routes: status + artifacts (client role) (ticket 14; approvals later)
-- [ ] Design review (upload/annotate path; Figma deep-link later in I)
+- [x] Design review: asset URL, annotate, client approve/reject (ticket 15)
 - [x] Budget guardrails (80/100/120% alerts) on Project
-- [ ] Change requests + UAT checklist (Phase 1 core)
+- [x] Change requests + UAT checklist (ticket 17)
 - [ ] Expand permission map toward PRD roles (without Auth0 yet)
-- [ ] Tests for portal RBAC + approval state machine
+- [x] Tests for portal RBAC and for the review, change-request and UAT decisions
+- [ ] Store design reviews, change requests and UAT checklists in MongoDB. They live in process memory today
+- [ ] Client sign-in for the portal outside local development
 
 **Exit:** client can review/approve; agency sees budget burn; CR/UAT paths work without e-sign.
 
@@ -185,6 +208,28 @@ Note: Ticket 07 shipped Linear-only mirror with mocked Linear client; Monday rem
 
 ---
 
+## Slice K — Private-beta hardening
+
+**Status:** `in_progress`
+
+Work added after the original board, October to December 2026. Each item names the document that records what was and was not verified.
+
+- [x] Operator sign-in by allowlisted GitHub account ID; seed passwords limited to local development (`docs/private-beta-auth.md`)
+- [x] Accessible dark-default theme with a light mode that persists
+- [x] Durable client pipeline with dry-run approvals, accepted on a protected Preview with fictional contacts (`docs/v1-release-readiness.md`)
+- [x] Linear, Monday and Stripe webhook routes switched off in every runtime (`docs/webhook-safety.md`)
+- [x] Bounded agent run: one fictional Task and one brief through OpenAI, off by default, rejected in production (`docs/openai-bounded-provider.md`)
+- [ ] First live bounded agent run. The path has only run against intercepted HTTP
+- [x] Operator pilot: one lead, score, draft and approval with no sends, in its own database, off by default (`docs/operator-pilot.md`)
+- [x] Optional AI draft suggestions in the pilot. One live suggestion recorded on 2026-12-06
+- [x] CI runs lint, typecheck, tests and build on every pull request and on `main`
+- [ ] Stop stand-in effects from reading as real. Outside the dry-run workflow, approving a client email, SOW send or deposit runs the in-memory stand-in, and the approval queue then shows `execution: succeeded`. This is the open "demo integration effects" blocker in `docs/release-v1.md`
+- [ ] The remaining release gates in `docs/v1-release-readiness.md`
+
+**Exit:** the goal and acceptance list in `docs/release-v1.md`, with its blockers closed.
+
+---
+
 ## Risks
 
 | Risk | Mitigation |
@@ -206,3 +251,13 @@ Note: Ticket 07 shipped Linear-only mirror with mocked Linear client; Monday rem
 | 2026-08-11 | Ticket 08: Monday status/assignee mirror + sync logs; Slice E in progress |
 | 2026-08-11 | Ticket 09: Policy gate queue (pending/approve/deny + demo effect); Slice F in progress |
 | 2026-08-11 | Ticket 10: Seed roster teammates + spawnTeammate cap 10; Slice F done |
+| 2026-10-29 | Allowlisted GitHub sign-in replaces seed passwords outside local development (PR #26); lead contact email fix (PR #24) |
+| 2026-11-04 | Durable Mastra client pipeline with dry-run approvals |
+| 2026-11-08 | Bounded agent run and OpenAI provider added, off by default, offline tests only |
+| 2026-11-14 | Linear, Monday and Stripe webhook routes switched off |
+| 2026-11-29 | Protected Preview acceptance recorded in `docs/v1-release-readiness.md`; accessible theme merged (PR #25) |
+| 2026-12-01 | Integrated release candidate merged to `main` (PR #32) |
+| 2026-12-03 | Operator pilot reaches `main` (PRs #33, #34) |
+| 2026-12-05 | AI draft suggestions and pilot follow-ups merged (PRs #35, #36) |
+| 2026-12-06 | First live AI draft suggestion on the pilot Preview; agent-run brief schema fix (PR #37) |
+| 2026-12-10 | Board reconciled with the code: Slice E closed, Slice K added, stand-ins listed. Dependencies patched, `npm audit` 37 → 2 |
