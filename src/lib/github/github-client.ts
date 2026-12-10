@@ -1,3 +1,8 @@
+import {
+  IntegrationError,
+  type IntegrationErrorDetails,
+} from "@/lib/integrations/errors";
+
 export type GitHubPullRequest = {
   number: number;
   url: string;
@@ -6,12 +11,28 @@ export type GitHubPullRequest = {
   title: string;
 };
 
+/**
+ * Branches and pull requests on a bound repository. There is no merge
+ * method: merging stays with people (ADR-0004).
+ */
 export type GitHubClient = {
+  /**
+   * Creates `branch` from the branch `fromRef` (default `main`). With
+   * `initialCommitMessage`, the branch starts with one empty commit on top of
+   * `fromRef`, so a pull request can be opened from it before any work lands.
+   * The HTTP adapter keeps a branch that already exists as it is.
+   */
   createBranch: (input: {
     repo: string;
     branch: string;
     fromRef?: string;
+    initialCommitMessage?: string;
   }) => Promise<{ repo: string; branch: string }>;
+  /**
+   * Opens a pull request from `head` into `base` (default `main`). The HTTP
+   * adapter returns the open pull request from `head` into `base` when one
+   * already exists.
+   */
   openPullRequest: (input: {
     repo: string;
     title: string;
@@ -21,72 +42,9 @@ export type GitHubClient = {
   }) => Promise<GitHubPullRequest>;
 };
 
-export class GitHubClientError extends Error {
-  constructor(message: string) {
-    super(message);
+export class GitHubClientError extends IntegrationError {
+  constructor(message: string, details: IntegrationErrorDetails = {}) {
+    super("github", message, details);
     this.name = "GitHubClientError";
   }
 }
-
-export const createInMemoryGitHubClient = (): GitHubClient & {
-  branches: Set<string>;
-  pullRequests: GitHubPullRequest[];
-} => {
-  const branches = new Set<string>();
-  const pullRequests: GitHubPullRequest[] = [];
-  let prSeq = 0;
-
-  return {
-    branches,
-    pullRequests,
-    createBranch: async ({ repo, branch, fromRef = "main" }) => {
-      if (!repo.includes("/")) {
-        throw new GitHubClientError(
-          `Invalid GitHub repo binding "${repo}". Expected owner/name.`,
-        );
-      }
-
-      const key = `${repo}:${branch}`;
-      if (branches.has(key)) {
-        throw new GitHubClientError(
-          `Branch "${branch}" already exists on ${repo} (from ${fromRef}).`,
-        );
-      }
-
-      branches.add(key);
-      return { repo, branch };
-    },
-    openPullRequest: async ({
-      repo,
-      title,
-      body,
-      head,
-      base = "main",
-    }) => {
-      if (!repo.includes("/")) {
-        throw new GitHubClientError(
-          `Invalid GitHub repo binding "${repo}". Expected owner/name.`,
-        );
-      }
-
-      const branchKey = `${repo}:${head}`;
-      if (!branches.has(branchKey)) {
-        throw new GitHubClientError(
-          `Cannot open PR: branch "${head}" does not exist on ${repo}.`,
-        );
-      }
-
-      prSeq += 1;
-      const pullRequest: GitHubPullRequest = {
-        number: prSeq,
-        url: `https://github.com/${repo}/pull/${prSeq}`,
-        head,
-        base,
-        title,
-      };
-      pullRequests.push(pullRequest);
-      void body;
-      return pullRequest;
-    },
-  };
-};

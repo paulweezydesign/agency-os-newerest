@@ -1,3 +1,4 @@
+import { IntegrationError } from "@/lib/integrations/errors";
 import {
   ProjectNotFoundError,
   type ProjectService,
@@ -55,13 +56,17 @@ export const openPullRequestFromTask = async ({
     );
   }
 
-  const branch = `agencyos/task-${task.id.slice(0, 8)}`;
+  // The whole id: a Mongo id's first eight characters are its creation second,
+  // and a re-run reuses the branch and pull request found under this name.
+  const branch = `agencyos/task-${task.id}`;
 
   try {
+    // The empty commit gives the branch a commit beyond its base for the pull request.
     await github.createBranch({
       repo: project.githubRepo,
       branch,
       fromRef: "main",
+      initialCommitMessage: `Start work on task ${task.id}\n\nThis commit changes no files; it lets the pull request open before any work lands.`,
     });
 
     const pullRequest = await github.openPullRequest({
@@ -85,7 +90,7 @@ export const openPullRequestFromTask = async ({
     };
   } catch (error) {
     if (
-      error instanceof GitHubClientError ||
+      error instanceof IntegrationError ||
       error instanceof GithubRepoNotBoundError ||
       error instanceof TaskNotFoundError ||
       error instanceof ProjectNotFoundError
@@ -93,10 +98,12 @@ export const openPullRequestFromTask = async ({
       throw error;
     }
 
+    // Something other than the adapter failed mid-way, so GitHub may have acted.
     throw new GitHubClientError(
       error instanceof Error
         ? error.message
         : "Failed to open GitHub pull request",
+      { outcome: "unknown", cause: error },
     );
   }
 };

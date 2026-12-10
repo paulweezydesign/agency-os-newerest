@@ -3,7 +3,7 @@ import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/
 import { SEED_TEAMMATE_ROLES } from "@/lib/agents/seed-roster";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
-import { createInMemoryGitHubClient } from "@/lib/github/github-client";
+import { createInMemoryGitHubClient } from "@/lib/github/github-client.fake";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";

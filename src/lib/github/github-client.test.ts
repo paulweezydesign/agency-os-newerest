@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  createInMemoryGitHubClient,
-  type GitHubClient,
-} from "./github-client";
+import { IntegrationError } from "@/lib/integrations/errors";
+import { GitHubClientError, type GitHubClient } from "./github-client";
+import { createInMemoryGitHubClient } from "./github-client.fake";
 
 describe("createInMemoryGitHubClient", () => {
   it("creates a branch and opens a pull request without a merge method", async () => {
@@ -45,5 +44,20 @@ describe("createInMemoryGitHubClient", () => {
         head: "does-not-exist",
       }),
     ).rejects.toThrow(/branch "does-not-exist" does not exist/i);
+  });
+});
+
+describe("GitHubClientError", () => {
+  it("is an integration error of the GitHub service that keeps the old constructor", () => {
+    const error = new GitHubClientError("Branch already exists");
+
+    expect(error).toBeInstanceOf(IntegrationError);
+    expect(error).toMatchObject({
+      name: "GitHubClientError",
+      message: "Branch already exists",
+      service: "github",
+      outcome: "not_performed",
+      retryable: false,
+    });
   });
 });

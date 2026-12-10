@@ -13,6 +13,7 @@
 - Verify the signature header and the timestamp field Linear documents, over the raw body. Use the payload's record of previous values to tell which fields changed.
 - The webhook route answers 503 when its secret is not set, refuses a bad or stale signature before parsing, de-duplicates through the event ledger, and applies only the fields that changed in Linear. A status with no AgencyOS equivalent is logged as a conflict and changes nothing. A title or description edit is logged as `rejected-field`, as today.
 - Applying an inbound change must not push back to Linear.
+- From the Linear adapter review: build a new `getLinearClient()` per unit of work (per Task save or webhook delivery), because each client caches the team's workflow states for its own lifetime. `with-linear-task-sync.ts` currently lets sync errors fail the Task save; make it fail-open. The adapter raises a `LinearClientError` with outcome `unknown` when a saved issue sits in a state type the mirror does not cover (backlog, triage, canceled, duplicate): record it in the sync log as an error and do not retry.
 
 - [ ] A Task save with Linear failing still succeeds and leaves an `error` sync log
 - [ ] A status-only change in Linear leaves the AgencyOS assignee untouched
