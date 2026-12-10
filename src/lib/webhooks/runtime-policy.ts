@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 /**
- * No provider-authenticated HTTP webhook is installed. Development mode, fixture
- * signatures and request headers are not authorization. Test the synthetic
- * domain handlers directly with injected repositories instead.
+ * The answer of a webhook route whose provider verification is not built yet.
+ * Development mode, fixture signatures and request headers are not
+ * authorization, so the route fails closed in every runtime.
  */
 export const rejectUnconfiguredWebhook = () =>
   NextResponse.json({ error: "Live webhooks are not configured" }, { status: 503 });

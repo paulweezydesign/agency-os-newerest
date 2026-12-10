@@ -3,6 +3,10 @@ import type { syncTaskToLinear } from "./push-task-to-linear";
 
 type SyncFn = ReturnType<typeof syncTaskToLinear>;
 
+/**
+ * Mirrors each saved Task to Linear. Fail-open: the save has already happened,
+ * so a Linear failure only leaves an `error` entry in the sync log.
+ */
 export const withLinearTaskSync = (
   service: TaskService,
   sync: SyncFn,

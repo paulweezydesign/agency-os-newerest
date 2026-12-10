@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { createInMemorySyncLogRepository as createLinearLogs } from "@/lib/linear/sync-log-repository";
 import { createInMemorySyncLogRepository as createMondayLogs } from "@/lib/monday-sync/sync-log-repository";
 import { createInMemoryStripeClient } from "@/lib/stripe/stripe-client.fake";
 
@@ -13,10 +12,8 @@ vi.mock("@/lib/monday-sync/get-monday-runtime", () => ({ getMondayRuntime: facto
 vi.mock("@/lib/stripe/get-deposit-service", () => ({ getDepositService: factories.deposits }));
 vi.mock("@/lib/stripe/get-stripe-client", () => ({ getStripeClient: factories.stripe }));
 
-import { handleLinearWebhook } from "@/lib/linear/linear-webhook-api";
 import { handleMondayWebhook } from "@/lib/monday-sync/monday-webhook-api";
 import { handleStripeWebhook } from "@/lib/stripe/webhook-api";
-import { POST as linearPost } from "./linear/route";
 import { POST as mondayPost } from "./monday/route";
 import { POST as stripePost } from "./stripe/route";
 
@@ -24,7 +21,6 @@ const trackerBody = (status: string) => ({ action: "update", data: { id: "synthe
 const stripeBody = () => ({ id: "evt_synthetic", type: "checkout.session.completed", data: { object: { id: "cs_synthetic", amount_total: 25, currency: "usd", metadata: { tenantId: "tenant-synthetic", projectId: "project-synthetic" } } } });
 const request = (body: unknown, signature = "whsec_test") => new Request("http://localhost/api/webhooks/test", { method: "POST", headers: { "content-type": "application/json", "stripe-signature": signature }, body: JSON.stringify(body) });
 const routes = [
-  { name: "Linear", post: linearPost, body: () => trackerBody("started") },
   { name: "Monday", post: mondayPost, body: () => trackerBody("working_on_it") },
   { name: "Stripe", post: stripePost, body: stripeBody },
 ];
@@ -77,7 +73,6 @@ describe.each(routes)("$name synthetic-only webhook", (route) => {
 
 // Exercise fixture behavior directly, with injected in-memory ports and no HTTP listener.
 const trackers = [
-  { name: "Linear", handle: handleLinearWebhook, factory: factories.linear, createLogs: createLinearLogs, link: "linearIssueId", status: "started" },
   { name: "Monday", handle: handleMondayWebhook, factory: factories.monday, createLogs: createMondayLogs, link: "mondayItemId", status: "working_on_it" },
 ];
 describe.each(trackers)("$name payload before storage", (route) => {
