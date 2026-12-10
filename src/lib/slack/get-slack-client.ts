@@ -22,6 +22,3 @@ export const getSlackClient = (): SlackClient => {
     ? createSlackHttpClient(slack.values)
     : disconnectedSlackClient;
 };
-
-/** The factory keeps no client between calls, so there is nothing to reset. */
-export const resetSlackClientForTests = (): void => {};

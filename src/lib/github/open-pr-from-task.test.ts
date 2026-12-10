@@ -285,7 +285,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       `GET ${API}/git/commits/${MAIN_SHA}`,
       `POST ${API}/git/commits`,
       `POST ${API}/git/refs`,
-      `GET ${API}/pulls?state=open&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk&per_page=100`,
       `POST ${API}/pulls`,
     ]);
     expect(scripted.requests[4]?.json).toEqual({
@@ -357,6 +357,30 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       "GET",
       "GET",
       "POST",
+    ]);
+  });
+
+  it("does not open the pull request again after a person closed it without merging", async () => {
+    const context = await bound();
+    const branch = `agencyos/task-${context.task.id}`;
+
+    const { scripted, result } = run(context, [
+      repository("main"),
+      { status: 200, json: ref(branch, COMMIT_SHA) },
+      { status: 200, json: [{ ...pull(12, branch), state: "closed", merged_at: null }] },
+    ]);
+
+    await expect(result).rejects.toMatchObject({
+      name: "GitHubClientError",
+      outcome: "not_performed",
+      message: expect.stringContaining(
+        "was closed without being merged, so AgencyOS will not open another.",
+      ),
+    });
+    expect(scripted.requests.map((request) => request.method)).toEqual([
+      "GET",
+      "GET",
+      "GET",
     ]);
   });
 

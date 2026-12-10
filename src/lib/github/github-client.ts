@@ -32,7 +32,9 @@ export type GitHubClient = {
   }) => Promise<{ repo: string; branch: string }>;
   /**
    * Opens a pull request from `head` into `base`. The HTTP adapter returns
-   * the open pull request from `head` into `base` when one already exists.
+   * the open pull request from `head` into `base` when one already exists,
+   * and refuses when the latest one was closed without being merged: a
+   * person turned that work down, and only a person reopens it.
    */
   openPullRequest: (input: {
     repo: string;

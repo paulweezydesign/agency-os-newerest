@@ -21,6 +21,3 @@ export const getFigmaClient = (): FigmaClient => {
     ? createFigmaHttpClient(figma.values)
     : disconnectedFigmaClient;
 };
-
-/** The factory keeps no client between calls, so there is nothing to reset. */
-export const resetFigmaClientForTests = (): void => {};
