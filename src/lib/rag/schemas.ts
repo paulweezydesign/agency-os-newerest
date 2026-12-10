@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+/**
+ * Prefix of every sourceId the Research agent ingests. Operators and the agent share
+ * one knowledge base per Tenant, and an ingest replaces the document with the same
+ * sourceId, so each side may only use its own ids.
+ */
+export const RESEARCH_SOURCE_PREFIX = "research:";
+
 export const ingestDocumentInputSchema = z.object({
   sourceId: z.string().trim().min(1),
   title: z.string().trim().min(1),

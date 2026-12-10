@@ -5,6 +5,7 @@ import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-act
 import type { ExaClient } from "@/lib/exa/exa-client";
 import type { KnowledgeBase } from "@/lib/rag/knowledge-base";
 import {
+  RESEARCH_SOURCE_PREFIX,
   ingestDocumentInputSchema,
   queryKnowledgeInputSchema,
 } from "@/lib/rag/schemas";
@@ -40,7 +41,6 @@ const readRequestFields = (
 // Operators ingest into the same Tenant knowledge base (POST /api/rag/ingest), and an
 // ingest replaces the document with that sourceId: web content steering the agent
 // must never be able to name an operator's document.
-const RESEARCH_SOURCE_PREFIX = "research:";
 
 const researchSourceId = (sourceId: string): string =>
   sourceId.startsWith(RESEARCH_SOURCE_PREFIX)

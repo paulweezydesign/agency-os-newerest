@@ -81,6 +81,25 @@ describe("rag api", () => {
     ).rejects.toThrow("MONGODB_URI is required");
   });
 
+  it("refuses an operator sourceId in the Research agent's namespace without ingesting", async () => {
+    const knowledgeBase = createInMemoryKnowledgeBase(createHashEmbeddingClient());
+
+    const refused = await handleIngestDocument({
+      session: operator,
+      knowledgeBase,
+      body: { ...body, sourceId: "research:doc-1" },
+    });
+    const queried = await handleQueryKnowledge({
+      session: operator,
+      knowledgeBase,
+      body: { query: "some text" },
+    });
+
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({ error: expect.stringContaining('"research:"') });
+    expect(queried.body).toMatchObject({ sources: [] });
+  });
+
   it("checks access before the knowledge base", async () => {
     const knowledgeBase = failingKnowledgeBase(notConfiguredError("openai"));
 
