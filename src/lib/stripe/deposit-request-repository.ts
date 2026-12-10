@@ -37,7 +37,11 @@ export type DepositRequestRepository = {
   getBySessionId: (sessionId: string) => Promise<DepositRequest | null>;
   /** Newest first. */
   listByProject: (tenantId: string, projectId: string) => Promise<DepositRequest[]>;
-  /** Moves an `open` or `processing` request to `paid`; null when it is unknown, paid or failed. */
+  /**
+   * Moves an `open`, `processing` or `failed` request to `paid`; null when it
+   * is unknown or already paid. Stripe confirming the payment outranks an
+   * earlier failure, so the request matches the Project's credit.
+   */
   markPaid: (sessionId: string) => Promise<DepositRequest | null>;
   /** Moves an `open` request to `processing`; null when it is unknown or has moved on. */
   markProcessing: (sessionId: string) => Promise<DepositRequest | null>;
@@ -50,7 +54,7 @@ export type DepositRequestRepository = {
 
 /** The statuses each transition may start from. */
 export const DEPOSIT_REQUEST_TRANSITIONS = {
-  paid: ["open", "processing"],
+  paid: ["open", "processing", "failed"],
   processing: ["open"],
   failed: ["open", "processing"],
 } as const satisfies Record<string, readonly DepositRequestStatus[]>;

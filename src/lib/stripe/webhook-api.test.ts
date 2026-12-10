@@ -179,6 +179,53 @@ describe("handleStripeWebhook", () => {
     expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("failed");
   });
 
+  it("marks a failed delayed payment paid and credits it once when Stripe then confirms it", async () => {
+    const { deliver, request, depositRequests, depositTotal } = await setup();
+    const succeeded = checkoutEventFor(request, {
+      type: "checkout.session.async_payment_succeeded",
+    });
+
+    const outcomes = [];
+    for (const event of [
+      checkoutEventFor(request, { paymentStatus: "unpaid" }),
+      checkoutEventFor(request, { type: "checkout.session.async_payment_failed", paymentStatus: "unpaid" }),
+      succeeded,
+      succeeded,
+      checkoutEventFor(request),
+    ]) {
+      const result = await deliver(event);
+      outcomes.push(result.status === 200 ? result.body.outcome : result.status);
+    }
+
+    expect(outcomes).toEqual([
+      "payment_processing",
+      "payment_failed",
+      "credited",
+      "duplicate",
+      "already_credited",
+    ]);
+    expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("paid");
+    expect(await depositTotal()).toBe(1250.5);
+  });
+
+  it("marks a failed Deposit request paid when a paid completed event arrives after the failure", async () => {
+    const { deliver, request, depositRequests, depositTotal } = await setup();
+
+    expect(
+      await deliver(
+        checkoutEventFor(request, { type: "checkout.session.async_payment_failed", paymentStatus: "unpaid" }),
+      ),
+    ).toMatchObject({ status: 200, body: { outcome: "payment_failed" } });
+    expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("failed");
+
+    expect(await deliver(checkoutEventFor(request))).toMatchObject({
+      status: 200,
+      body: { outcome: "credited" },
+    });
+    expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("paid");
+    expect(await depositTotal()).toBe(1250.5);
+  });
+
   it("does not fail a Deposit request that is already paid", async () => {
     const { deliver, request, depositRequests, depositTotal } = await setup();
     await deliver(checkoutEventFor(request));
@@ -643,6 +690,40 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
     expect(await deliver(failed)).toMatchObject({ status: 200, body: { outcome: "payment_failed" } });
     expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("failed");
     expect(await depositTotal()).toBe(0);
+  });
+
+  it("marks a failed delayed payment paid and credits it once when Stripe then confirms it", async () => {
+    const { request, deliver, newEventId, depositTotal, depositRequests } = await mongoSetup();
+    const succeeded = checkoutEventFor(request, {
+      eventId: newEventId(),
+      type: "checkout.session.async_payment_succeeded",
+    });
+
+    const outcomes = [];
+    for (const event of [
+      checkoutEventFor(request, { eventId: newEventId(), paymentStatus: "unpaid" }),
+      checkoutEventFor(request, {
+        eventId: newEventId(),
+        type: "checkout.session.async_payment_failed",
+        paymentStatus: "unpaid",
+      }),
+      succeeded,
+      succeeded,
+      checkoutEventFor(request, { eventId: newEventId() }),
+    ]) {
+      const result = await deliver(event);
+      outcomes.push(result.status === 200 ? result.body.outcome : result.status);
+    }
+
+    expect(outcomes).toEqual([
+      "payment_processing",
+      "payment_failed",
+      "credited",
+      "duplicate",
+      "already_credited",
+    ]);
+    expect((await depositRequests.getBySessionId(request.sessionId))?.status).toBe("paid");
+    expect(await depositTotal()).toBe(1250.5);
   });
 
   it("changes nothing for a session AgencyOS did not create", async () => {

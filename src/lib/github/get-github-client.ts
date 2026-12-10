@@ -12,6 +12,9 @@ const disconnectedGitHubClient: GitHubClient = {
   createBranch: async () => {
     throw notConfiguredError("github");
   },
+  findPullRequest: async () => {
+    throw notConfiguredError("github");
+  },
   openPullRequest: async () => {
     throw notConfiguredError("github");
   },

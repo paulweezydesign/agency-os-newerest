@@ -183,6 +183,8 @@ export const applyCheckoutCompleted = async (
   if (!("request" in found)) return found;
   const { request } = found;
 
+  // Also moves a failed request: Stripe confirming the payment outranks an
+  // earlier failure, so the request ends paid like the credit below.
   await deps.depositRequests.markPaid(session.id);
   // A request already paid is credited too: crediting is idempotent on the
   // session, and a delivery that stopped between these two writes is applied

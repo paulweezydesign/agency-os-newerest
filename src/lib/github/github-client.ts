@@ -31,10 +31,23 @@ export type GitHubClient = {
     initialCommitMessage?: string;
   }) => Promise<{ repo: string; branch: string }>;
   /**
-   * Opens a pull request from `head` into `base`. The HTTP adapter returns
-   * the open pull request from `head` into `base` when one already exists,
-   * and refuses when the latest one was closed without being merged: a
-   * person turned that work down, and only a person reopens it.
+   * The open pull request from `head` into `base`, or null when none was ever
+   * opened from `head` into `base`. With none open, refuses when the latest
+   * one was closed:
+   * unmerged, a person turned that work down and only a person reopens it;
+   * merged, the work already landed and AgencyOS opens one pull request per
+   * Task.
+   */
+  findPullRequest: (input: {
+    repo: string;
+    head: string;
+    base: string;
+  }) => Promise<GitHubPullRequest | null>;
+  /**
+   * Opens a pull request from `head` into `base`. The HTTP adapter makes the
+   * same check as `findPullRequest` first: it returns the open pull request
+   * that already exists, and refuses when the latest one was closed, merged
+   * or not.
    */
   openPullRequest: (input: {
     repo: string;

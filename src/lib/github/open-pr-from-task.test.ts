@@ -143,6 +143,63 @@ describe("openPullRequestFromTask", () => {
     expect(result.pullRequest.base).toBe("trunk");
   });
 
+  it("returns the Task's open pull request on a second run without touching the branch", async () => {
+    const { projects, tasks, github, project, task } = await setup();
+    await projects.bindGithubRepo({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      githubRepo: "acme/site",
+    });
+    const first = await openPullRequestFromTask({
+      tenantId: "tenant-a",
+      taskId: task.id,
+      projects,
+      tasks,
+      github,
+    });
+    const createBranch = vi.spyOn(github, "createBranch");
+    const openPullRequest = vi.spyOn(github, "openPullRequest");
+
+    const second = await openPullRequestFromTask({
+      tenantId: "tenant-a",
+      taskId: task.id,
+      projects,
+      tasks,
+      github,
+    });
+
+    expect(second).toEqual(first);
+    expect(createBranch).not.toHaveBeenCalled();
+    expect(openPullRequest).not.toHaveBeenCalled();
+    expect(github.pullRequests).toHaveLength(1);
+  });
+
+  it("creates no branch when GitHub refuses another pull request for the Task", async () => {
+    const { projects, tasks, github, project, task } = await setup();
+    await projects.bindGithubRepo({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      githubRepo: "acme/site",
+    });
+    const refusal = new GitHubClientError("Pull request #7 was merged");
+    vi.spyOn(github, "findPullRequest").mockRejectedValueOnce(refusal);
+    const createBranch = vi.spyOn(github, "createBranch");
+    const openPullRequest = vi.spyOn(github, "openPullRequest");
+
+    await expect(
+      openPullRequestFromTask({
+        tenantId: "tenant-a",
+        taskId: task.id,
+        projects,
+        tasks,
+        github,
+      }),
+    ).rejects.toBe(refusal);
+    expect(createBranch).not.toHaveBeenCalled();
+    expect(openPullRequest).not.toHaveBeenCalled();
+    expect(github.branches.size).toBe(0);
+  });
+
   it("passes an integration failure on unchanged", async () => {
     const { projects, tasks, project, task } = await setup();
     await projects.bindGithubRepo({
@@ -172,6 +229,7 @@ describe("openPullRequestFromTask", () => {
     });
     const broken: GitHubClient = {
       getDefaultBranch: async () => "main",
+      findPullRequest: async () => null,
       createBranch: async (input) => ({ repo: input.repo, branch: input.branch }),
       openPullRequest: async () => {
         throw new TypeError("socket hang up");
@@ -254,6 +312,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
 
     const { scripted, result } = run(context, [
       repository("trunk"),
+      { status: 200, json: [] },
       { status: 404, json: { message: "Not Found" } },
       { status: 200, json: ref("trunk", MAIN_SHA) },
       { status: 200, json: { sha: MAIN_SHA, tree: { sha: TREE_SHA } } },
@@ -280,6 +339,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       scripted.requests.map((request) => `${request.method} ${request.url}`),
     ).toEqual([
       `GET ${API}`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk&per_page=100`,
       `GET ${API}/git/ref/heads/agencyos/task-${context.task.id}`,
       `GET ${API}/git/ref/heads/trunk`,
       `GET ${API}/git/commits/${MAIN_SHA}`,
@@ -288,12 +348,12 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk&per_page=100`,
       `POST ${API}/pulls`,
     ]);
-    expect(scripted.requests[4]?.json).toEqual({
+    expect(scripted.requests[5]?.json).toEqual({
       message: `Start work on task ${context.task.id}\n\nThis commit changes no files; it lets the pull request open before any work lands.`,
       tree: TREE_SHA,
       parents: [MAIN_SHA],
     });
-    expect(scripted.requests[7]?.json).toMatchObject({
+    expect(scripted.requests[8]?.json).toMatchObject({
       title: "Add login page",
       head: branch,
       base: "trunk",
@@ -303,12 +363,13 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
     );
   });
 
-  it("can run again after the pull request was lost: reuses the branch and finds the pull request", async () => {
+  it("can run again after the pull request was lost: finds the pull request without touching the branch", async () => {
     const context = await bound();
     const branch = `agencyos/task-${context.task.id}`;
 
     const first = run(context, [
       repository("main"),
+      { status: 200, json: [] },
       { status: 404, json: { message: "Not Found" } },
       { status: 200, json: ref("main", MAIN_SHA) },
       { status: 200, json: { sha: MAIN_SHA, tree: { sha: TREE_SHA } } },
@@ -324,17 +385,17 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
 
     const second = run(context, [
       repository("main"),
-      { status: 200, json: ref(branch, COMMIT_SHA) },
       { status: 200, json: [pull(12, branch)] },
     ]);
     await expect(second.result).resolves.toMatchObject({
       branch,
       pullRequest: { number: 12, url: "https://github.com/acme/site/pull/12" },
     });
-    expect(second.scripted.requests.map((request) => request.method)).toEqual([
-      "GET",
-      "GET",
-      "GET",
+    expect(
+      second.scripted.requests.map((request) => `${request.method} ${request.url}`),
+    ).toEqual([
+      `GET ${API}`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=main&per_page=100`,
     ]);
   });
 
@@ -344,6 +405,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
 
     const { scripted, result } = run(context, [
       repository("main"),
+      { status: 200, json: [] },
       { status: 200, json: ref(branch, COMMIT_SHA) },
       { status: 200, json: [] },
       { status: 201, json: pull(13, branch) },
@@ -356,31 +418,42 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       "GET",
       "GET",
       "GET",
+      "GET",
       "POST",
     ]);
   });
 
-  it("does not open the pull request again after a person closed it without merging", async () => {
+  it.each([
+    {
+      label: "a person closed it without merging",
+      mergedAt: null,
+      refusal: "was closed without being merged, so AgencyOS will not open another.",
+    },
+    {
+      label: "it was merged and GitHub deleted its branch",
+      mergedAt: "2026-12-09T16:00:00Z",
+      refusal: "was merged, and AgencyOS opens one pull request per Task, so it will not open another:",
+    },
+  ])("neither recreates the branch nor opens the pull request again after $label", async ({ mergedAt, refusal }) => {
     const context = await bound();
     const branch = `agencyos/task-${context.task.id}`;
 
     const { scripted, result } = run(context, [
       repository("main"),
-      { status: 200, json: ref(branch, COMMIT_SHA) },
-      { status: 200, json: [{ ...pull(12, branch), state: "closed", merged_at: null }] },
+      { status: 200, json: [{ ...pull(12, branch), state: "closed", merged_at: mergedAt }] },
     ]);
 
     await expect(result).rejects.toMatchObject({
       name: "GitHubClientError",
       outcome: "not_performed",
-      message: expect.stringContaining(
-        "was closed without being merged, so AgencyOS will not open another.",
-      ),
+      retryable: false,
+      message: expect.stringContaining(refusal),
     });
-    expect(scripted.requests.map((request) => request.method)).toEqual([
-      "GET",
-      "GET",
-      "GET",
+    expect(
+      scripted.requests.map((request) => `${request.method} ${request.url}`),
+    ).toEqual([
+      `GET ${API}`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=main&per_page=100`,
     ]);
   });
 

@@ -159,7 +159,7 @@ export const registerDepositRequestRepositoryContract = (
     expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
   });
 
-  it("fails a processing request once, and nothing moves a failed one on", async () => {
+  it("fails a processing request once, and only a payment moves a failed one on", async () => {
     const repository = createRepository();
     const input = record();
     await repository.create(input);
@@ -174,10 +174,32 @@ export const registerDepositRequestRepositoryContract = (
       expect.objectContaining({ sessionId: input.sessionId, status: "failed" }),
     ]);
     expect(await repository.markProcessing(input.sessionId)).toBeNull();
-    expect(await repository.markPaid(input.sessionId)).toBeNull();
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
     expect((await repository.getBySessionId(input.sessionId))?.status).toBe("failed");
     expect(await repository.markFailed(`cs_test_${randomUUID()}`)).toBeNull();
     expect(await repository.markProcessing(`cs_test_${randomUUID()}`)).toBeNull();
+  });
+
+  it("marks a failed request paid once, even when two calls race, and nothing moves it on", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+    await repository.markProcessing(input.sessionId);
+    await repository.markFailed(input.sessionId);
+
+    const results = await Promise.all([
+      repository.markPaid(input.sessionId),
+      repository.markPaid(input.sessionId),
+    ]);
+
+    expect(results.filter((result) => result !== null)).toEqual([
+      expect.objectContaining({ sessionId: input.sessionId, status: "paid" }),
+    ]);
+    expect(depositRequestSchema.parse(results.find(Boolean))).toBeTruthy();
+    expect(await repository.markPaid(input.sessionId)).toBeNull();
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
+    expect(await repository.markProcessing(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
   });
 
   it("fails an open request whose completed event has not arrived, and keeps it failed when it does", async () => {
@@ -188,6 +210,7 @@ export const registerDepositRequestRepositoryContract = (
     expect(await repository.markFailed(input.sessionId)).toMatchObject({ status: "failed" });
     expect(await repository.markProcessing(input.sessionId)).toBeNull();
     expect((await repository.getBySessionId(input.sessionId))?.status).toBe("failed");
+    expect(await repository.markPaid(input.sessionId)).toMatchObject({ status: "paid" });
   });
 
   it("does not fail a paid request", async () => {
