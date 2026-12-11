@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinearClientError } from "./linear-client";
-import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import {
+  createInMemoryTaskRepository,
+  type LinearAssigneeMatch,
+  type TaskRepository,
+} from "@/lib/tasks/task-repository";
 import type { Task } from "@/lib/tasks/schemas";
 import {
   applyLinearIssueUpdate,
@@ -412,5 +416,104 @@ describe("applyLinearIssueUpdate", () => {
     );
     expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
     expect(JSON.stringify(await syncLogs.listByTenant("tenant-a"))).not.toContain("Ignore earlier");
+  });
+});
+
+/** Saves `match` as a push to Linear does: with the finish of its claim on the Task. */
+const savePushedMatch = async (tasks: TaskRepository, task: Task, match: LinearAssigneeMatch) => {
+  await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "push", now: new Date() });
+  await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "push", match);
+};
+
+const assigned = (user: (typeof LINEAR_USERS)[keyof typeof LINEAR_USERS]) => ({
+  assignee: user,
+  updatedFrom: { assigneeId: null },
+});
+
+describe("applyLinearIssueUpdate with the match the last push to Linear saved", () => {
+  it("drops Linear's echo of a pushed assignee without asking Linear", async () => {
+    const { tasks, syncLogs, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedMatch(tasks, task, { name: "jdoe", userId: LINEAR_USERS.alice.id });
+
+    const result = await apply(assigned(LINEAR_USERS.alice));
+
+    expect(result).toMatchObject({ outcome: "unchanged", patch: {} });
+    expect(findUserId).not.toHaveBeenCalled();
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+  });
+
+  it("applies another Linear user without asking Linear", async () => {
+    const { tasks, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedMatch(tasks, task, { name: "jdoe", userId: LINEAR_USERS.alice.id });
+
+    const result = await apply(assigned(LINEAR_USERS.bob));
+
+    expect(result).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(findUserId).not.toHaveBeenCalled();
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ assignee: "bob@agency.test" });
+  });
+
+  it("applies any Linear user without asking Linear when the pushed assignee matched no Linear user", async () => {
+    const { tasks, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedMatch(tasks, task, { name: "jdoe", userId: null });
+
+    const result = await apply(assigned(LINEAR_USERS.alice));
+
+    expect(result).toMatchObject({ outcome: "success", patch: { assignee: "alice@agency.test" } });
+    expect(findUserId).not.toHaveBeenCalled();
+  });
+
+  it("asks Linear, and applies the change, when the saved match is for an assignee the Task no longer has", async () => {
+    // Pushed as "jdoe", which matched Alice; then saved as Carol, whose push failed.
+    const { tasks, task, apply, findUserId } = await setup({ assignee: "carol@agency.test" });
+    await savePushedMatch(tasks, task, { name: "jdoe", userId: LINEAR_USERS.alice.id });
+
+    const result = await apply(assigned(LINEAR_USERS.alice));
+
+    expect(findUserId).toHaveBeenCalledExactlyOnceWith("carol@agency.test");
+    expect(result).toMatchObject({ outcome: "success", patch: { assignee: "alice@agency.test" } });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ assignee: "alice@agency.test" });
+  });
+
+  it("asks Linear as before when the saved match cannot be read", async () => {
+    const { tasks, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    vi.spyOn(tasks, "getLinearAssigneeMatch").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+
+    const result = await apply(assigned(LINEAR_USERS.alice));
+
+    expect(findUserId).toHaveBeenCalledExactlyOnceWith("jdoe");
+    expect(result).toMatchObject({ outcome: "unchanged", patch: {} });
+  });
+
+  it("answers while Linear's users query would never answer", async () => {
+    const { tasks, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedMatch(tasks, task, { name: "jdoe", userId: LINEAR_USERS.alice.id });
+    findUserId.mockImplementation(() => new Promise(() => undefined));
+
+    const echo = await apply(assigned(LINEAR_USERS.alice));
+    const change = await apply({ ...assigned(LINEAR_USERS.bob), createdAt: "2026-12-10T11:59:59.500Z" });
+
+    expect(echo.outcome).toBe("unchanged");
+    expect(change).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(findUserId).not.toHaveBeenCalled();
+  });
+
+  it("reads the match of the Task it applies to, in that Task's Tenant", async () => {
+    const { tasks, task, apply } = await setup({ assignee: "jdoe" });
+    const read = vi.spyOn(tasks, "getLinearAssigneeMatch");
+
+    await apply(assigned(LINEAR_USERS.alice));
+
+    expect(read).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id);
+  });
+
+  it("reads no match when Linear's event leaves the assignee alone", async () => {
+    const { tasks, apply } = await setup({ assignee: "jdoe" });
+    const read = vi.spyOn(tasks, "getLinearAssigneeMatch");
+
+    await apply({ state: LINEAR_STATES.done, updatedFrom: { stateId: LINEAR_STATES.todo.id } });
+
+    expect(read).not.toHaveBeenCalled();
   });
 });

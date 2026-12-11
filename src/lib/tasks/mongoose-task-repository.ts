@@ -1,5 +1,6 @@
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
+  type LinearAssigneeMatch,
   type TaskCreateRecord,
   type TaskRepository,
   type TaskUpdateRecord,
@@ -41,6 +42,19 @@ const OBJECT_ID = /^[a-f\d]{24}$/i;
 const CLAIM_PATHS: Record<TrackerLinkField, "mondayLinkClaim" | "linearLinkClaim"> = {
   mondayItemId: "mondayLinkClaim",
   linearIssueId: "linearLinkClaim",
+};
+
+type ClaimDrop = { $set?: Record<string, unknown>; $unset: Record<string, 1> };
+
+/**
+ * Adds the Linear assignee match to the update that drops a push's claim, so
+ * both land in one atomic write: saved, forgotten for null, or left as stored
+ * when it is not given.
+ */
+const withLinearAssignee = (update: ClaimDrop, match: LinearAssigneeMatch | null | undefined): ClaimDrop => {
+  if (match === undefined) return update;
+  if (match === null) return { ...update, $unset: { ...update.$unset, linearAssignee: 1 } };
+  return { ...update, $set: { ...update.$set, linearAssignee: { name: match.name, userId: match.userId } } };
 };
 
 export const createMongooseTaskRepository = (): TaskRepository => ({
@@ -132,7 +146,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       .exec();
     return doc?.[claim]?.at ?? null;
   },
-  finishTrackerPush: async (tenantId, id, field, token) => {
+  finishTrackerPush: async (tenantId, id, field, token, linearAssignee) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -142,13 +156,13 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        { $unset: { [claim]: 1 } },
+        withLinearAssignee({ $unset: { [claim]: 1 } }, linearAssignee),
         { returnDocument: "before", timestamps: false },
       )
       .exec();
     return doc ? { task: toTask(doc), pending: doc[claim]?.pending === true } : null;
   },
-  completeTrackerLink: async (tenantId, id, field, token, link) => {
+  completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -156,10 +170,26 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        { $set: { [field]: link }, $unset: { [claim]: 1 } },
+        withLinearAssignee({ $set: { [field]: link }, $unset: { [claim]: 1 } }, linearAssignee),
         { returnDocument: "after" },
       )
       .exec();
     return doc ? toTask(doc) : null;
+  },
+  getLinearAssigneeMatch: async (tenantId, id) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    // https://mongoosejs.com/docs/tutorials/lean.html
+    const doc = await getTaskModel()
+      .findOne({ _id: id, tenantId })
+      .select({ linearAssignee: 1 })
+      .lean()
+      .exec();
+    const match = doc?.linearAssignee;
+    // A match missing either part is not known.
+    return typeof match?.name === "string" && (match.userId === null || typeof match.userId === "string")
+      ? { name: match.name, userId: match.userId }
+      : null;
   },
 });

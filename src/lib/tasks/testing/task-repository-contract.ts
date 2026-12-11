@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
+  type LinearAssigneeMatch,
   type TaskRepository,
   type TrackerLinkField,
 } from "../task-repository";
@@ -223,6 +224,134 @@ export const registerTaskRepositoryContract = (
     expect(claimed).toEqual(task);
     expect(finished?.task).toEqual(task);
     expect(await tasks.getByTenantAndId(task.tenantId, task.id)).toEqual(task);
+  });
+
+  it("stores no Linear assignee match until a push to Linear saves one", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks, { linearIssueId: "lin-3" });
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a");
+
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toBeNull();
+  });
+
+  it("saves the Linear assignee match with the finish of a push, and replaces, keeps or forgets it with each later finish", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    const finishWith = async (token: string, match?: LinearAssigneeMatch | null) => {
+      await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token, now });
+      await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, match);
+      return tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+    };
+
+    expect(await finishWith("a", { name: "jdoe", userId: "user-alice" })).toEqual({
+      name: "jdoe",
+      userId: "user-alice",
+    });
+    expect(await finishWith("b")).toEqual({ name: "jdoe", userId: "user-alice" });
+    expect(await finishWith("c", { name: "carol@agency.test", userId: null })).toEqual({
+      name: "carol@agency.test",
+      userId: null,
+    });
+    expect(await finishWith("d", null)).toBeNull();
+  });
+
+  it("saves the Linear assignee match with the link of a push, or forgets it", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "a", "lin-1", {
+      name: "jdoe",
+      userId: "user-alice",
+    });
+    const saved = await tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now });
+    await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", "lin-2", null);
+
+    expect(linked).toMatchObject({ linearIssueId: "lin-1" });
+    expect(saved).toEqual({ name: "jdoe", userId: "user-alice" });
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toBeNull();
+  });
+
+  it("saves no Linear assignee match for a push whose claim no longer holds", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    const match = { name: "jdoe", userId: "user-alice" };
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "other", match)).toBeNull();
+    expect(await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "other", "x", match)).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toBeNull();
+
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
+      token: "newer",
+      now: later(TRACKER_LINK_CLAIM_TTL_MS),
+    });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "newer", {
+      name: "carol@agency.test",
+      userId: null,
+    });
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", match)).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toEqual({
+      name: "carol@agency.test",
+      userId: null,
+    });
+  });
+
+  it("never shows the Linear assignee match on a Task, and keeps it through a push to Monday.com and a save", async () => {
+    const tasks = createRepository();
+    const issueId = `lin-${randomUUID()}`;
+    const itemId = `item-${randomUUID()}`;
+    const task = await newTask(tasks, { linearIssueId: issueId });
+    const match = { name: "jdoe", userId: "user-alice" };
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    const finished = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", match);
+    const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "b", now });
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "b", itemId);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "c", now });
+    const mondayFinished = await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "c");
+    const updated = await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" });
+    const kept = await tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "d", now });
+    const relinked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "d", issueId, match);
+
+    expect(finished?.task).toEqual(task);
+    expect(kept).toEqual(match);
+    const seen = [
+      finished?.task,
+      claimed,
+      linked,
+      mondayFinished?.task,
+      updated,
+      relinked,
+      await tasks.getByTenantAndId(task.tenantId, task.id),
+      await tasks.getByLinearIssueId(issueId),
+      await tasks.getByMondayItemId(itemId),
+      ...(await tasks.listByTenantAndProject(task.tenantId, task.projectId)),
+    ];
+    expect(seen).toHaveLength(10);
+    for (const shown of seen) {
+      expect(shown).not.toBeNull();
+      expect(shown).not.toHaveProperty("linearAssignee");
+    }
+  });
+
+  it("scopes the Linear assignee match to the Tenant and answers null for an unknown or malformed id", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", {
+      name: "jdoe",
+      userId: "user-alice",
+    });
+
+    expect(await tasks.getLinearAssigneeMatch("another-tenant", task.id)).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, missingId)).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, "not-an-id")).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toEqual({
+      name: "jdoe",
+      userId: "user-alice",
+    });
   });
 
   it("scopes claims to the Tenant and answers null for an unknown or malformed id", async () => {

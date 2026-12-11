@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
 import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
 import { LinearClientError } from "./linear-client";
+import { createLinearHttpClient } from "./linear-http-client";
 import {
   handleLinearWebhook,
   LINEAR_WEBHOOK_MAX_BYTES,
@@ -10,6 +12,7 @@ import {
   type LinearWebhookRuntime,
 } from "./linear-webhook-api";
 import { linearIssueUpdateEventSchema } from "./linear-webhook-schemas";
+import { syncTaskToLinear } from "./push-task-to-linear";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
   issueUpdatePayload,
@@ -536,5 +539,89 @@ describe("handleLinearWebhook", () => {
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([
       expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
     ]);
+  });
+});
+
+describe("handleLinearWebhook after AgencyOS pushed the assignee", () => {
+  // Alice as Linear's users query and IssuePayload name her; "jdoe" is her display name.
+  const aliceUser = {
+    id: LINEAR_USERS.alice.id,
+    name: LINEAR_USERS.alice.name,
+    displayName: "jdoe",
+    email: LINEAR_USERS.alice.email,
+  };
+  const issueNode = (assignee: typeof aliceUser | null) => ({
+    id: LINEAR_ISSUE_ID,
+    identifier: "ENG-123",
+    title: "Draft homepage",
+    description: "Agency scope",
+    trashed: null,
+    state: { type: "unstarted" },
+    assignee,
+  });
+
+  /** Pushes the Task, assigned "jdoe", through the Linear adapter: the issue read, the users query, the update. */
+  const pushAssignee = async ({ tasks, syncLogs, task }: Awaited<ReturnType<typeof setup>>) => {
+    const scripted = createScriptedFetch([
+      { json: { data: { issue: issueNode(null) } } },
+      { json: { data: { users: { nodes: [aliceUser] } } } },
+      { json: { data: { issueUpdate: { success: true, issue: issueNode(aliceUser) } } } },
+    ]);
+    const linear = createLinearHttpClient(
+      { LINEAR_API_KEY: "test-token", LINEAR_TEAM_ID: "9cfb482a-81e3-4154-b5b9-2c805e70a02d" },
+      { fetch: scripted.fetch, sleep: async () => undefined },
+    );
+    const saved = (await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "jdoe" }))!;
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear })(saved);
+    expect(result.status).toBe("synced");
+    expect(scripted.remaining()).toBe(0);
+    return saved;
+  };
+
+  it("answers Linear's echo and a real change at once, while Linear's users query would never answer", async () => {
+    const context = await setup();
+    const saved = await pushAssignee(context);
+    const { tasks, findUserId, mirrorElsewhere, deliver } = context;
+    findUserId.mockImplementation(() => new Promise<string | null>(() => undefined));
+
+    const echo = await deliver(
+      signedDelivery(issueUpdatePayload({ assignee: LINEAR_USERS.alice, updatedFrom: { assigneeId: null } })),
+    );
+    const change = await deliver(
+      signedDelivery(
+        issueUpdatePayload({
+          assignee: LINEAR_USERS.bob,
+          updatedFrom: { assigneeId: LINEAR_USERS.alice.id },
+          createdAt: "2026-12-10T11:59:59.500Z",
+        }),
+      ),
+    );
+
+    expect(echo).toEqual({ status: 200, body: expect.objectContaining({ outcome: "unchanged", patch: {} }) });
+    expect(change).toEqual({
+      status: 200,
+      body: expect.objectContaining({ outcome: "success", patch: { assignee: "bob@agency.test" } }),
+    });
+    expect(findUserId).not.toHaveBeenCalled();
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({
+      ...saved,
+      assignee: "bob@agency.test",
+      updatedAt: expect.any(String),
+    });
+    expect(await tasks.getByTenantAndId("tenant-a", saved.id)).toMatchObject({ assignee: "bob@agency.test" });
+  });
+
+  it("asks Linear as before once the Task's assignee changed after the push", async () => {
+    const context = await setup();
+    await pushAssignee(context);
+    const { tasks, task, findUserId, deliver } = context;
+    await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "carol@agency.test" });
+
+    const result = await deliver(
+      signedDelivery(issueUpdatePayload({ assignee: LINEAR_USERS.alice, updatedFrom: { assigneeId: null } })),
+    );
+
+    expect(findUserId).toHaveBeenCalledExactlyOnceWith("carol@agency.test");
+    expect(result.body).toMatchObject({ outcome: "success", patch: { assignee: "alice@agency.test" } });
   });
 });

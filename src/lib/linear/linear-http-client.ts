@@ -604,6 +604,14 @@ export const createLinearHttpClient = (
     return userId === null ? {} : { assigneeId: userId };
   };
 
+  /** Adds the user a requested name matched, read from the input already sent: no request. */
+  const withMatch = (
+    issue: LinearIssue,
+    requested: string | null | undefined,
+    input: { assigneeId?: string | null },
+  ): LinearIssue =>
+    typeof requested === "string" ? { ...issue, matchedAssigneeId: input.assigneeId ?? null } : issue;
+
   return {
     findUserId: async (name) => {
       const wanted = name.trim();
@@ -632,7 +640,8 @@ export const createLinearHttpClient = (
           },
         },
       });
-      return toPayloadIssue(data.issueCreate, "issueCreate", input.assignee);
+      const issue = toPayloadIssue(data.issueCreate, "issueCreate", input.assignee);
+      return withMatch(issue, input.assignee, assignee);
     },
 
     updateIssue: async (id, input) => {
@@ -655,13 +664,13 @@ export const createLinearHttpClient = (
           changes.stateId = await stateIdFor(input.status);
         }
       }
-      if (input.assignee !== undefined) {
-        Object.assign(changes, await assigneeInput(input.assignee));
-      }
+      const assignee = input.assignee === undefined ? {} : await assigneeInput(input.assignee);
+      Object.assign(changes, assignee);
 
       if (Object.keys(changes).length === 0) {
         // Nothing to change, so answer with the issue instead of sending an empty update.
-        return toLinearIssue(current ?? (await readIssue(id)), "issue", input.assignee, false);
+        const issue = toLinearIssue(current ?? (await readIssue(id)), "issue", input.assignee, false);
+        return withMatch(issue, input.assignee, assignee);
       }
 
       // Omitted fields keep their values. Not idempotent, so integrationRequest sends it once.
@@ -672,7 +681,8 @@ export const createLinearHttpClient = (
         document: ISSUE_UPDATE_MUTATION,
         variables: { id, input: changes },
       });
-      return toPayloadIssue(data.issueUpdate, "issueUpdate", input.assignee);
+      const issue = toPayloadIssue(data.issueUpdate, "issueUpdate", input.assignee);
+      return withMatch(issue, input.assignee, assignee);
     },
   };
 };

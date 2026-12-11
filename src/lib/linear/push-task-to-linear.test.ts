@@ -941,3 +941,184 @@ describe("syncTaskToLinear sends one push at a time", () => {
     expect(JSON.stringify(log)).not.toContain("secret");
   });
 });
+
+const BOB_ID = "b2b2b2b2-0000-4000-8000-000000000002";
+
+const operationOf = (request: { json: unknown }): string | undefined =>
+  /^(?:query|mutation) (\w+)/.exec((request.json as { query?: string } | undefined)?.query ?? "")?.[1];
+
+/** A Task linked to an issue the Linear double holds; Alice is found as "jdoe", Bob by his email. */
+const matchingSetup = async (assignee: string | null) => {
+  const linear = createUuidLinearClient({
+    [alice.id]: ["jdoe", alice.email],
+    [BOB_ID]: ["bob@agency.test"],
+  });
+  const issue = await linear.client.createIssue({
+    title: "Draft homepage",
+    description: "Scope",
+    status: "unstarted",
+    assignee: null,
+  });
+  linear.calls.length = 0;
+  const { tasks, syncLogs, task } = await setup({ assignee, linearIssueId: issue.id });
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const save = async (patch: Parameters<typeof tasks.updateByTenantAndId>[2]) =>
+    (await tasks.updateByTenantAndId("tenant-a", task.id, patch))!;
+  const saved = () => tasks.getLinearAssigneeMatch("tenant-a", task.id);
+  const logs = () => syncLogs.listByTenant("tenant-a");
+  return { linear, tasks, task, issueId: issue.id, sync, save, saved, logs };
+};
+
+describe("syncTaskToLinear saves which Linear user the assignee matched", () => {
+  it("saves it with the link of a new issue, under the assignee as pushed, from the adapter's own lookup", async () => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "ALICE" });
+    const { scripted, linear } = scriptedLinear([
+      { json: statesBody },
+      { json: { data: { users: { nodes: [alice] } } } },
+      { json: issueBody("issueCreate", { assignee: alice }) },
+    ]);
+
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear })(task);
+
+    expect(result).toMatchObject({ status: "synced", linearIssueId: ISSUE_ID });
+    expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toEqual({ name: "ALICE", userId: alice.id });
+    expect(scripted.requests.map(operationOf)).toEqual(["TeamWorkflowStates", "UsersByName", "IssueCreate"]);
+    expect(scripted.remaining()).toBe(0);
+    expect((await syncLogs.listByTenant("tenant-a")).map((log) => log.outcome)).toEqual(["success"]);
+  });
+
+  it("saves it with the finish of an update, from the adapter's own lookup", async () => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "alice", linearIssueId: ISSUE_ID });
+    const { scripted, linear } = scriptedLinear([
+      { json: { data: { issue: issueNode() } } },
+      { json: { data: { users: { nodes: [alice] } } } },
+      { json: issueBody("issueUpdate", { assignee: alice }) },
+    ]);
+
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear })(task);
+
+    expect(result).toEqual({ status: "synced", task, linearIssueId: ISSUE_ID });
+    expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toEqual({ name: "alice", userId: alice.id });
+    expect(scripted.requests.map(operationOf)).toEqual(["Issue", "UsersByName", "IssueUpdate"]);
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it("saves a null user for a name no single Linear user matches, and logs the conflict as before", async () => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "Bob", linearIssueId: ISSUE_ID });
+    const { linear } = scriptedLinear([
+      { json: { data: { issue: issueNode({ assignee: alice }) } } },
+      { json: { data: { users: { nodes: [] } } } },
+      { json: issueBody("issueUpdate", { assignee: alice }) },
+    ]);
+
+    await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear })(task);
+
+    expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toEqual({ name: "Bob", userId: null });
+    expect((await syncLogs.listByTenant("tenant-a")).map((log) => log.outcome)).toEqual(["conflict"]);
+  });
+
+  it("replaces it on the next push, and forgets it when the Task has no assignee", async () => {
+    const { sync, save, saved, linear } = await matchingSetup("jdoe");
+
+    await sync(await save({ status: "in_progress" }));
+    const first = await saved();
+    await sync(await save({ assignee: "bob@agency.test" }));
+    const second = await saved();
+    await sync(await save({ assignee: null }));
+
+    expect(first).toEqual({ name: "jdoe", userId: alice.id });
+    expect(second).toEqual({ name: "bob@agency.test", userId: BOB_ID });
+    expect(await saved()).toBeNull();
+    expect(linear.calls.map((call) => call.method)).toEqual(["updateIssue", "updateIssue", "updateIssue"]);
+  });
+
+  it("forgets it when the Linear client does not say whom the name matched", async () => {
+    const { linear, tasks, sync, save, saved } = await matchingSetup("jdoe");
+    await sync(await save({ status: "in_progress" }));
+    const update = linear.client.updateIssue;
+    const silent: LinearClient = {
+      ...linear.client,
+      updateIssue: async (id, input) => {
+        const { matchedAssigneeId: _matched, ...issue } = await update(id, input);
+        return issue;
+      },
+    };
+
+    await syncTaskToLinear({ tasks, syncLogs: createInMemorySyncLogRepository(), getLinear: () => silent })(
+      await save({ status: "done" }),
+    );
+
+    expect(await saved()).toBeNull();
+  });
+
+  it("keeps the saved match when Linear fails the update", async () => {
+    const { linear, sync, save, saved, logs } = await matchingSetup("jdoe");
+    await sync(await save({ status: "in_progress" }));
+    linear.client.updateIssue = async () => {
+      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome: "unknown" });
+    };
+
+    const result = await sync(await save({ assignee: "bob@agency.test" }));
+
+    expect(result.status).toBe("failed");
+    expect(await saved()).toEqual({ name: "jdoe", userId: alice.id });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["error", "success"]);
+  });
+
+  it.each([
+    ["refused", "not_performed" as const],
+    ["may have been carried out", "unknown" as const],
+  ])("saves nothing when the create was %s", async (_label, outcome) => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "jdoe" });
+    const linear = createUuidLinearClient({ [alice.id]: ["jdoe"] });
+    linear.client.createIssue = async () => {
+      throw new LinearClientError("Linear request failed (502)", { status: 502, outcome });
+    };
+
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client })(task);
+
+    expect(result.status).toBe("failed");
+    expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toBeNull();
+  });
+
+  it("leaves the push synced and logs nothing more when the write that saves it fails", async () => {
+    const { tasks, issueId, sync, save, saved, logs } = await matchingSetup("jdoe");
+    vi.spyOn(tasks, "finishTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+    const sent = await save({ status: "done" });
+
+    expect(await sync(sent)).toEqual({ status: "synced", task: sent, linearIssueId: issueId });
+    expect(await saved()).toBeNull();
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success"]);
+  });
+
+  it("ends on the match of the push that sent the later save, not of the push it gave way to", async () => {
+    const { linear, issueId, sync, save, saved } = await matchingSetup(null);
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ assignee: "jdoe" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ assignee: "bob@agency.test" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received.map((input) => input.assignee)).toEqual(["jdoe", "bob@agency.test"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ assignee: "bob@agency.test" });
+    expect(await saved()).toEqual({ name: "bob@agency.test", userId: BOB_ID });
+  });
+
+  it("saves nothing for a push whose claim another push took over", async () => {
+    const { linear, tasks, task, sync, save, saved } = await matchingSetup(null);
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ assignee: "jdoe" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", {
+      token: "newer",
+      now: new Date(Date.now() + TRACKER_LINK_CLAIM_TTL_MS),
+    });
+    held.release();
+
+    expect((await first).status).toBe("synced");
+    expect(await saved()).toBeNull();
+  });
+});

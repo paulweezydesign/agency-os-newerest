@@ -1,0 +1,512 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MondayClient, MondayItem } from "@/lib/monday-sync/monday-client";
+import { syncTaskToMonday } from "@/lib/monday-sync/push-task-to-monday";
+import { createInMemorySyncLogRepository as createMondayLogs } from "@/lib/monday-sync/sync-log-repository";
+import type { Task } from "@/lib/tasks/schemas";
+import {
+  createInMemoryTaskRepository,
+  TRACKER_LINK_CLAIM_TTL_MS,
+  type LinearAssigneeMatch,
+  type TaskRepository,
+  type TrackerLinkField,
+} from "@/lib/tasks/task-repository";
+import { applyLinearIssueUpdate } from "./apply-linear-webhook";
+import {
+  LinearClientError,
+  LinearIssueNotFoundError,
+  type LinearClient,
+  type LinearIssue,
+} from "./linear-client";
+import { linearIssueUpdateEventSchema } from "./linear-webhook-schemas";
+import { mapLinearIssueUpdate, type LinearOutboundIssue } from "./map-task";
+import { syncTaskToLinear } from "./push-task-to-linear";
+import { createInMemorySyncLogRepository } from "./sync-log-repository";
+import { issueUpdatePayload, LINEAR_USERS } from "./testing/linear-webhook-fixtures";
+
+// The Linear assignee match through seeded interleavings of saves, Monday.com
+// events with their push to Linear, changes made in Linear and Linear's report
+// of every assignee change, applied as the webhook applies them. Every storage
+// call of a push or a delivery, every Linear call and every Linear answer
+// waits until the seed's schedule releases it. Each write of the match and
+// each delivery's decision is checked as it happens, against Linear's users,
+// which never change here. A failure names its seed and lists its steps; set
+// LINEAR_MATCH_SEED to run that seed alone.
+
+type Scenario = { linked: boolean; linearFailures: boolean; deletions: boolean; outages: boolean };
+
+type Step = { owner: number; label: string; outcomes: readonly string[]; run: (outcome: string) => void };
+
+/** The push a call belongs to: the order and Task of its last claim, and whether Linear carried out its last call. */
+type Push = { push: number; claimOrder: number; claimed: Task | null; linearDone: boolean };
+
+type User = (typeof LINEAR_USERS)[keyof typeof LINEAR_USERS];
+
+type Report = { issueId: string; assigneeId: string | null; previous: string | null };
+
+const TENANT = "tenant-a";
+const SEEDS = 200;
+const USERS: readonly User[] = [LINEAR_USERS.alice, LINEAR_USERS.bob];
+// Alice is also found by her display name "jdoe"; carol@agency.test is no Linear user.
+const FOUND_BY: Record<string, readonly string[]> = {
+  [LINEAR_USERS.alice.id]: ["jdoe", LINEAR_USERS.alice.name, LINEAR_USERS.alice.email],
+  [LINEAR_USERS.bob.id]: [LINEAR_USERS.bob.name, LINEAR_USERS.bob.email],
+};
+const ASSIGNEES = [null, "jdoe", "alice@agency.test", "Bob Roe", "bob@agency.test", "carol@agency.test"];
+
+/** The one Linear user a name finds, as Linear's users query answers the adapter. */
+const userFor = (name: string): string | null => {
+  const wanted = name.trim().toLowerCase();
+  const found = USERS.filter((user) => FOUND_BY[user.id]!.some((candidate) => candidate.toLowerCase() === wanted));
+  return found.length === 1 ? found[0]!.id : null;
+};
+
+const emailOf = (userId: string | null): string | null =>
+  USERS.find((user) => user.id === userId)?.email ?? null;
+
+/** What a push of `task` that Linear carried out saves. */
+const matchFor = (task: Task): LinearAssigneeMatch | null =>
+  task.assignee === null ? null : { name: task.assignee, userId: userFor(task.assignee) };
+
+const shown = (match: LinearAssigneeMatch | null | undefined): string =>
+  match === undefined ? "nothing" : JSON.stringify(match);
+
+const seeded = (seed: number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const pushContext = new AsyncLocalStorage<Push>();
+
+const settle = async () => {
+  for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const runSchedule = async (seed: number, scenario: Scenario) => {
+  const random = seeded(seed);
+  const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+  const steps: string[] = [];
+  const problems: string[] = [];
+  const waiting: Step[] = [];
+  const stopped = new Set<number>();
+  const stored = createInMemoryTaskRepository();
+  let taskId = "";
+  let linearClaims = 0;
+  let lastSavedBy = 0;
+
+  const gated = <T,>(label: string, call: () => Promise<T>, done: (result: T, push?: Push) => void = () => undefined) =>
+    new Promise<T>((resolve, reject) => {
+      const push = pushContext.getStore();
+      waiting.push({
+        owner: push?.push ?? 0,
+        label,
+        outcomes: scenario.outages ? ["done", "done", "done", "done", "refused", "reply lost"] : ["done"],
+        run: (outcome) => {
+          if (outcome === "refused") {
+            reject(new Error("storage unavailable"));
+            return;
+          }
+          void call().then((result) => {
+            done(result, push);
+            if (outcome === "reply lost") reject(new Error("storage reply lost"));
+            else resolve(result);
+          });
+        },
+      });
+    });
+
+  /** Runs a storage call and checks what it did to the match, and that no Task it answers carries one. */
+  const checked = async <T,>(
+    label: string,
+    call: () => Promise<T>,
+    write?: { field: TrackerLinkField; match: LinearAssigneeMatch | null | undefined; push?: Push },
+  ): Promise<T> => {
+    const before = taskId ? await stored.getLinearAssigneeMatch(TENANT, taskId) : null;
+    const result = await call();
+    const after = taskId ? await stored.getLinearAssigneeMatch(TENANT, taskId) : null;
+    if (JSON.stringify(result ?? null).includes("linearAssignee")) {
+      problems.push(`G4: ${label} answered a Task carrying its Linear assignee match`);
+    }
+    const holder = write !== undefined && result !== null;
+    const match = write?.match;
+    if (write && match !== undefined) {
+      const { field, push } = write;
+      if (field !== "linearIssueId") problems.push(`G3: ${label} of a push to Monday.com passed ${shown(match)}`);
+      if (!push?.linearDone) problems.push(`G3: ${label} passed ${shown(match)} after a Linear call that failed`);
+      if (push?.claimed && shown(match) !== shown(matchFor(push.claimed))) {
+        problems.push(`G3: ${label} passed ${shown(match)} for a Task its claim answered as assigned ${JSON.stringify(push.claimed.assignee)}`);
+      }
+      if (holder && push) {
+        if (push.claimOrder < lastSavedBy) {
+          problems.push(`G3: ${label} of a push that claimed the Task before the push that saved the match saved over it`);
+        }
+        lastSavedBy = push.claimOrder;
+      }
+    }
+    const expected = holder && match !== undefined ? match : before;
+    if (shown(after) !== shown(expected)) {
+      problems.push(`G3: ${label} left the match ${shown(after)} where ${shown(expected)} was due`);
+    }
+    return result;
+  };
+
+  const tasks: TaskRepository = {
+    ...stored,
+    create: (input) => checked("create", () => stored.create(input)),
+    listByTenantAndProject: (tenantId, projectId) =>
+      checked("list", () => stored.listByTenantAndProject(tenantId, projectId)),
+    getByTenantAndId: (tenantId, id) => checked("read", () => stored.getByTenantAndId(tenantId, id)),
+    getByMondayItemId: (id) => checked("read by item", () => stored.getByMondayItemId(id)),
+    getByLinearIssueId: (id) => checked("read by issue", () => stored.getByLinearIssueId(id)),
+    updateByTenantAndId: (tenantId, id, patch) =>
+      checked("update", () => stored.updateByTenantAndId(tenantId, id, patch)),
+    claimTrackerPush: (tenantId, id, field, claim) =>
+      gated(
+        `claim ${field}`,
+        () => checked(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim)),
+        (task, push) => {
+          if (task === null || push === undefined || field !== "linearIssueId") return;
+          push.claimOrder = linearClaims += 1;
+          push.claimed = task;
+          push.linearDone = false;
+        },
+      ),
+    markTrackerPushPending: (tenantId, id, field, now) =>
+      gated(`mark ${field}`, () => checked(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now))),
+    finishTrackerPush: (tenantId, id, field, token, match) => {
+      const push = pushContext.getStore();
+      return gated(`finish ${field} with ${shown(match)}`, () =>
+        checked(`finish ${field}`, () => stored.finishTrackerPush(tenantId, id, field, token, match), {
+          field,
+          match,
+          push,
+        }),
+      );
+    },
+    completeTrackerLink: (tenantId, id, field, token, link, match) => {
+      const push = pushContext.getStore();
+      return gated(`link ${field} with ${shown(match)}`, () =>
+        checked(`link ${field}`, () => stored.completeTrackerLink(tenantId, id, field, token, link, match), {
+          field,
+          match,
+          push,
+        }),
+      );
+    },
+  };
+
+  const issues = new Map<string, string | null>();
+  const reports: Report[] = [];
+  let issueIds = 0;
+  const newIssueId = () => `00000000-0000-4000-8000-${String((issueIds += 1)).padStart(12, "0")}`;
+  const assign = (issueId: string, assigneeId: string | null) => {
+    const previous = issues.get(issueId) ?? null;
+    issues.set(issueId, assigneeId);
+    if (assigneeId !== previous) reports.push({ issueId, assigneeId, previous });
+  };
+
+  const send = (kind: "create" | "update", id: string | null, input: LinearOutboundIssue) =>
+    new Promise<LinearIssue>((resolve, reject) => {
+      const push = pushContext.getStore()!;
+      waiting.push({
+        owner: push.push,
+        label: `${kind} reaches Linear, assigning ${JSON.stringify(input.assignee)}`,
+        outcomes: scenario.linearFailures
+          ? ["ok", "ok", "ok", "refused", "unknown, applied", "unknown, not applied"]
+          : ["ok"],
+        run: (outcome) => {
+          // As the adapter: a name no single Linear user has leaves the issue's assignee alone.
+          const matched = input.assignee === null ? undefined : userFor(input.assignee);
+          const issueId = id ?? newIssueId();
+          const gone = kind === "update" && !issues.has(issueId);
+          if (!gone && (outcome === "ok" || outcome === "unknown, applied")) {
+            assign(issueId, input.assignee === null ? null : (matched ?? issues.get(issueId) ?? null));
+          }
+          const error = gone
+            ? new LinearIssueNotFoundError("Linear issue is in the trash.")
+            : outcome === "refused"
+              ? new LinearClientError("Linear did not carry out the request.", { status: 400, outcome: "not_performed" })
+              : outcome.startsWith("unknown")
+                ? new LinearClientError("Linear request failed (503)", { status: 503, outcome: "unknown" })
+                : null;
+          waiting.push({
+            owner: push.push,
+            label: `Linear answers the ${kind}`,
+            outcomes: ["ok"],
+            run: () => {
+              push.linearDone = error === null;
+              if (error) {
+                reject(error);
+                return;
+              }
+              resolve({
+                ...input,
+                id: issueId,
+                assignee: input.assignee !== null && matched === null ? emailOf(issues.get(issueId) ?? null) : input.assignee,
+                ...(matched === undefined ? {} : { matchedAssigneeId: matched }),
+              });
+            },
+          });
+        },
+      });
+    });
+
+  const linear: LinearClient = {
+    findUserId: async () => {
+      problems.push("a push asked Linear's users query");
+      return null;
+    },
+    createIssue: (input) => send("create", null, input),
+    updateIssue: (id, input) => send("update", id, input as LinearOutboundIssue),
+  };
+  let items = 0;
+  const monday: MondayClient = {
+    readItem: async () => {
+      throw new Error("not read by a push");
+    },
+    createItem: async (input) => ({ ...input, id: String(2_000_000_000 + (items += 1)) }),
+    updateItem: async (id, input) => ({ ...(input as MondayItem), id }),
+  };
+  const linearLogs = createInMemorySyncLogRepository();
+  const toLinear = syncTaskToLinear({ tasks, syncLogs: linearLogs, getLinear: () => linear });
+  const toMonday = syncTaskToMonday({ tasks, syncLogs: createMondayLogs(), getMonday: () => monday });
+
+  vi.setSystemTime(new Date("2026-12-10T12:00:00.000Z"));
+  const created = await tasks.create({
+    tenantId: TENANT,
+    projectId: "project-1",
+    title: "T0",
+    description: "",
+    status: "todo",
+    assignee: null,
+  });
+  taskId = created.id;
+  if (scenario.linked) {
+    const issueId = newIssueId();
+    issues.set(issueId, null);
+    await tasks.updateByTenantAndId(TENANT, taskId, { linearIssueId: issueId, mondayItemId: "1999999999" });
+  }
+  const current = async () => (await stored.getByTenantAndId(TENANT, taskId))!;
+
+  let pushes = 0;
+  const running: Array<Promise<unknown>> = [];
+  const deliveries: Array<Promise<unknown>> = [];
+  const start = (field: TrackerLinkField, copy: Task) => {
+    pushes += 1;
+    const push: Push = { push: pushes, claimOrder: 0, claimed: null, linearDone: false };
+    const sync = field === "linearIssueId" ? toLinear : toMonday;
+    running.push(
+      pushContext.run(push, () => sync(copy)).catch((error: unknown) => {
+        problems.push(`push ${push.push} threw ${String(error)}`);
+      }),
+    );
+    steps.push(`push ${pushes} to ${field}`);
+  };
+
+  let saves = 0;
+  const save = async () => {
+    saves += 1;
+    const patch = { assignee: pick(ASSIGNEES), ...(random() < 0.5 ? { title: `T${saves}` } : {}) };
+    const saved = (await tasks.updateByTenantAndId(TENANT, taskId, patch))!;
+    steps.push(`save ${saves} ${JSON.stringify(patch)}`);
+    // A push may be given a copy older than the Task its claim answers.
+    const copy = random() < 0.2 ? created : saved;
+    start("linearIssueId", copy);
+    start("mondayItemId", copy);
+  };
+
+  // As the Monday.com webhook does: the Task takes the change, and only Linear is pushed.
+  const mondayEvent = async () => {
+    const patch = { assignee: pick(ASSIGNEES) };
+    const changed = (await tasks.updateByTenantAndId(TENANT, taskId, patch))!;
+    steps.push(`Monday.com changed the Task: ${JSON.stringify(patch)}`);
+    start("linearIssueId", changed);
+  };
+
+  const changeInLinear = async () => {
+    const link = (await current()).linearIssueId;
+    if (link === null || !issues.has(link)) return;
+    const user = pick([null, ...USERS]);
+    assign(link, user?.id ?? null);
+    steps.push(`changed in Linear: assigned ${user?.name ?? "no one"}`);
+  };
+
+  const deleteInLinear = async () => {
+    const link = (await current()).linearIssueId;
+    if (link === null || !issues.delete(link)) return;
+    steps.push("the issue was deleted in Linear");
+  };
+
+  // As the Linear webhook does: the Task is read under the event's claim, the
+  // change applied through the repository, and only Monday.com is pushed.
+  let delivered = 0;
+  const deliver = async () => {
+    const report = reports.shift()!;
+    const delivery = (delivered += 1);
+    const task = await tasks.getByTenantAndId(TENANT, taskId);
+    if (task === null || task.linearIssueId !== report.issueId) return;
+    const user = USERS.find((candidate) => candidate.id === report.assigneeId) ?? null;
+    const event = linearIssueUpdateEventSchema.parse(
+      issueUpdatePayload({ issueId: report.issueId, assignee: user, updatedFrom: { assigneeId: report.previous } }),
+    );
+    const asked: string[] = [];
+    let read: LinearAssigneeMatch | null | undefined;
+    const inbound: TaskRepository = {
+      ...tasks,
+      getLinearAssigneeMatch: (tenantId, id) => {
+        const answer = gated(`delivery ${delivery} reads the match`, () => stored.getLinearAssigneeMatch(tenantId, id));
+        answer.then(
+          (value) => {
+            read = value;
+          },
+          () => undefined,
+        );
+        return answer;
+      },
+    };
+    const result = await applyLinearIssueUpdate({
+      event,
+      task,
+      tasks: inbound,
+      syncLogs: linearLogs,
+      findUserId: async (name) => {
+        asked.push(name);
+        return userFor(name);
+      },
+    });
+    steps.push(
+      `delivery ${delivery}: Linear assigned ${user?.name ?? "no one"} to the Task assigned ${JSON.stringify(task.assignee)}; read ${shown(read)}; asked Linear ${asked.length} times; applied ${JSON.stringify(result.patch)}`,
+    );
+
+    const candidate = mapLinearIssueUpdate(event, task).patch.assignee;
+    if (typeof candidate === "string" && user !== null && task.assignee !== null) {
+      const known = read?.name === task.assignee;
+      const dropped = result.patch.assignee === undefined;
+      // Before the match was saved, the users query alone decided this.
+      if (dropped !== (userFor(task.assignee) === user.id)) {
+        problems.push(`G1: delivery ${delivery} ${dropped ? "dropped" : "applied"} ${user.name} for a Task assigned ${JSON.stringify(task.assignee)}`);
+      }
+      if (dropped && asked.length === 0 && !(known && read?.userId === user.id)) {
+        problems.push(`G1: delivery ${delivery} dropped ${user.name} without asking Linear or a saved match for that user`);
+      }
+      if (known && asked.length > 0) {
+        problems.push(`G2: delivery ${delivery} asked Linear although the saved match is for the Task's assignee`);
+      }
+      if (!known && asked.length !== 1) {
+        problems.push(`G5: delivery ${delivery} asked Linear ${asked.length} times without a saved match for the Task's assignee`);
+      }
+    } else if (read !== undefined || asked.length > 0) {
+      problems.push(`delivery ${delivery} read the match or asked Linear for an event that needs neither`);
+    }
+    if (Object.keys(result.patch).length > 0) start("mondayItemId", await current());
+  };
+
+  let savesLeft = 6;
+  let mondayEventsLeft = 2;
+  let changesLeft = 4;
+  let expiries = 0;
+  for (let turn = 0; ; turn += 1) {
+    if (turn === 5_000) {
+      problems.push("the pushes and deliveries did not settle");
+      break;
+    }
+    await settle();
+    const ready = waiting.filter((step) => !stopped.has(step.owner));
+    const moves: Array<() => Promise<void> | void> = ready.map((step) => () => {
+      waiting.splice(waiting.indexOf(step), 1);
+      const outcome = pick(step.outcomes);
+      steps.push(`${step.owner ? `push ${step.owner}` : "webhook"}: ${step.label} (${outcome})`);
+      step.run(outcome);
+    });
+    if (savesLeft > 0) {
+      for (let weight = 0; weight < Math.max(1, ready.length >> 1); weight += 1) {
+        moves.push(async () => {
+          savesLeft -= 1;
+          await save();
+        });
+      }
+    }
+    if (mondayEventsLeft > 0 && random() < 0.2) {
+      moves.push(async () => {
+        mondayEventsLeft -= 1;
+        await mondayEvent();
+      });
+    }
+    if (changesLeft > 0 && random() < 0.3) {
+      moves.push(async () => {
+        changesLeft -= 1;
+        await changeInLinear();
+      });
+    }
+    if (scenario.deletions && random() < 0.03) moves.push(deleteInLinear);
+    // A delivery waits on its gated read, so it runs beside the schedule.
+    if (reports.length > 0) moves.push(() => void deliveries.push(deliver()));
+    if (scenario.outages && ready.length > 0) {
+      if (expiries < 2 && random() < 0.05) {
+        moves.push(() => {
+          expiries += 1;
+          vi.setSystemTime(Date.now() + TRACKER_LINK_CLAIM_TTL_MS);
+          steps.push("a claim lifetime passes");
+        });
+      }
+      const pushSteps = ready.filter((step) => step.owner > 0);
+      if (stopped.size === 0 && pushSteps.length > 0 && random() < 0.03) {
+        moves.push(() => {
+          const victim = pick(pushSteps).owner;
+          stopped.add(victim);
+          steps.push(`push ${victim} stops`);
+        });
+      }
+    }
+    if (moves.length === 0) break;
+    vi.setSystemTime(Date.now() + 100);
+    await pick(moves)();
+  }
+
+  await settle();
+  await Promise.all(deliveries.map((delivery) => delivery.catch((error: unknown) => {
+    problems.push(`a delivery threw ${String(error)}`);
+  })));
+  if (stopped.size === 0) {
+    if (waiting.length > 0) problems.push(`still waiting: ${waiting.map((step) => step.label).join(", ")}`);
+    await Promise.all(running);
+  }
+  return { problems, steps };
+};
+
+const SCENARIOS: Array<[string, Scenario]> = [
+  ["a linked Task", { linked: true, linearFailures: false, deletions: false, outages: false }],
+  [
+    "a Task with no issue yet, Linear failures and deleted issues",
+    { linked: false, linearFailures: true, deletions: true, outages: false },
+  ],
+  [
+    "stopped pushes, expired claims and storage failures",
+    { linked: true, linearFailures: true, deletions: true, outages: true },
+  ],
+];
+
+describe("the Linear assignee match through seeded interleavings", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const only = process.env.LINEAR_MATCH_SEED;
+  const seeds = only ? [Number(only)] : Array.from({ length: SEEDS }, (_, index) => index + 1);
+
+  it.each(SCENARIOS)("keeps its promises: %s", async (_name, scenario) => {
+    for (const seed of seeds) {
+      const { problems, steps } = await runSchedule(seed, scenario);
+      expect(problems, `seed ${seed}:\n${steps.join("\n")}`).toEqual([]);
+    }
+  });
+});

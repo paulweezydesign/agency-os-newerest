@@ -5,6 +5,7 @@ import type { Task } from "@/lib/tasks/schemas";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
   TRACKER_PUSH_STALLED_AFTER_MS,
+  type LinearAssigneeMatch,
   type TaskRepository,
 } from "@/lib/tasks/task-repository";
 import {
@@ -118,6 +119,16 @@ const sameIssue = (left: LinearOutboundIssue, right: LinearOutboundIssue): boole
   left.status === right.status &&
   left.assignee === right.assignee;
 
+/**
+ * What a push Linear carried out saves about the Task's assignee: the Linear
+ * user the name it sent matched. Null forgets the stored match: the push sent
+ * no assignee, or the client did not say whom the name matched.
+ */
+const assigneeMatch = (mapped: LinearOutboundIssue, issue: LinearIssue): LinearAssigneeMatch | null =>
+  mapped.assignee === null || issue.matchedAssigneeId === undefined
+    ? null
+    : { name: mapped.assignee, userId: issue.matchedAssigneeId };
+
 const quoted = (assignee: string | null): string =>
   assignee === null ? "no one" : `"${sanitizeProviderText(assignee)}"`;
 
@@ -171,6 +182,12 @@ const savedEntry = (
  * sets no mark and finds no Task before its issue is linked, so a change
  * Linear reported never by itself makes a push to Linear. An issue is created
  * only under the claim, so two pushes cannot both create one.
+ *
+ * A push Linear carried out saves which Linear user the Task's assignee
+ * matched in the same storage write that drops its claim or links the issue,
+ * so only the push holding the claim saves it, and Linear's webhook can tell
+ * the echo of this push from a change without asking Linear. A push that
+ * failed saves nothing.
  */
 export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
   const sync = async (task: Task): Promise<LinearSyncResult> => {
@@ -241,9 +258,15 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
     return retaken !== null ? { held: true, task: retaken } : { held: false, heldSince: null };
   };
 
-  /** Drops this push's claim. Null when another push took it over, or it could not be dropped and expires. */
-  const finish = (task: Task, token: string) =>
-    deps.tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token).catch(() => null);
+  /**
+   * Drops this push's claim, saving `linearAssignee` in the same write when it
+   * is given. Null when another push took the claim over, or it could not be
+   * dropped and expires.
+   */
+  const finish = (task: Task, token: string, linearAssignee?: LinearAssigneeMatch | null) =>
+    deps.tasks
+      .finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, linearAssignee)
+      .catch(() => null);
 
   /**
    * Sends the Task as this push claimed it: an update when it is linked,
@@ -277,7 +300,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
       return next ?? { status: "failed", task };
     }
 
-    const finished = await finish(task, token);
+    const finished = await finish(task, token, assigneeMatch(mapped, issue));
     // A save that gave way to this push is sent on even when the Task now
     // matches what this push sent: the issue may have changed in Linear since.
     const next = finished?.pending ? sync(finished.task) : null;
@@ -322,7 +345,14 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
 
     const linearIssueId = issue.id;
     const linked = await deps.tasks
-      .completeTrackerLink(task.tenantId, task.id, "linearIssueId", token, linearIssueId)
+      .completeTrackerLink(
+        task.tenantId,
+        task.id,
+        "linearIssueId",
+        token,
+        linearIssueId,
+        assigneeMatch(mapped, issue),
+      )
       .catch(() => null);
     if (linked === null) {
       await log({

@@ -26,7 +26,12 @@ export type ApplyLinearWebhookDeps = {
   task: Task;
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
-  /** The Linear user an AgencyOS assignee is mirrored to, through the Linear API. */
+  /**
+   * The Linear user an AgencyOS assignee is mirrored to, through the Linear
+   * API. Asked only when no match saved by the last push to Linear is known
+   * for the Task's current assignee: none is stored, it is for another
+   * assignee, or it cannot be read.
+   */
   findUserId: (name: string) => Promise<string | null>;
 };
 
@@ -55,15 +60,24 @@ const withoutAssignee = ({ status }: LinearInboundPatch): LinearInboundPatch =>
  * Outbound, an AgencyOS assignee is matched to a Linear user by name, display
  * name or email; the webhook names the user only by name and email. When the
  * Task's assignee already resolves to the user Linear now names, the event is
- * the echo of AgencyOS's own update, and the Task keeps its assignee.
+ * the echo of AgencyOS's own update, and the Task keeps its assignee. The
+ * match the last push to Linear saved answers that while it is for the
+ * Task's current assignee, without asking Linear; otherwise Linear is asked.
  */
 const dropAssigneeEcho = async (
   change: LinearInboundChange,
-  { event, task, findUserId }: ApplyLinearWebhookDeps,
+  { event, task, tasks, findUserId }: ApplyLinearWebhookDeps,
 ): Promise<LinearInboundChange> => {
   const user = event.data.assignee;
   if (typeof change.patch.assignee !== "string" || !user || task.assignee === null) {
     return change;
+  }
+  const echo = { ...change, patch: withoutAssignee(change.patch) };
+  // A match that cannot be read is not known, so Linear is asked as before.
+  const saved = await tasks.getLinearAssigneeMatch(task.tenantId, task.id).catch(() => null);
+  if (saved?.name === task.assignee) {
+    // A saved null means the assignee matches no Linear user: a real change.
+    return saved.userId === user.id ? echo : change;
   }
   let current: string | null;
   try {
@@ -82,7 +96,7 @@ const dropAssigneeEcho = async (
       ],
     };
   }
-  return current === user.id ? { ...change, patch: withoutAssignee(change.patch) } : change;
+  return current === user.id ? echo : change;
 };
 
 const list = (items: string[]): string => items.join(" and ");

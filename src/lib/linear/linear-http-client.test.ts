@@ -188,7 +188,7 @@ describe("Linear HTTP client createIssue", () => {
     });
   });
 
-  it("returns the created issue with the AgencyOS assignee name", async () => {
+  it("returns the created issue with the AgencyOS assignee name and the user it matched", async () => {
     const { linear } = setup([
       { json: statesBody() },
       { json: usersBody(alice) },
@@ -201,6 +201,7 @@ describe("Linear HTTP client createIssue", () => {
       description: "Scope",
       status: "unstarted",
       assignee: "alice@agency.test",
+      matchedAssigneeId: ALICE_ID,
     });
   });
 
@@ -601,6 +602,98 @@ describe("Linear HTTP client updateIssue", () => {
       'Linear saved issue ENG-123, but its status is of type "canceled", which AgencyOS does not mirror.',
     );
     expect(error.outcome).toBe("unknown");
+  });
+});
+
+describe("Linear HTTP client assignee match", () => {
+  it.each([
+    ["one user", [alice], ALICE_ID],
+    ["no user", [], null],
+    ["two users", [alice, { ...bob, name: "alice" }], null],
+  ])("answers a create with the user the name matched (%s), from the lookup it already made", async (_label, nodes, matched) => {
+    const { scripted, linear } = setup([
+      { json: statesBody() },
+      { json: usersBody(...nodes) },
+      { json: created({ assignee: matched === null ? null : alice }) },
+    ]);
+
+    await expect(linear.createIssue({ ...draft, assignee: "alice" })).resolves.toMatchObject({
+      matchedAssigneeId: matched,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "UsersByName",
+      "IssueCreate",
+    ]);
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it.each([
+    ["one user", [bob], BOB_ID],
+    ["no user", [], null],
+    ["two users", [bob, { ...alice, name: "Bob Roe" }], null],
+  ])("answers an update with the user the name matched (%s), from the lookup it already made", async (_label, nodes, matched) => {
+    const { scripted, linear } = setup([
+      { json: { data: { issue: issue() } } },
+      { json: usersBody(...nodes) },
+      { json: updated({ assignee: matched === null ? alice : bob }) },
+    ]);
+
+    await expect(
+      linear.updateIssue(ISSUE_ID, { ...draft, assignee: "Bob Roe" }),
+    ).resolves.toMatchObject({ matchedAssigneeId: matched });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "Issue",
+      "UsersByName",
+      "IssueUpdate",
+    ]);
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it("answers no match for a cleared assignee, and looks no one up", async () => {
+    const create = setup([{ json: statesBody() }, { json: created({ assignee: null }) }]);
+    const update = setup([{ json: updated({ assignee: null }) }]);
+
+    const createdIssue = await create.linear.createIssue({ ...draft, assignee: null });
+    const updatedIssue = await update.linear.updateIssue(ISSUE_ID, { assignee: null });
+
+    expect(createdIssue).not.toHaveProperty("matchedAssigneeId");
+    expect(updatedIssue).not.toHaveProperty("matchedAssigneeId");
+    expect(create.scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "IssueCreate",
+    ]);
+    expect(update.scripted.requests.map((request) => operationOf(request.json))).toEqual(["IssueUpdate"]);
+  });
+
+  it("answers no match for an update that names no assignee", async () => {
+    const { linear } = setup([{ json: updated() }]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { title: "Draft homepage" })).resolves.not.toHaveProperty(
+      "matchedAssigneeId",
+    );
+  });
+
+  it("answers null for a blank name without looking anyone up", async () => {
+    const { scripted, linear } = setup([{ json: statesBody() }, { json: created({ assignee: null }) }]);
+
+    await expect(linear.createIssue({ ...draft, assignee: "  " })).resolves.toMatchObject({
+      matchedAssigneeId: null,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "IssueCreate",
+    ]);
+  });
+
+  it("answers null when a name that matches no one leaves nothing to update", async () => {
+    const { scripted, linear } = setup([{ json: usersBody() }, { json: { data: { issue: issue() } } }]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { assignee: "carol" })).resolves.toMatchObject({
+      assignee: "alice@agency.test",
+      matchedAssigneeId: null,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["UsersByName", "Issue"]);
   });
 });
 

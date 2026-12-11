@@ -59,4 +59,33 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     expect(heldSince).toEqual(at);
     expect(marked).toEqual({ task, pending: true });
   });
+
+  it("stores the Linear assignee match beside the Task and reads one missing a part as none", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await tasks.create({
+      tenantId: `${tenantPrefix}${randomUUID()}`,
+      projectId: "project-synthetic",
+      title: "Draft homepage",
+      description: "Agency scope",
+      status: "todo",
+      assignee: "carol@agency.test",
+    });
+    const _id = new mongoose.Types.ObjectId(task.id);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now: new Date() });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", {
+      name: "carol@agency.test",
+      userId: null,
+    });
+    const stored = await getTaskModel().collection.findOne({ _id });
+
+    await getTaskModel().collection.updateOne({ _id }, { $set: { linearAssignee: { name: "jdoe" } } });
+    const withoutUser = await tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+    await getTaskModel().collection.updateOne({ _id }, { $set: { linearAssignee: { userId: "user-alice" } } });
+    const withoutName = await tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+
+    expect(stored?.linearAssignee).toEqual({ name: "carol@agency.test", userId: null });
+    expect(stored?.updatedAt).toEqual(new Date(task.updatedAt));
+    expect(withoutUser).toBeNull();
+    expect(withoutName).toBeNull();
+  });
 });

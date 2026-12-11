@@ -4,7 +4,7 @@
 
 **Blocked by:** 30 (same push function; landed in 75ab5c5)
 
-**Status:** ready-for-agent
+**Status:** done (as built below)
 
 **Owns:** `src/lib/tasks/schemas.ts`, the Task repository port, both Task repositories, the Task model, `testing/task-repository-contract.ts` and their tests; `src/lib/linear/linear-client.ts`, `linear-http-client.ts`, `push-task-to-linear.ts`, `apply-linear-webhook.ts` and their tests; `src/lib/linear/linear-webhook-api.test.ts`; any test double or fixture that implements the Linear client port. Not the Monday.com files, not the webhook handlers, not `docs/`, `CONTEXT.md` or `.scratch/`.
 
@@ -31,3 +31,11 @@
 - Repositories (contract, both): the value round-trips, is absent by default, can be replaced and cleared, and is scoped to the Tenant.
 
 **Docs (coordinator, after review):** `docs/webhook-safety.md` (Linear bullet) and `docs/integrations.md`.
+
+**As built (implement, review and stress check, December 11).**
+- Names: the Linear port's `LinearIssue.matchedAssigneeId` (the user id, null for no single match, absent when no assignee was sent); the repository's `LinearAssigneeMatch`, `getLinearAssigneeMatch(tenantId, id)`, and an optional last argument on `finishTrackerPush` and `completeTrackerLink` (absent keeps the stored match, null forgets it, a value saves it). `schemas.ts` and the `Task` type are unchanged; the in-memory repository keeps matches in a separate map, and the Mongoose read projects only that field.
+- A client that answers no match for an assignee name makes the push forget the stored match, so a value never outlives the push that should have replaced it.
+- A stored match that cannot be read counts as unknown, and the webhook asks Linear as before.
+- A seeded test (`src/lib/linear/linear-assignee-match-interleavings.test.ts`, 600 runs; set `LINEAR_MATCH_SEED` to replay one) checks that each delivery decides exactly as the users query would have, that Linear is asked only when no current match exists, and that only the push holding the claim writes the match, after Linear carried out its call.
+
+**Left open (accepted trade-off):** the saved match reflects Linear's users as they were at the push. If a display name or email later moves to another user, a delivery can be decided differently from a live lookup until the Task is pushed again (`docs/integrations.md`).

@@ -6,6 +6,13 @@ import type { LinearOutboundIssue } from "./map-task";
 
 export type LinearIssue = LinearOutboundIssue & {
   id: string;
+  /**
+   * From createIssue and updateIssue when they were asked to assign a name:
+   * the id of the one Linear user that name matched, as findUserId would
+   * answer, or null when none or several did. Absent when no assignee was
+   * requested or the assignee was cleared.
+   */
+  matchedAssigneeId?: string | null;
 };
 
 export type LinearClient = {
@@ -15,7 +22,9 @@ export type LinearClient = {
    * when no user or several match.
    */
   findUserId: (name: string) => Promise<string | null>;
+  /** Answers the issue with `matchedAssigneeId` when `input.assignee` is a name. */
   createIssue: (input: LinearOutboundIssue) => Promise<LinearIssue>;
+  /** Answers the issue with `matchedAssigneeId` when `input.assignee` is a name. */
   updateIssue: (
     id: string,
     input: Partial<LinearOutboundIssue>,
