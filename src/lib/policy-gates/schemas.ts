@@ -32,6 +32,15 @@ export const policyGateEffectReferenceSchema = z.object({
   provider: z.enum(["resend", "stripe"]),
   id: z.string().min(1),
   url: z.string().min(1).optional(),
+  /**
+   * Set only on a Deposit gate left unknown because AgencyOS could not store
+   * the Deposit request: how the Checkout Session ended when AgencyOS then
+   * asked Stripe to expire it. `expired`: nothing can be paid through it.
+   * `complete`: the Client had already finished Checkout. Absent when AgencyOS
+   * did not ask (a read found the Deposit request stored after all, or could
+   * not tell) or Stripe's answers did not say, so the session may still be open.
+   */
+  sessionStatus: z.enum(["expired", "complete"]).optional(),
 });
 
 export const policyGateSchema = z.object({

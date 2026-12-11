@@ -517,6 +517,217 @@ describe("Stripe HTTP client createCheckoutSession", () => {
   });
 });
 
+describe("Stripe HTTP client expireCheckoutSession", () => {
+  const SESSION_ID = sessionBody.id;
+  const EXPIRE_KEY = "policy-gate/gate-1/expire";
+  const expire = { sessionId: SESSION_ID, idempotencyKey: EXPIRE_KEY };
+  const expireUrl = `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}/expire`;
+  const retrieveUrl = `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}`;
+
+  // The "Response" example of Expire a Checkout Session, trimmed, for this session:
+  // https://docs.stripe.com/api/checkout/sessions/expire
+  const expiredBody = {
+    ...sessionBody,
+    expires_at: 1679520812,
+    payment_status: "unpaid",
+    status: "expired",
+    url: null,
+  };
+  // Retrieve a Checkout Session answers with the same object:
+  // https://docs.stripe.com/api/checkout/sessions/retrieve
+  const retrieved = (status: string, paymentStatus = "unpaid") => ({
+    status: 200,
+    json: { ...sessionBody, status, payment_status: paymentStatus, url: status === "open" ? SESSION_URL : null },
+  });
+  // Stripe documents only that it "Returns an error if the Checkout Session has
+  // already expired or isn't in an expireable state", not its status or code.
+  const notExpirable = {
+    status: 400,
+    json: stripeError("invalid_request_error", "This Checkout Session is not in an expirable state."),
+  };
+
+  it("posts the expire with the idempotency key and no body", async () => {
+    const { scripted, stripe } = setup([{ status: 200, json: expiredBody }]);
+
+    await expect(stripe.expireCheckoutSession(expire)).resolves.toBe("expired");
+
+    expect(scripted.requests).toEqual([
+      {
+        url: expireUrl,
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${KEY}`,
+          "idempotency-key": EXPIRE_KEY,
+          "stripe-version": "2026-11-18.endive",
+        },
+        body: undefined,
+        json: undefined,
+      },
+    ]);
+  });
+
+  it("counts a session Stripe had already expired as expired, reading it back with one GET", async () => {
+    const { scripted, stripe } = setup([notExpirable, retrieved("expired")]);
+
+    await expect(stripe.expireCheckoutSession(expire)).resolves.toBe("expired");
+
+    expect(scripted.requests[1]).toEqual({
+      url: retrieveUrl,
+      method: "GET",
+      headers: { authorization: `Bearer ${KEY}`, "stripe-version": "2026-11-18.endive" },
+      body: undefined,
+      json: undefined,
+    });
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it.each([
+    { label: "paid", paymentStatus: "paid" },
+    { label: "still processing a delayed payment", paymentStatus: "unpaid" },
+  ])("reports a session the Client completed ($label) as complete, never expired", async ({ paymentStatus }) => {
+    const { scripted, stripe } = setup([notExpirable, retrieved("complete", paymentStatus)]);
+
+    await expect(stripe.expireCheckoutSession(expire)).resolves.toBe("complete");
+    expect(scripted.requests.map((request) => request.method)).toEqual(["POST", "GET"]);
+  });
+
+  it.each([
+    { label: "is still open", step: retrieved("open") },
+    { label: "comes back as another session", step: { status: 200, json: { ...sessionBody, id: "cs_test_other", status: "expired" } } },
+    { label: "comes back as another object", step: { status: 200, json: { ...sessionBody, object: "payment_intent", status: "expired" } } },
+    { label: "comes back without a status", step: { status: 200, json: { ...sessionBody, status: null } } },
+  ])("rejects with Stripe's refusal when the session read back $label", async ({ step }) => {
+    const { stripe } = setup([notExpirable, step]);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error).toMatchObject({
+      message: "Deposits (Stripe Checkout) request failed (400): This Checkout Session is not in an expirable state.",
+      status: 400,
+      outcome: "not_performed",
+    });
+  });
+
+  it("rejects with Stripe's refusal when the session cannot be read back", async () => {
+    const { scripted, stripe } = setup([notExpirable, { status: 500 }, { status: 502 }, { status: 503 }]);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error).toMatchObject({ status: 400, outcome: "not_performed" });
+    expect(scripted.requests.map((request) => request.method)).toEqual(["POST", "GET", "GET", "GET"]);
+  });
+
+  it("retries the keyed expire with the same key after a lost answer", async () => {
+    const { scripted, stripe } = setup([new TypeError("fetch failed"), { status: 200, json: expiredBody }]);
+
+    await expect(stripe.expireCheckoutSession(expire)).resolves.toBe("expired");
+
+    expect(scripted.requests.map((request) => [request.method, request.url, request.headers["idempotency-key"]])).toEqual([
+      ["POST", expireUrl, EXPIRE_KEY],
+      ["POST", expireUrl, EXPIRE_KEY],
+    ]);
+  });
+
+  it.each([
+    { label: "a server error on every attempt", steps: [{ status: 500 }, { status: 500 }, { status: 500 }], status: 500 },
+    { label: "no answer on any attempt", steps: [new TypeError("fetch failed"), new TypeError("fetch failed"), new TypeError("fetch failed")], status: undefined },
+  ])("reports $label as unknown without reading the session", async ({ steps, status }) => {
+    const { scripted, stripe } = setup(steps);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error).toMatchObject({ status, outcome: "unknown" });
+    expect(scripted.requests.map((request) => request.method)).toEqual(["POST", "POST", "POST"]);
+  });
+
+  it("reports a key reused with other parameters as unknown without reading the session", async () => {
+    const { scripted, stripe } = setup([
+      {
+        status: 400,
+        json: stripeError(
+          "idempotency_error",
+          "Keys for idempotent requests can only be used with the same parameters they were first used with.",
+        ),
+      },
+    ]);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error).toMatchObject({ status: 400, outcome: "unknown" });
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it.each([
+    { label: "a still-open session", body: { ...expiredBody, status: "open" } },
+    { label: "another session", body: { ...expiredBody, id: "cs_test_other" } },
+    { label: "an error object", body: stripeError("api_error", "Something went wrong") },
+    { label: "an empty body", body: undefined },
+  ])("reports a 2xx naming $label as unknown, never as expired", async ({ body }) => {
+    const { scripted, stripe } = setup([{ status: 200, json: body }]);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error).toMatchObject({
+      message:
+        "Stripe accepted the expiry of the Checkout Session but its answer could not be read. Check the session in the Stripe Dashboard.",
+      status: 200,
+      outcome: "unknown",
+    });
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it.each(["", "../../v1/account", "cs_test_1/expire", "cs_test_1?expand[]=x", "pi_3MtwBwLkdIwHu7ix28a3tqPa", "cs_test_ü"])(
+    "refuses the session id %j before sending anything",
+    async (sessionId) => {
+      const { scripted, stripe } = setup([]);
+
+      const error = await capture(stripe.expireCheckoutSession({ ...expire, sessionId }));
+
+      expect(error).toMatchObject({
+        message:
+          "The Checkout Session id must be one Stripe issued (cs_ followed by letters, digits and underscores).",
+        outcome: "not_performed",
+      });
+      expect(scripted.requests).toHaveLength(0);
+    },
+  );
+
+  it.each(["policy gate/expire", "k".repeat(256), ""])("refuses the idempotency key %j before sending anything", async (idempotencyKey) => {
+    const { scripted, stripe } = setup([]);
+
+    const error = await capture(stripe.expireCheckoutSession({ ...expire, idempotencyKey }));
+
+    expect(error.message).toBe("The idempotency key must be 1 to 255 visible ASCII characters without spaces.");
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("checks the settings before sending anything, without quoting them", async () => {
+    const { scripted, stripe } = setup([], { STRIPE_SECRET_KEY: "pk_test_placeholder" });
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error.message).toContain("STRIPE_SECRET_KEY is set but cannot be used.");
+    expect(error.message).not.toContain("pk_test_placeholder");
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { label: "a refusal and a read quoting the key", steps: [
+      { status: 401, json: stripeError("invalid_request_error", `Invalid API Key provided: ${KEY}`) },
+      { status: 401, json: stripeError("invalid_request_error", `Invalid API Key provided: ${KEY}`) },
+    ] },
+    { label: "server errors quoting the key", steps: [{ status: 500, text: `upstream saw ${KEY}` }, { status: 500, text: `upstream saw ${KEY}` }, { status: 500, text: `upstream saw ${KEY}` }] },
+    { label: "lost answers quoting the key", steps: [new TypeError(`connect failed for ${KEY}`), new TypeError(`connect failed for ${KEY}`), new TypeError(`connect failed for ${KEY}`)] },
+    { label: "an unreadable success quoting the key", steps: [{ status: 200, json: { echo: KEY } }] },
+  ])("keeps the key out of the error for $label", async ({ steps }) => {
+    const { stripe } = setup(steps);
+
+    const error = await capture(stripe.expireCheckoutSession(expire));
+
+    expect(error.message).not.toContain(KEY);
+  });
+});
+
 describe("verifyStripeConnection", () => {
   it("reads the account with one GET and no body", async () => {
     const { scripted, deps } = setup([{ status: 200, json: accountBody }]);
@@ -696,6 +907,30 @@ describe("getStripeClient", () => {
       "https://api.stripe.com/v1/checkout/sessions",
     ]);
     expect(scripted.requests[0]?.headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
+  it("fails closed for an expiry too and sends nothing while Stripe is not connected", async () => {
+    const scripted = createScriptedFetch([]);
+    vi.stubGlobal("fetch", scripted.fetch);
+    stubStripeEnv({ AGENCYOS_APP_URL: APP_URL });
+
+    await expect(
+      getStripeClient().expireCheckoutSession({ sessionId: sessionBody.id, idempotencyKey: "policy-gate/gate-1/expire" }),
+    ).rejects.toMatchObject({ service: "stripe", missing: ["STRIPE_SECRET_KEY"], outcome: "not_performed" });
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("expires through the HTTP adapter once the key and app URL are set", async () => {
+    const scripted = createScriptedFetch([{ status: 200, json: { ...sessionBody, status: "expired", url: null } }]);
+    vi.stubGlobal("fetch", scripted.fetch);
+    stubStripeEnv({ STRIPE_SECRET_KEY: KEY, AGENCYOS_APP_URL: APP_URL });
+
+    await expect(
+      getStripeClient().expireCheckoutSession({ sessionId: sessionBody.id, idempotencyKey: "policy-gate/gate-1/expire" }),
+    ).resolves.toBe("expired");
+    expect(scripted.requests.map((request) => [request.method, request.url])).toEqual([
+      ["POST", `https://api.stripe.com/v1/checkout/sessions/${sessionBody.id}/expire`],
+    ]);
   });
 
   it("stays disconnected when only the webhook signing secret is set", async () => {

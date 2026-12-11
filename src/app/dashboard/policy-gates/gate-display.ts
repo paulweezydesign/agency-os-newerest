@@ -213,6 +213,37 @@ const whatToCheck = (gate: PolicyGate): string => {
 const readableReason = (error: string | undefined): string | undefined =>
   error === UNCONFIRMED ? "AgencyOS could not record the result." : error;
 
+// A Checkout Session AgencyOS could not record, once Stripe said how it ended
+// after AgencyOS asked to expire it. Without that, the unknown outcome stands.
+const endedSessionOutcome = (
+  gate: PolicyGate,
+  reference: GateOutcome["reference"],
+): GateOutcome | undefined => {
+  const session = gate.effectReference;
+  if (session?.provider !== "stripe") return undefined;
+  const reason = readableReason(gate.effectError);
+  switch (session.sessionStatus) {
+    case "expired":
+      return {
+        tone: "attention",
+        title: "Checkout Session expired. Nothing can be paid through it.",
+        reason,
+        next: `AgencyOS could not record Checkout Session ${session.id}, so it asked Stripe to expire the session, and Stripe reports it expired: no payment can be made through it. The Deposit can be requested again.`,
+        reference,
+      };
+    case "complete":
+      return {
+        tone: "attention",
+        title: "Checkout complete in Stripe, but not recorded in AgencyOS.",
+        reason,
+        next: `Stripe reports Checkout Session ${session.id} as complete: Checkout was finished and the payment may still be processing. AgencyOS holds no Deposit request for it, so the payment is not credited to the Project automatically. Check the payment in the Stripe Dashboard before anything else, and do not request this Deposit again until you know whether it was paid.`,
+        reference,
+      };
+    default:
+      return undefined;
+  }
+};
+
 /** What happened to a decided gate. Never reports an action that was not performed. */
 export const describeGateOutcome = (gate: PolicyGate): GateOutcome => {
   const historical = historicalGateBlockReason(gate);
@@ -273,7 +304,7 @@ export const describeGateOutcome = (gate: PolicyGate): GateOutcome => {
       };
     case "unknown":
     default:
-      return {
+      return endedSessionOutcome(gate, reference) ?? {
         tone: "attention",
         title: `Outcome unknown. ${provider} may have acted.`,
         reason: readableReason(gate.effectError),

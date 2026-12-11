@@ -43,5 +43,12 @@ export const createInMemoryStripeClient = (): InMemoryStripeClient => {
       void gateId;
       return session;
     },
+    expireCheckoutSession: async ({ sessionId }) => {
+      const session = sessions.find((entry) => entry.id === sessionId);
+      if (!session) {
+        throw new StripeClientError("No such Checkout Session", { status: 404 });
+      }
+      return session.status === "complete" ? "complete" : "expired";
+    },
   };
 };

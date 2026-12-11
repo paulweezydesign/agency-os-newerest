@@ -109,7 +109,9 @@ export class PolicyGateEffectFailedError extends Error {
 
 /**
  * A runner throws this when the provider acted but AgencyOS could not record
- * the result. The gate is left unknown and keeps the reference for reconciliation.
+ * the result. The gate is left unknown and keeps the reference for
+ * reconciliation; for a Checkout Session the reference says, when Stripe
+ * told AgencyOS, whether the session was then expired or had been completed.
  */
 export class PolicyGateEffectUnrecordedError extends Error {
   constructor(readonly effectReference: PolicyGateEffectReference, cause: unknown) {

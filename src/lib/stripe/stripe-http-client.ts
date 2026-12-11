@@ -12,6 +12,7 @@ import {
   type StripeCheckoutSession,
   type StripeClient,
   type StripeClientErrorDetails,
+  type StripeEndedSessionStatus,
 } from "./stripe-client";
 
 export type StripeHttpClientDeps = {
@@ -20,7 +21,10 @@ export type StripeHttpClientDeps = {
 };
 
 /** The API half of StripeClient; webhook events need only the signing secret. */
-export type StripeCheckoutClient = Pick<StripeClient, "createCheckoutSession">;
+export type StripeCheckoutClient = Pick<
+  StripeClient,
+  "createCheckoutSession" | "expireCheckoutSession"
+>;
 
 type StripeConfig = IntegrationValues<"stripe">;
 
@@ -249,6 +253,14 @@ const toCents = (amount: number): number | null => {
   return cents >= 1 && cents <= STRIPE_MAX_AMOUNT_CENTS ? cents : null;
 };
 
+const checkIdempotencyKey = (idempotencyKey: string | undefined): void => {
+  if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+    throw new StripeClientError(
+      "The idempotency key must be 1 to 255 visible ASCII characters without spaces.",
+    );
+  }
+};
+
 const checkMetadata = (metadata: readonly [string, string][]): void => {
   for (const [name, value] of metadata) {
     if (value.length === 0 || value.length > MAX_METADATA_VALUE) {
@@ -317,6 +329,40 @@ const parseSession = (json: unknown): ParsedSession | null => {
   };
 };
 
+// Only an id Stripe issues reaches the URL, as one encoded path segment.
+const sessionPath = (sessionId: string): string => {
+  if (!SESSION_ID.test(sessionId)) {
+    throw new StripeClientError(
+      "The Checkout Session id must be one Stripe issued (cs_ followed by letters, digits and underscores).",
+    );
+  }
+  return `/v1/checkout/sessions/${encodeURIComponent(sessionId)}`;
+};
+
+/** The `status` of this Checkout Session, or undefined when the answer is another object. */
+const readSessionStatus = (json: unknown, sessionId: string): string | undefined =>
+  isRecord(json) && json.object === "checkout.session" && json.id === sessionId
+    ? readString(json, "status")
+    : undefined;
+
+/** Whether the session has ended, from a read that creates and bills nothing; null when Stripe does not say. */
+const readEndedStatus = async (
+  settings: Settings,
+  deps: StripeHttpClientDeps,
+  path: string,
+  sessionId: string,
+): Promise<StripeEndedSessionStatus | null> => {
+  let response: IntegrationResponse;
+  try {
+    // https://docs.stripe.com/api/checkout/sessions/retrieve
+    response = await stripeRequest(settings, deps, { method: "GET", path });
+  } catch {
+    return null;
+  }
+  const status = readSessionStatus(response.json, sessionId);
+  return status === "expired" || status === "complete" ? status : null;
+};
+
 /**
  * Public pages a Client is sent to from Checkout. The Client may have no
  * AgencyOS session, so they carry no Project or session id and show none.
@@ -357,11 +403,7 @@ export const createStripeHttpClient = (
     ];
     if (gateId !== undefined) metadata.push(["gateId", gateId]);
     checkMetadata(metadata);
-    if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(idempotencyKey)) {
-      throw new StripeClientError(
-        "The idempotency key must be 1 to 255 visible ASCII characters without spaces.",
-      );
-    }
+    checkIdempotencyKey(idempotencyKey);
 
     const form = new URLSearchParams([
       ["mode", "payment"],
@@ -391,6 +433,43 @@ export const createStripeHttpClient = (
       );
     }
     return { ...session, projectId, tenantId };
+  },
+
+  expireCheckoutSession: async ({ sessionId, idempotencyKey }) => {
+    const settings = readSettings(config);
+    const path = sessionPath(sessionId);
+    checkIdempotencyKey(idempotencyKey);
+
+    let response: IntegrationResponse;
+    try {
+      // https://docs.stripe.com/api/checkout/sessions/expire
+      response = await stripeRequest(settings, deps, {
+        method: "POST",
+        path: `${path}/expire`,
+        idempotencyKey,
+      });
+    } catch (error) {
+      // Stripe refuses a session that is no longer open with no documented
+      // code, so the session's own status says whether it expired or completed.
+      if (
+        !(error instanceof StripeClientError) ||
+        error.outcome !== "not_performed" ||
+        error.status === undefined
+      ) {
+        throw error;
+      }
+      const ended = await readEndedStatus(settings, deps, path, sessionId);
+      if (ended === null) throw error;
+      return ended;
+    }
+
+    if (readSessionStatus(response.json, sessionId) !== "expired") {
+      throw new StripeClientError(
+        "Stripe accepted the expiry of the Checkout Session but its answer could not be read. Check the session in the Stripe Dashboard.",
+        { status: response.status, outcome: "unknown" },
+      );
+    }
+    return "expired";
   },
 });
 

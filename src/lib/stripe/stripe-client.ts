@@ -52,6 +52,14 @@ export type StripeWebhookEvent = {
   };
 };
 
+/**
+ * How a Checkout Session AgencyOS asked Stripe to expire has ended, as Stripe
+ * reports it: `expired`, so nothing can be paid through it, or `complete`,
+ * because the Client had already finished Checkout (the payment may still be
+ * processing): https://docs.stripe.com/api/checkout/sessions/object
+ */
+export type StripeEndedSessionStatus = "expired" | "complete";
+
 export type StripeClient = {
   createCheckoutSession: (input: {
     tenantId: string;
@@ -66,6 +74,17 @@ export type StripeClient = {
      */
     idempotencyKey?: string;
   }) => Promise<StripeCheckoutSession>;
+  /**
+   * Expires an open Checkout Session. A session that had already expired
+   * resolves to `expired`; one the Client had already completed resolves to
+   * `complete`, never `expired`. Rejects when Stripe's answers do not say the
+   * session has ended: it may still be open.
+   */
+  expireCheckoutSession: (input: {
+    sessionId: string;
+    /** Retries with the same key return Stripe's first answer. */
+    idempotencyKey: string;
+  }) => Promise<StripeEndedSessionStatus>;
 };
 
 export type StripeClientErrorDetails = IntegrationErrorDetails & {

@@ -4,7 +4,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent (option 1 chosen, December 11)
+**Status:** done (option 1, as built below)
 
 **The defect.** `DepositRequestRepository.ready()` checks only that the store's indexes exist. Approval then claims the gate (a write to the same database), creates the Checkout Session, and stores the Deposit request. If that last insert fails (a failure specific to the Deposit request collection, or in the milliseconds after the claim), the session exists and no runtime path can credit a payment through it. It is contained today: the gate is recorded `unknown` with the session id, approval answers 503, the approval queue withholds the link and tells the operator to expire the session, the portal and Project page list only stored requests, the session lapses after 24 hours, and `docs/runbooks.md` has the manual step.
 
@@ -30,3 +30,11 @@
 **Tests (in addition to those above):** the adapter's exact request (method, path, idempotency key header, no body fields it does not need) and each documented answer, scripted fetch only; approval with the insert rejecting: the expire request follows with the key, and the gate is `unknown` with the reference and `expired`; the expire answering 500 or no answer: gate and text exactly as today; a complete session: the distinct outcome and text; the three queue texts; the idempotency key format; no credential in any error.
 
 **Docs (coordinator):** `docs/integrations.md` (Stripe), `docs/runbooks.md` (the unknown-gate entry) and the known gap in `docs/webhook-safety.md`.
+
+**As built (implement, review and stress check, December 11).**
+- Port: `expireCheckoutSession({ sessionId, idempotencyKey })` answers `"expired"` or `"complete"` and rejects otherwise. Stripe documents no error code for expiring a session that is no longer open, so after a 4xx refusal the adapter reads the session once (`GET /v1/checkout/sessions/<id>`) and uses its `status`; a 5xx, no answer, or an open or unreadable session leaves the outcome not known.
+- Approval first reads whether a Deposit request holds the session (`getBySessionId`) and asks Stripe to expire it only when none does, so a request that was stored although the insert reported a failure is never expired (found by the stress check). When that read fails, nothing is sent to Stripe and the gate keeps today's text.
+- The outcome is stored on the gate's `effectReference` as `sessionStatus: "expired" | "complete"`, absent when not known; the approval's 503 and toast are unchanged. Queue titles: "Checkout Session expired. Nothing can be paid through it." and "Checkout complete in Stripe, but not recorded in AgencyOS." The complete text does not call the Deposit paid: Stripe says the payment may still be processing.
+- An opt-in MongoDB test (`src/lib/policy-gates/effects-mongoose.test.ts`) runs the real approval path into the Mongoose repositories.
+
+**Left open:** a store that applies the failed insert after the read found nothing leaves an open Deposit request whose session is expired: a dead link until it times out, with nothing paid or credited through it (only reserving the request before calling Stripe, option 2, closes it). During a database outage the gate can stay running for about a minute before it reads unknown.

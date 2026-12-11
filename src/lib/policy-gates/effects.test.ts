@@ -12,7 +12,7 @@ import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifa
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import { createStripeHttpClient } from "@/lib/stripe/stripe-http-client";
-import { createPolicyGateEffects } from "./effects";
+import { createPolicyGateEffects, policyGateExpireIdempotencyKey, policyGateIdempotencyKey } from "./effects";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import { createPolicyGateService, InvalidPolicyGateRequestError } from "./policy-gate-service";
 import { handleDecidePolicyGate, handleRequestPolicyGate } from "./policy-gates-api";
@@ -627,20 +627,197 @@ describe("invoice_or_deposit effect", () => {
     expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "failed", effectRan: false });
     expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
   });
+});
 
-  it("leaves the gate unknown, with the session id, when the Deposit request cannot be stored", async () => {
-    const { gates, depositRequests, request, approve, createProject } = setup({
-      steps: [checkoutSession(125050)],
+describe("invoice_or_deposit effect when the Deposit request cannot be stored", () => {
+  // The "Response" example of Expire a Checkout Session, trimmed, for this session:
+  // https://docs.stripe.com/api/checkout/sessions/expire
+  const EXPIRED = { status: 200, json: { id: SESSION_ID, object: "checkout.session", amount_total: 125050,
+    currency: "usd", mode: "payment", payment_status: "unpaid", status: "expired", url: null } };
+  // Stripe documents only that it "Returns an error if the Checkout Session has
+  // already expired or isn't in an expireable state", so the session is read back.
+  const NOT_EXPIRABLE = { status: 400,
+    json: { error: { type: "invalid_request_error", message: "This Checkout Session is not in an expirable state." } } };
+  // https://docs.stripe.com/api/checkout/sessions/retrieve
+  const retrieved = (status: "open" | "complete" | "expired", paymentStatus = "unpaid") => ({ status: 200,
+    json: { id: SESSION_ID, object: "checkout.session", amount_total: 125050, currency: "usd", mode: "payment",
+      payment_status: paymentStatus, status, url: status === "open" ? SESSION_URL : null } });
+  const TODAY = { status: "approved", effectStatus: "unknown", effectRan: false,
+    effectError: "effect_completion_unconfirmed" };
+
+  const depositPayload = (projectId: string) => ({ kind: "deposit", amount: 1250.5, projectId, currency: "usd" });
+
+  const unrecorded = async (steps: ScriptedStep[]) => {
+    const world = setup({ steps: [checkoutSession(125050), ...steps] });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+    const result = await world.approve(gate.id);
+    const stored = await world.gates.getByTenantAndId(TENANT, gate.id);
+    const log = logged.mock.calls.flat().join(" ");
+    logged.mockRestore();
+    return { ...world, project, gate, result, stored, log };
+  };
+
+  it("keys the expiry by gate", () => {
+    expect(policyGateExpireIdempotencyKey("gate-1")).toBe("policy-gate/gate-1/expire");
+    expect(policyGateExpireIdempotencyKey("gate-1")).toBe(`${policyGateIdempotencyKey("gate-1")}/expire`);
+  });
+
+  it("expires the session it could not record and leaves the gate unknown, marked expired", async () => {
+    const { scripted, stripe, depositRequests, project, gate, result, stored, log, decisionLogs } =
+      await unrecorded([EXPIRED]);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(scripted.requests.map((sent) => [sent.method, sent.url, sent.headers["idempotency-key"], sent.body]))
+      .toEqual([
+        ["POST", "https://api.stripe.com/v1/checkout/sessions", `policy-gate/${gate.id}`, expect.any(String)],
+        ["POST", `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}/expire`, `policy-gate/${gate.id}/expire`,
+          undefined],
+      ]);
+    expect(scripted.remaining()).toBe(0);
+    expect(stripe).toHaveBeenCalledTimes(1);
+    expect(stored).toMatchObject({ ...TODAY,
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+    expect(await decisionLogs(gate.correlationId)).toEqual([
+      expect.objectContaining({ status: "error", output: { completionUnconfirmed: true, recoverable: false,
+        effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } } }),
+    ]);
+    expect(log).toBe("");
+  });
+
+  it("marks a session Stripe had already expired as expired", async () => {
+    const { scripted, stored } = await unrecorded([NOT_EXPIRABLE, retrieved("expired")]);
+
+    expect(stored?.effectReference).toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL,
+      sessionStatus: "expired" });
+    expect(scripted.requests.map((sent) => sent.method)).toEqual(["POST", "POST", "GET"]);
+  });
+
+  it.each(["paid", "unpaid"])("marks a session already completed (%s) as complete, never expired", async (paymentStatus) => {
+    const { result, stored } = await unrecorded([NOT_EXPIRABLE, retrieved("complete", paymentStatus)]);
+
+    expect(result.status).toBe(503);
+    expect(stored).toMatchObject({ ...TODAY,
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "complete" } });
+  });
+
+  it.each([
+    { label: "a server error", steps: [{ status: 500 }, { status: 500 }, { status: 500 }] },
+    { label: "no answer", steps: [new TypeError("socket hang up"), new TypeError("socket hang up"),
+      new TypeError("socket hang up")] },
+    { label: "a refusal for a session still open", steps: [NOT_EXPIRABLE, retrieved("open")] },
+    { label: "a refusal for a session that cannot be read back", steps: [NOT_EXPIRABLE, { status: 500 },
+      { status: 500 }, { status: 500 }] },
+    { label: "an answer it cannot read", steps: [{ status: 200, json: { object: "checkout.session" } }] },
+  ])("leaves the gate exactly as before when the expiry meets $label", async ({ steps }) => {
+    const { scripted, result, stored, gate, log } = await unrecorded(steps);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(scripted.remaining()).toBe(0);
+    expect(stored).toMatchObject(TODAY);
+    expect(stored?.effectReference).toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(log).toContain(`[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired:`);
+  });
+
+  it("keeps the key out of the gate and the log when the expiry is refused", async () => {
+    const refusal = { status: 401,
+      json: { error: { type: "invalid_request_error", message: `Invalid API Key provided: ${STRIPE_ENV.STRIPE_SECRET_KEY}` } } };
+    const { stored, log } = await unrecorded([refusal, refusal]);
+
+    expect(log).toContain("[redacted]");
+    expect(log).not.toContain(STRIPE_ENV.STRIPE_SECRET_KEY);
+    expect(JSON.stringify(stored)).not.toContain(STRIPE_ENV.STRIPE_SECRET_KEY);
+    expect(stored?.effectReference).not.toHaveProperty("sessionStatus");
+  });
+
+  it("logs only the class of an error that is not an integration failure", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    const client = createStripeHttpClient(STRIPE_ENV, { fetch: world.scripted.fetch });
+    world.stripe.mockReturnValue({ ...client, expireCheckoutSession: () => {
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoServerError" });
+    } });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    expect((await world.approve(gate.id)).status).toBe(503);
+
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: MongoServerError`);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    logged.mockRestore();
+  });
+
+  it("expires at most once for two concurrent approvals, and never again on a later one", async () => {
+    const { scripted, depositRequests, request, approve, createProject } = setup({
+      steps: [checkoutSession(125050), EXPIRED],
     });
     vi.spyOn(depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
     const project = await createProject();
     const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
 
-    const result = await approve(gate.id);
+    const results = await Promise.all([approve(gate.id), approve(gate.id)]);
+    const again = await approve(gate.id);
 
-    expect(result.status).toBe(503);
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({
-      effectStatus: "unknown", effectRan: false, effectError: "effect_completion_unconfirmed",
-      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL } });
+    expect(results.map((result) => result.status).sort()).toEqual([409, 503]);
+    expect(again.status).toBe(409);
+    expect(scripted.requests.map((sent) => sent.url)).toEqual([
+      "https://api.stripe.com/v1/checkout/sessions",
+      `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}/expire`,
+    ]);
+  });
+
+  it("never expires a session whose Deposit request was stored although storing it reported a failure", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    // The insert is carried out, but its answer is lost on the way back.
+    const store = world.depositRequests.create;
+    vi.spyOn(world.depositRequests, "create").mockImplementationOnce(async (input) => {
+      await store(input);
+      throw new Error("Connection reset after the write");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(world.scripted.requests.map((sent) => sent.url)).toEqual(["https://api.stripe.com/v1/checkout/sessions"]);
+    expect(world.scripted.remaining()).toBe(0);
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject(TODAY);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(await world.depositRequests.listByProject(TENANT, project.id)).toEqual([
+      expect.objectContaining({ gateId: gate.id, sessionId: SESSION_ID, url: SESSION_URL, status: "open" }),
+    ]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: a Deposit request is stored for it.`);
+    logged.mockRestore();
+  });
+
+  it("does not expire the session when it cannot read whether a Deposit request is stored for it", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    vi.spyOn(world.depositRequests, "getBySessionId").mockRejectedValueOnce(
+      Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoServerSelectionError" }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(world.scripted.requests.map((sent) => sent.url)).toEqual(["https://api.stripe.com/v1/checkout/sessions"]);
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject(TODAY);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: AgencyOS could not read whether a Deposit request is stored for it (MongoServerSelectionError).`);
+    logged.mockRestore();
   });
 });

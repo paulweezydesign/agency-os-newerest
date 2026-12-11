@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleDecidePolicyGate } from "@/lib/policy-gates/policy-gates-api";
+import type { ScriptedStep } from "@/lib/integrations/testing/scripted-fetch";
 import type { PolicyGate } from "@/lib/policy-gates/schemas";
 import {
   decisionChangesQueue,
@@ -20,6 +21,7 @@ import {
   RESEND_SENT,
   SESSION_ID,
   SESSION_URL,
+  TENANT,
 } from "./testing/gate-world";
 
 afterEach(() => {
@@ -144,6 +146,115 @@ describe("describeGateOutcome for every state the service leaves a gate in", () 
 
     expect(describeGateOutcome(gate)).toEqual({ tone: "attention",
       title: "Historical synthetic gate is undecided; format review is required before a decision. No effect was performed." });
+  });
+});
+
+describe("describeGateOutcome for a Checkout Session AgencyOS could not record", () => {
+  // The "Response" example of Expire a Checkout Session, trimmed, for this session:
+  // https://docs.stripe.com/api/checkout/sessions/expire
+  const EXPIRED = { status: 200, json: { id: SESSION_ID, object: "checkout.session", amount_total: 9900,
+    currency: "usd", payment_status: "unpaid", status: "expired", url: null } };
+  const NOT_EXPIRABLE = { status: 400,
+    json: { error: { type: "invalid_request_error", message: "This Checkout Session is not in an expirable state." } } };
+  // https://docs.stripe.com/api/checkout/sessions/retrieve
+  const COMPLETE = { status: 200, json: { id: SESSION_ID, object: "checkout.session", amount_total: 9900,
+    currency: "usd", payment_status: "paid", status: "complete", url: null } };
+
+  // Today's text, kept whenever Stripe's answers do not say how the session ended.
+  const expireByHand = (gateId: string) => ({
+    tone: "attention",
+    title: "Outcome unknown. Stripe may have acted.",
+    reason: "AgencyOS could not record the result.",
+    next: `Look in the Stripe Dashboard for a Checkout Session whose metadata has gateId ${gateId}, and at the Project's Deposits, before requesting this Deposit again. Unless Checkout Session ${SESSION_ID} is listed in the Project's Deposits, a payment through it is not credited automatically, so do not send its link to the Client. While it is open it can be expired with Stripe's Expire a Checkout Session request (POST /v1/checkout/sessions/${SESSION_ID}/expire) before the Deposit is requested again.`,
+    reference: { label: "Checkout Session id", id: SESSION_ID, href: undefined },
+  });
+
+  const approveUnrecorded = async (expiry: ScriptedStep[]) => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit",
+      { kind: "deposit", amount: 99, projectId: project.id }, { projectId: project.id });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const decided = await world.decide(gate.id, "approve", [checkoutSession(9900), ...expiry]);
+    return { ...decided, gate: await world.stored(gate) };
+  };
+
+  // The text claims only what is true either way: AgencyOS asked, and Stripe says the session is expired.
+  it.each([
+    { label: "Stripe expired it", expiry: [EXPIRED] },
+    // Retrieve answers with the same Checkout Session object.
+    { label: "Stripe refused because it had already expired", expiry: [NOT_EXPIRABLE, EXPIRED] },
+  ])("says the session is expired, so nothing can be paid through it, and the Deposit can be requested again ($label)", async ({ expiry }) => {
+    const { result, remaining, gate } = await approveUnrecorded(expiry);
+
+    expect(remaining).toBe(0);
+    expect(gate.effectReference?.sessionStatus).toBe("expired");
+    expect(describeGateOutcome(gate)).toEqual({
+      tone: "attention",
+      title: "Checkout Session expired. Nothing can be paid through it.",
+      reason: "AgencyOS could not record the result.",
+      next: `AgencyOS could not record Checkout Session ${SESSION_ID}, so it asked Stripe to expire the session, and Stripe reports it expired: no payment can be made through it. The Deposit can be requested again.`,
+      reference: { label: "Checkout Session id", id: SESSION_ID, href: undefined },
+    });
+    expect(describeDecisionResult("approve", result)).toEqual({
+      error: "Outcome unknown: AgencyOS could not confirm what happened, and nothing will be retried. See Recent decisions for what to check.",
+    });
+  });
+
+  it("says Stripe reports a completed session as complete, never as expired or paid, and to check the payment first", async () => {
+    const { remaining, gate } = await approveUnrecorded([NOT_EXPIRABLE, COMPLETE]);
+
+    expect(remaining).toBe(0);
+    const outcome = describeGateOutcome(gate);
+    expect(outcome).toEqual({
+      tone: "attention",
+      title: "Checkout complete in Stripe, but not recorded in AgencyOS.",
+      reason: "AgencyOS could not record the result.",
+      next: `Stripe reports Checkout Session ${SESSION_ID} as complete: Checkout was finished and the payment may still be processing. AgencyOS holds no Deposit request for it, so the payment is not credited to the Project automatically. Check the payment in the Stripe Dashboard before anything else, and do not request this Deposit again until you know whether it was paid.`,
+      reference: { label: "Checkout Session id", id: SESSION_ID, href: undefined },
+    });
+    expect(JSON.stringify(outcome)).not.toMatch(/expired|requested again/);
+    expect(outcome.title).not.toMatch(/paid/);
+  });
+
+  it.each([
+    { label: "a server error", expiry: [{ status: 500 }, { status: 500 }, { status: 500 }] },
+    { label: "no answer", expiry: [lostResponse(), lostResponse(), lostResponse()] },
+    { label: "a refusal for a session still open", expiry: [NOT_EXPIRABLE,
+      { ...COMPLETE, json: { ...COMPLETE.json, status: "open", payment_status: "unpaid" } }] },
+  ])("keeps today's text exactly when the expiry meets $label", async ({ expiry }) => {
+    const { result, remaining, gate } = await approveUnrecorded(expiry);
+
+    expect(result.status).toBe(503);
+    expect(remaining).toBe(0);
+    expect(gate.effectReference).not.toHaveProperty("sessionStatus");
+    expect(describeGateOutcome(gate)).toEqual(expireByHand(gate.id));
+  });
+
+  it("keeps today's text exactly, and the link working, when the Deposit request was stored although storing it reported a failure", async () => {
+    const world = createGateWorld();
+    const project = await world.createProject();
+    const requested = await world.request("invoice_or_deposit",
+      { kind: "deposit", amount: 99, projectId: project.id }, { projectId: project.id });
+    const store = world.depositRequests.create;
+    vi.spyOn(world.depositRequests, "create").mockImplementationOnce(async (input) => {
+      await store(input);
+      throw new Error("Connection reset after the write");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    // Only the create is scripted: an expiry would meet an unscripted request.
+    const { result, requests, remaining } = await world.decide(requested.id, "approve", [checkoutSession(9900)]);
+    const gate = await world.stored(requested);
+
+    expect(result.status).toBe(503);
+    expect([requests, remaining]).toEqual([1, 0]);
+    expect(gate.effectReference).not.toHaveProperty("sessionStatus");
+    expect(describeGateOutcome(gate)).toEqual(expireByHand(gate.id));
+    expect(await world.depositRequests.listByProject(TENANT, project.id)).toEqual([
+      expect.objectContaining({ gateId: gate.id, sessionId: SESSION_ID, status: "open" }),
+    ]);
   });
 });
 

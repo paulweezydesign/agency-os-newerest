@@ -182,11 +182,14 @@ export const produceEveryOutcome = async (world: GateWorld) => {
   const unknown = await world.request("client_email", email);
   await world.decide(unknown.id, "approve", [lostResponse(), lostResponse(), lostResponse()]);
 
-  // Stripe created the session but the Deposit request could not be stored.
+  // Stripe created the session but the Deposit request could not be stored,
+  // and Stripe gives no answer to the expire either, so the outcome stays not
+  // known and the gate keeps the expire-by-hand text.
   const unrecorded = await world.request("invoice_or_deposit",
     { ...depositPayload(project.id), amount: 99 }, { projectId: project.id });
   vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
-  await world.decide(unrecorded.id, "approve", [{ ...checkoutSession(9900) }]);
+  await world.decide(unrecorded.id, "approve",
+    [{ ...checkoutSession(9900) }, lostResponse(), lostResponse(), lostResponse()]);
 
   // A crash between the provider call and every write after it.
   const interrupted = await world.request("client_email", email);
