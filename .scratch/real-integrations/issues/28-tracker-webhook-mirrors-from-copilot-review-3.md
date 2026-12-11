@@ -1,0 +1,25 @@
+# 28 — Tracker webhooks: keep the cross-tracker mirror when a storage call fails
+
+**What to build:** Two minor defects Copilot's reviews of pull request 39 raised and an independent verifier confirmed at 7db991b (threads 4879846651 and 4880011305). A change applied from Linear or Monday.com is saved on the Task but never mirrored to the other tracker when a storage call fails right after the save, and the provider's resend cannot repair it.
+
+**Blocked by:** 20–27 (committed)
+
+**Status:** ready-for-agent
+
+**Owns:** `src/lib/linear/apply-linear-webhook.ts`, `src/lib/monday-sync/apply-monday-webhook.ts`, `src/lib/linear/linear-webhook-api.ts`, `src/lib/monday-sync/monday-webhook-api.ts` and their four test files (`apply-linear-webhook.test.ts`, `apply-monday-webhook.test.ts`, `linear-webhook-api.test.ts`, `monday-webhook-api.test.ts`); comments only in `src/lib/webhooks/webhook-event-repository.ts` and `src/lib/tasks/mirror-task.ts`. Do not edit docs, `CONTEXT.md` or the PR description: list every doc sentence your change makes wrong under `outside_ownership`, with file and line.
+
+1. **A lost sync-log entry loses the mirror.** `applyLinearIssueUpdate` and `applyMondayWebhook` update the Task and then `await syncLogs.append(...)` with no guard. When that append throws, the handler releases the claim and answers 500; on the provider's resend the patch is computed against the Task as it now is, so it is empty: outcome `unchanged`, the event is finished, nothing is mirrored and no log line is written either. **Decision:** once the Task holds the change, a lost sync-log entry must not fail the event (the same rule as `src/lib/linear/push-task-to-linear.ts`, "A lost sync log entry must not fail the Task save that it describes").
+   - In both apply functions, guard the final append. If nothing was applied to the Task (a conflict or rejected-field outcome only), rethrow as today: the resend computes the same outcome and logs it. If a change was applied, `console.error` one line with the error class only (for example `[linear-sync] could not record the success sync log entry: Error`; never the message, which may carry a connection string) and return the result, so the handler finishes the event, mirrors and answers 200.
+   - Correct the handler comments that say a thrown error means the event was not applied (`linear-webhook-api.ts` and `monday-webhook-api.ts`); that is no longer the only case worth describing.
+2. **A failed reread after `events.finish` loses the mirror.** Both handlers reread the Task with `.catch(() => null)` after finishing the event and skip the mirror on null; the resend is then a duplicate. **Decision:** when the reread throws, mirror the copy in hand: the Task read under the claim with the applied patch on top (status and assignee are both Task fields). A reread that succeeds and returns null (the Task was deleted) still skips the mirror. This matches `mirrorTask`'s own `reread(task).catch(() => task)`.
+3. **Comments only.**
+   - `src/lib/webhooks/webhook-event-repository.ts`, beside `WEBHOOK_EVENT_CLAIM_TIMEOUT_MS`: the comment says a delivery runs no longer than Linear's 5 seconds. A Linear delivery can run about 40 seconds (the assignee lookup is a query sent up to three times with a 10-second deadline each, plus waits; see `src/lib/integrations/http.ts`), which is still under the 60-second lease and Linear's first resend after 1 minute. Say that.
+   - `src/lib/tasks/mirror-task.ts`, the `mirrorTask` docstring: it says the reread stops an older copy overwriting a later save. It only covers a save stored before the mirror starts; two pushes already in flight for one Task are not ordered (follow-up ticket 30). Say exactly that.
+
+Tests (each must fail without its fix; say how you checked):
+- Both `*-webhook-api.test.ts`: with `syncLogs.append` rejecting once on an applied status change, the delivery answers 200 with outcome `success`, the Task holds the change, `mirrorElsewhere` is called once with the changed Task, the event is finished, a resend answers `duplicate`, and `console.error` received the one line. Rewrite the existing Monday.com case that pins the old 500-then-unchanged behaviour.
+- Both: with the append rejecting on a conflict-only event (a Linear canceled state; a Monday.com status with no AgencyOS equivalent), the handler still releases the claim and rethrows, and the resend writes the one conflict log.
+- Both: with `tasks.getByTenantAndId` rejecting on the read after `events.finish`, `mirrorElsewhere` is still called once with the patched Task; with that read resolving null, it is not called.
+- Both `apply-*-webhook.test.ts`: the apply function resolves with the non-empty patch when the append rejects after an update, and rejects when nothing was applied.
+
+- [ ] `npx tsc --noEmit --incremental false` and `npx eslint` on the owned files pass, and the tests you touched pass. The local MongoDB is stopped and must not be started, so the opt-in database suites cannot run here: CI runs them on every push. Say which ones you could not run.
