@@ -4,13 +4,18 @@ import {
   type ScriptedStep,
 } from "@/lib/integrations/testing/scripted-fetch";
 import type { Task } from "@/lib/tasks/schemas";
-import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import {
+  createInMemoryTaskRepository,
+  TRACKER_LINK_CLAIM_TTL_MS,
+  TRACKER_PUSH_STALLED_AFTER_MS,
+} from "@/lib/tasks/task-repository";
 import {
   LinearClientError,
   type LinearClient,
   type LinearIssue,
 } from "./linear-client";
 import { createLinearHttpClient } from "./linear-http-client";
+import type { LinearOutboundIssue } from "./map-task";
 import { syncTaskToLinear } from "./push-task-to-linear";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { createUuidLinearClient } from "./testing/uuid-linear-client";
@@ -164,7 +169,7 @@ describe("syncTaskToLinear", () => {
 
   it("mirrors nothing and logs nothing when Linear is not connected", async () => {
     const { tasks, syncLogs, task } = await setup();
-    const claim = vi.spyOn(tasks, "claimTrackerLink");
+    const claim = vi.spyOn(tasks, "claimTrackerPush");
 
     const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => null })(task);
 
@@ -230,7 +235,7 @@ describe("syncTaskToLinear", () => {
       expect.objectContaining({
         outcome: "error",
         linearIssueId: issueId,
-        message: `Created Linear issue ${issueId} but could not save its link on the Task, so the next save of this Task creates another issue.`,
+        message: `Created Linear issue ${issueId} but could not save its link on the Task. Delete it in Linear, because AgencyOS creates another issue on the first save of this Task more than 5 minutes after this attempt.`,
       }),
     ]);
   });
@@ -556,5 +561,383 @@ describe("syncTaskToLinear when saves race", () => {
         details: expect.objectContaining({ outcome: "unknown" }),
       }),
     ]);
+  });
+});
+
+/**
+ * A Linear double whose first call of `method` waits until `release`, and
+ * then fails with `firstError` when one is given. `started` counts the calls
+ * of `method`; `received` lists, in the order Linear applied them, the
+ * inputs of those that went through.
+ */
+const holdFirst = (
+  linear: ReturnType<typeof createUuidLinearClient>,
+  method: "createIssue" | "updateIssue",
+  firstError?: Error,
+) => {
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const received: Array<Partial<LinearOutboundIssue>> = [];
+  let calls = 0;
+  const pass = async (call: () => Promise<LinearIssue>, input: Partial<LinearOutboundIssue>) => {
+    calls += 1;
+    if (calls === 1) {
+      await gate;
+      if (firstError) throw firstError;
+    }
+    const issue = await call();
+    received.push(input);
+    return issue;
+  };
+  if (method === "createIssue") {
+    const create = linear.client.createIssue;
+    linear.client.createIssue = (input) => pass(() => create(input), input);
+  } else {
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = (id, input) => pass(() => update(id, input), input);
+  }
+  return { received, release: () => release(), started: () => calls };
+};
+
+/** A Task linked to an issue the Linear double holds, as AgencyOS last pushed it. */
+const linkedSetup = async () => {
+  const linear = createUuidLinearClient();
+  const issue = await linear.client.createIssue({
+    title: "Draft homepage",
+    description: "Scope",
+    status: "unstarted",
+    assignee: null,
+  });
+  linear.calls.length = 0;
+  const { tasks, syncLogs, task } = await setup({ linearIssueId: issue.id });
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const save = async (patch: Parameters<typeof tasks.updateByTenantAndId>[2]) =>
+    (await tasks.updateByTenantAndId("tenant-a", task.id, patch))!;
+  const logs = () => syncLogs.listByTenant("tenant-a");
+  return { linear, tasks, syncLogs, task, issueId: issue.id, sync, save, logs };
+};
+
+describe("syncTaskToLinear sends one push at a time", () => {
+  it("makes a save during a push give way, then sends it after, so Linear ends on the later save", async () => {
+    const { linear, issueId, sync, save, logs } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = await save({ status: "done" });
+    const second = await sync(later);
+
+    expect(second).toEqual({ status: "superseded", task: later });
+    expect(held.started()).toBe(1);
+    held.release();
+    expect(await first).toEqual({ status: "synced", task: later, linearIssueId: issueId });
+    expect(held.received.map((input) => input.status)).toEqual(["started", "completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("does not let an older push undo a later save of the assignee", async () => {
+    const { linear, issueId, sync, save } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ assignee: "bob@agency.test" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received.map((input) => [input.status, input.assignee])).toEqual([
+      ["started", null],
+      ["started", "bob@agency.test"],
+    ]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "bob@agency.test" });
+  });
+
+  it("sends the Task as stored, even when called with an older copy", async () => {
+    const { linear, task, issueId, sync, save } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    await save({ status: "done" });
+    expect((await sync(task)).status).toBe("superseded");
+    held.release();
+    const result = await first;
+
+    expect(result.task).toMatchObject({ status: "done" });
+    expect(held.received.map((input) => input.status)).toEqual(["unstarted", "completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+  });
+
+  it("updates the linked issue, not a new one, when called with a copy from before the link", async () => {
+    const linear = createUuidLinearClient();
+    const { tasks, syncLogs, task } = await setup();
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+    expect((await sync(task)).status).toBe("synced");
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+
+    const result = await sync(task);
+
+    const [issueId] = [...linear.issues.keys()];
+    expect(linear.calls).toEqual([{ method: "createIssue" }, { method: "updateIssue", id: issueId }]);
+    expect(linear.issues.get(issueId!)).toMatchObject({ status: "completed" });
+    expect(result).toEqual({ status: "synced", task: later, linearIssueId: issueId });
+  });
+
+  it("never throws when the claim cannot be dropped, and leaves it to expire", async () => {
+    const { linear, tasks, issueId, sync, save, logs } = await linkedSetup();
+    vi.spyOn(tasks, "finishTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+    const saved = await save({ status: "done" });
+
+    expect(await sync(saved)).toEqual({ status: "synced", task: saved, linearIssueId: issueId });
+    expect(await sync(saved)).toEqual({ status: "superseded", task: saved });
+    expect(linear.calls).toHaveLength(1);
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success"]);
+  });
+
+  it("still sends a save that gave way when the push it gave way to fails, and logs the failure", async () => {
+    const { linear, issueId, sync, save, logs } = await linkedSetup();
+    const held = holdFirst(
+      linear,
+      "updateIssue",
+      new LinearClientError("Linear request failed (503)", { status: 503, outcome: "not_performed" }),
+    );
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    held.release();
+
+    expect(await first).toMatchObject({ status: "synced", linearIssueId: issueId });
+    expect(held.received.map((input) => input.status)).toEqual(["completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "success", linearIssueId: issueId }),
+      expect.objectContaining({
+        outcome: "error",
+        linearIssueId: issueId,
+        message: "Could not update the Linear issue: Linear request failed (503)",
+      }),
+    ]);
+  });
+
+  it("sends a save that gave way even when it matches what the push sent, since the issue may have changed in Linear since", async () => {
+    const { linear, tasks, task, issueId, sync, save, logs } = await linkedSetup();
+    const update = linear.client.updateIssue;
+    let answer = () => undefined as void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const received: Array<string | undefined> = [];
+    linear.client.updateIssue = async (id, input) => {
+      const issue = await update(id, input);
+      received.push(input.status);
+      if (received.length === 1) await answered;
+      return issue;
+    };
+
+    const first = sync(await save({ status: "done" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    // Linear holds the push but has not answered. Someone moves the issue
+    // back in Linear, and Linear's webhook writes that to the Task.
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "started" });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "in_progress" });
+    // A user saves "done" again: what the push sent, so it gives way.
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    answer();
+
+    expect(await first).toMatchObject({ status: "synced", linearIssueId: issueId });
+    expect(received).toEqual(["completed", "completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("recreates a deleted issue exactly once while a save waits, then sends that save", async () => {
+    const linear = createUuidLinearClient();
+    const held = holdFirst(linear, "createIssue");
+    const { tasks, syncLogs, task } = await setup({ linearIssueId: ISSUE_ID });
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+    const result = await first;
+
+    const [newId] = [...linear.issues.keys()];
+    expect(linear.calls).toEqual([
+      { method: "updateIssue", id: ISSUE_ID },
+      { method: "createIssue" },
+      { method: "updateIssue", id: newId },
+    ]);
+    expect(result).toMatchObject({ status: "synced", linearIssueId: newId });
+    expect(linear.issues.get(newId!)).toMatchObject({ status: "completed" });
+  });
+
+  it("tries the create again for a save that gave way when Linear refused the first", async () => {
+    const linear = createUuidLinearClient();
+    const held = holdFirst(
+      linear,
+      "createIssue",
+      new LinearClientError("Linear refused issueCreate: Team not found.", { outcome: "not_performed" }),
+    );
+    const { tasks, syncLogs, task } = await setup();
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+    const result = await first;
+
+    const [issue] = [...linear.issues.values()];
+    expect(held.started()).toBe(2);
+    expect(linear.issues.size).toBe(1);
+    expect(issue).toMatchObject({ status: "completed" });
+    expect(result).toMatchObject({ status: "synced", linearIssueId: issue!.id });
+    expect((await syncLogs.listByTenant("tenant-a")).map((log) => log.outcome)).toEqual(["success", "error"]);
+  });
+
+  it("keeps the claim after a create with an unknown outcome, even with a save waiting", async () => {
+    const linear = createUuidLinearClient();
+    const held = holdFirst(
+      linear,
+      "createIssue",
+      new LinearClientError("Linear request failed (502)", { status: 502, outcome: "unknown" }),
+    );
+    const { tasks, syncLogs, task } = await setup();
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(task)).status).toBe("superseded");
+    held.release();
+
+    expect((await first).status).toBe("failed");
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(held.started()).toBe(1);
+    expect(linear.issues.size).toBe(0);
+  });
+
+  it("logs that a change waits on a push that may have stopped only once its claim is over three minutes old", async () => {
+    const { linear, tasks, task, issueId, sync, logs } = await linkedSetup();
+    const young = new Date(Date.now() - 1_000);
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "stopped", now: young });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(await logs()).toEqual([]);
+
+    await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "stopped");
+    const old = new Date(Date.now() - TRACKER_PUSH_STALLED_AFTER_MS - 1_000);
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "stopped", now: old });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(linear.calls).toEqual([]);
+    const expires = new Date(old.getTime() + TRACKER_LINK_CLAIM_TTL_MS);
+    expect(await logs()).toEqual([
+      expect.objectContaining({
+        direction: "outbound",
+        outcome: "error",
+        linearIssueId: issueId,
+        message: `This change is waiting on a push of this Task to Linear that started at ${old.toISOString()} and may have stopped. The first save of this Task after ${expires.toISOString()} sends it.`,
+      }),
+    ]);
+  });
+
+  it.each<[string, LinearClientError | undefined, string[]]>([
+    ["succeeds", undefined, ["started", "completed"]],
+    [
+      "may have reached Linear",
+      new LinearClientError("Linear request failed (502)", { status: 502, outcome: "unknown" }),
+      ["completed"],
+    ],
+  ])("reads the Task for a save that gave way, when the push it gave way to %s, before Linear's report of that push can set it back", async (_first, firstError, sent) => {
+    const { linear, syncLogs, issueId, sync, save } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue", firstError);
+    const append = syncLogs.append;
+    let posted = () => undefined as void;
+    const posting = new Promise<void>((resolve) => {
+      posted = resolve;
+    });
+    // The first entry takes as long as a Slack post of a conflict or an error.
+    const slowAppend = vi.spyOn(syncLogs, "append").mockImplementationOnce(async (entry) => {
+      const log = await append(entry);
+      await posting;
+      return log;
+    });
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    held.release();
+    await vi.waitFor(() => expect(slowAppend).toHaveBeenCalled());
+    // Linear reports the first push, and the inbound webhook writes it to the Task.
+    await save({ status: "in_progress" });
+    posted();
+    await first;
+
+    expect(held.received.map((input) => input.status)).toEqual(sent);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+  });
+
+  it("does not push back a change Linear's webhook wrote to the Task during a push", async () => {
+    const { linear, issueId, sync, save, tasks, task } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const sent = await save({ status: "in_progress" });
+    const first = sync(sent);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    // The inbound webhook writes through the repository and sets no mark.
+    await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "carol@agency.test" });
+    held.release();
+
+    expect(await first).toEqual({ status: "synced", task: sent, linearIssueId: issueId });
+    expect(linear.calls).toHaveLength(1);
+  });
+
+  it("takes the claim when the push holding it finishes before it can be marked", async () => {
+    const { linear, tasks, task, sync } = await linkedSetup();
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "other", now: new Date() });
+    vi.spyOn(tasks, "markTrackerPushPending").mockImplementationOnce(async () => {
+      await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "other");
+      return null;
+    });
+
+    expect((await sync(task)).status).toBe("synced");
+    expect(linear.calls).toHaveLength(1);
+  });
+
+  it("gives way without a mark to a push that took the claim after this change was saved", async () => {
+    const { linear, tasks, task, sync, logs } = await linkedSetup();
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "other", now: new Date() });
+    vi.spyOn(tasks, "markTrackerPushPending").mockImplementationOnce(async () => {
+      await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "other");
+      await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "newer", now: new Date() });
+      return null;
+    });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(linear.calls).toEqual([]);
+    expect(await logs()).toEqual([]);
+  });
+
+  it("logs an error and updates nothing when the claim cannot be written", async () => {
+    const { linear, tasks, task, issueId, sync, logs } = await linkedSetup();
+    vi.spyOn(tasks, "claimTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+
+    expect(await sync(task)).toEqual({ status: "failed", task });
+    expect(linear.calls).toEqual([]);
+    const [log] = await logs();
+    expect(log).toMatchObject({
+      outcome: "error",
+      linearIssueId: issueId,
+      message: "Could not reserve the Task to update its Linear issue, so the issue was not updated.",
+      details: expect.objectContaining({ error: "Error" }),
+    });
+    expect(JSON.stringify(log)).not.toContain("secret");
   });
 });

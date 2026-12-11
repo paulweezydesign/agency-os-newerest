@@ -2,8 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
+import { applyLinearIssueUpdate } from "@/lib/linear/apply-linear-webhook";
+import type { LinearClient } from "@/lib/linear/linear-client";
+import { linearIssueUpdateEventSchema } from "@/lib/linear/linear-webhook-schemas";
+import type { LinearOutboundIssue } from "@/lib/linear/map-task";
 import { syncTaskToLinear } from "@/lib/linear/push-task-to-linear";
 import { createInMemorySyncLogRepository as createLinearLogs } from "@/lib/linear/sync-log-repository";
+import { issueUpdatePayload, LINEAR_STATES } from "@/lib/linear/testing/linear-webhook-fixtures";
 import { createUuidLinearClient } from "@/lib/linear/testing/uuid-linear-client";
 import { MondayClientError, type MondayClient } from "@/lib/monday-sync/monday-client";
 import { syncTaskToMonday } from "@/lib/monday-sync/push-task-to-monday";
@@ -86,6 +91,28 @@ const slowToCreate = (monday: MondayClient) => {
   return { client, release: () => release() };
 };
 
+/**
+ * Holds Linear's first issue update until `release`, as the adapter's retried
+ * reads can before its write, and lists what each update brought to Linear in
+ * the order Linear applied them.
+ */
+const stallFirstUpdate = (linear: LinearClient) => {
+  const update = linear.updateIssue;
+  let release = () => undefined as void;
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const received: Array<Partial<LinearOutboundIssue>> = [];
+  let calls = 0;
+  linear.updateIssue = async (id, input) => {
+    calls += 1;
+    if (calls === 1) await stalled;
+    received.push(input);
+    return update(id, input);
+  };
+  return { received, release: () => release() };
+};
+
 afterEach(() => {
   request.active = false;
   request.handed = [];
@@ -163,6 +190,97 @@ describe("withTrackerMirrors", () => {
 
     expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
     expect(monday.calls.filter((call) => call.method === "createItem")).toHaveLength(1);
+  });
+
+  it("ends Linear and the Task on the later of two quick saves when the first push stalls", async () => {
+    const monday = createNumericMondayClient();
+    const { tasks, taskRepo, linear, linearLogs, create } = await setup(monday.client);
+    const created = await create();
+    const issueId = (await taskRepo.getByTenantAndId("tenant-a", created.id))!.linearIssueId!;
+    const stall = stallFirstUpdate(linear.client);
+    request.active = true;
+    const save = (status: "in_progress" | "done", n: number) =>
+      tasks.update({
+        tenantId: "tenant-a",
+        taskId: created.id,
+        status,
+        correlationId: `c${n}`,
+        actorName: "agent-operator",
+      });
+
+    await save("in_progress", 2);
+    await save("done", 3);
+    await request.handed[1];
+    expect(stall.received).toEqual([]);
+    stall.release();
+    await request.handed[0];
+
+    expect(stall.received.map((input) => input.status)).toEqual(["started", "completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    // Linear reports both changes, in the order it made them.
+    for (const [from, to] of [
+      [LINEAR_STATES.todo, LINEAR_STATES.inProgress],
+      [LINEAR_STATES.inProgress, LINEAR_STATES.done],
+    ] as const) {
+      await applyLinearIssueUpdate({
+        event: linearIssueUpdateEventSchema.parse(
+          issueUpdatePayload({
+            issueId,
+            title: "Task A",
+            description: "",
+            state: to,
+            assignee: null,
+            updatedFrom: { stateId: from.id },
+          }),
+        ),
+        task: (await taskRepo.getByTenantAndId("tenant-a", created.id))!,
+        tasks: taskRepo,
+        syncLogs: linearLogs,
+        findUserId: async () => null,
+      });
+    }
+    expect(await taskRepo.getByTenantAndId("tenant-a", created.id)).toMatchObject({ status: "done" });
+  });
+
+  it("keeps a later save of the assignee when an earlier push of the status stalls", async () => {
+    const monday = createNumericMondayClient();
+    const { tasks, taskRepo, linear, create } = await setup(monday.client);
+    const created = await create();
+    const issueId = (await taskRepo.getByTenantAndId("tenant-a", created.id))!.linearIssueId!;
+    const stall = stallFirstUpdate(linear.client);
+    request.active = true;
+
+    await tasks.update({
+      tenantId: "tenant-a",
+      taskId: created.id,
+      status: "in_progress",
+      correlationId: "c2",
+      actorName: "agent-operator",
+    });
+    await tasks.update({
+      tenantId: "tenant-a",
+      taskId: created.id,
+      assignee: "bob@agency.test",
+      correlationId: "c3",
+      actorName: "agent-operator",
+    });
+    await request.handed[1];
+    stall.release();
+    await request.handed[0];
+
+    expect(stall.received.map((input) => [input.status, input.assignee])).toEqual([
+      ["started", "alice@agency.test"],
+      ["started", "bob@agency.test"],
+    ]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "bob@agency.test" });
+    expect(monday.items.get("2000000001")).toMatchObject({
+      status: "working_on_it",
+      assignee: "bob@agency.test",
+    });
+    expect(await taskRepo.getByTenantAndId("tenant-a", created.id)).toMatchObject({
+      status: "in_progress",
+      assignee: "bob@agency.test",
+    });
   });
 
   it("saves the Task when a tracker fails, and leaves an error in that tracker's sync log", async () => {

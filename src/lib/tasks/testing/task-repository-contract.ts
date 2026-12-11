@@ -6,7 +6,7 @@ import {
   type TrackerLinkField,
 } from "../task-repository";
 
-// Registers the tracker-link claim cases every TaskRepository has to pass.
+// Registers the tracker push claim cases every TaskRepository has to pass.
 // Call it inside a describe block. Every tenant id starts with
 // `tenantPrefix`, so a durable repository's caller can remove the run's
 // records afterwards.
@@ -31,14 +31,14 @@ export const registerTaskRepositoryContract = (
   const later = (ms: number) => new Date(now.getTime() + ms);
 
   it.each<TrackerLinkField>(["mondayItemId", "linearIssueId"])(
-    "lets one of two saves claim the %s link, and links it once",
+    "lets one of two pushes claim the %s push, and links it once",
     async (field) => {
       const tasks = createRepository();
       const task = await newTask(tasks);
 
       const [first, second] = await Promise.all([
-        tasks.claimTrackerLink(task.tenantId, task.id, field, { expected: null, token: "a", now }),
-        tasks.claimTrackerLink(task.tenantId, task.id, field, { expected: null, token: "b", now }),
+        tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "a", now }),
+        tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "b", now }),
       ]);
 
       expect([first, second].filter((claimed) => claimed !== null)).toHaveLength(1);
@@ -51,132 +51,201 @@ export const registerTaskRepositoryContract = (
     },
   );
 
-  it("keeps the two trackers' claims apart", async () => {
+  it("answers the Task as stored when claimed, linked or not, without an expected link", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const linked = await newTask(tasks, { mondayItemId: "2000000001", linearIssueId: "lin-3" });
+    const saved = await tasks.updateByTenantAndId(linked.tenantId, linked.id, { status: "done" });
 
-    const monday = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: null,
-      token: "monday",
-      now,
-    });
-    const linear = await tasks.claimTrackerLink(task.tenantId, task.id, "linearIssueId", {
-      expected: null,
-      token: "linear",
-      now,
-    });
-    await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "monday", "123");
-    const both = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "linear", "abc");
-
-    expect(monday).not.toBeNull();
-    expect(linear).not.toBeNull();
-    expect(both).toMatchObject({ mondayItemId: "123", linearIssueId: "abc" });
-  });
-
-  it("refuses a claim once the link is no longer the one the save read", async () => {
-    const tasks = createRepository();
-    const task = await newTask(tasks, { mondayItemId: "mon-3" });
-
-    const stale = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: null,
+    const monday = await tasks.claimTrackerPush(linked.tenantId, linked.id, "mondayItemId", {
       token: "a",
       now,
     });
-    const standIn = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: "mon-3",
+    const linear = await tasks.claimTrackerPush(linked.tenantId, linked.id, "linearIssueId", {
       token: "b",
       now,
     });
 
-    expect(stale).toBeNull();
-    expect(standIn).toMatchObject({ id: task.id, mondayItemId: "mon-3" });
+    expect(monday).toEqual(saved);
+    expect(linear).toEqual(saved);
   });
 
-  it("lets a later save take over a claim older than the claim lifetime", async () => {
+  it("refuses a second claim while the first is live, and keeps the two trackers' claims apart", async () => {
     const tasks = createRepository();
     const task = await newTask(tasks);
-    await tasks.claimTrackerLink(task.tenantId, task.id, "linearIssueId", { expected: null, token: "a", now });
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now });
 
-    const early = await tasks.claimTrackerLink(task.tenantId, task.id, "linearIssueId", {
-      expected: null,
+    const second = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
       token: "b",
       now: later(TRACKER_LINK_CLAIM_TTL_MS - 1),
     });
-    const takeover = await tasks.claimTrackerLink(task.tenantId, task.id, "linearIssueId", {
-      expected: null,
+    const otherTracker = await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
+      token: "c",
+      now,
+    });
+
+    expect(second).toBeNull();
+    expect(otherTracker).not.toBeNull();
+    expect(await tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now)).toEqual(now);
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "c")).toMatchObject({
+      pending: false,
+    });
+  });
+
+  it("marks only a live claim, and answers when it was taken", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+
+    const unclaimed = await tasks.markTrackerPushPending(task.tenantId, task.id, "linearIssueId", now);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    const live = await tasks.markTrackerPushPending(
+      task.tenantId,
+      task.id,
+      "linearIssueId",
+      later(TRACKER_LINK_CLAIM_TTL_MS - 1),
+    );
+    const expired = await tasks.markTrackerPushPending(
+      task.tenantId,
+      task.id,
+      "linearIssueId",
+      later(TRACKER_LINK_CLAIM_TTL_MS),
+    );
+
+    expect(unclaimed).toBeNull();
+    expect(live).toEqual(now);
+    expect(expired).toBeNull();
+  });
+
+  it("finishes a push: answers the Task as stored and its mark, and frees the claim unmarked", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now });
+    const saved = await tasks.updateByTenantAndId(task.tenantId, task.id, {
+      status: "done",
+      assignee: "bob@agency.test",
+    });
+    await tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now);
+
+    const finished = await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a");
+    const next = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
+      token: "b",
+      now,
+    });
+    const nextFinished = await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "b");
+
+    expect(finished).toEqual({ task: saved, pending: true });
+    expect(next).toEqual(saved);
+    expect(nextFinished).toEqual({ task: saved, pending: false });
+  });
+
+  it("answers null to a finish with another token, and leaves the claim held", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+
+    const other = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "other");
+    const blocked = await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
+      token: "b",
+      now,
+    });
+
+    expect(other).toBeNull();
+    expect(blocked).toBeNull();
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a")).not.toBeNull();
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a")).toBeNull();
+  });
+
+  it("lets a later push take over a claim older than the claim lifetime, unmarked, and refuses the old holder", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    await tasks.markTrackerPushPending(task.tenantId, task.id, "linearIssueId", now);
+
+    const takeover = await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
       token: "c",
       now: later(TRACKER_LINK_CLAIM_TTL_MS),
     });
 
-    expect(early).toBeNull();
     expect(takeover).not.toBeNull();
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a")).toBeNull();
     expect(await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "a", "x")).toBeNull();
-    expect(
-      await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "c", "y"),
-    ).toMatchObject({ linearIssueId: "y" });
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "c")).toMatchObject({
+      pending: false,
+    });
+    expect((await tasks.getByTenantAndId(task.tenantId, task.id))?.linearIssueId).toBeNull();
   });
 
-  it("frees a released claim for the next save, and ignores a release with another token", async () => {
+  it("lets the holder finish or link a claim older than the claim lifetime that no push took over", async () => {
     const tasks = createRepository();
     const task = await newTask(tasks);
-    await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", { expected: null, token: "a", now });
+    const stale = new Date(Date.now() - TRACKER_LINK_CLAIM_TTL_MS - 60_000);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now: stale });
+    await tasks.markTrackerPushPending(task.tenantId, task.id, "linearIssueId", stale);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "b", now: stale });
 
-    await tasks.releaseTrackerLink(task.tenantId, task.id, "mondayItemId", "other");
-    const blocked = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: null,
+    const finished = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a");
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "b", "123");
+
+    expect(finished).toEqual({ task, pending: true });
+    expect(linked).toMatchObject({ id: task.id, mondayItemId: "123" });
+  });
+
+  it("links with every save made while the claim was held, and drops the claim and its mark", async () => {
+    const tasks = createRepository();
+    const task = await newTask(tasks);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now });
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done", assignee: "bob@agency.test" });
+    await tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now);
+
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "a", "123");
+    const next = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
       token: "b",
       now,
     });
-    await tasks.releaseTrackerLink(task.tenantId, task.id, "mondayItemId", "a");
-    const freed = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: null,
-      token: "c",
-      now,
-    });
-
-    expect(blocked).toBeNull();
-    expect(freed).not.toBeNull();
-  });
-
-  it("returns every save made while the claim was held when it links", async () => {
-    const tasks = createRepository();
-    const task = await newTask(tasks);
-    await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", { expected: null, token: "a", now });
-    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done", assignee: "bob@agency.test" });
-
-    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "a", "123");
 
     expect(linked).toMatchObject({ status: "done", assignee: "bob@agency.test", mondayItemId: "123" });
+    expect(next).toEqual(linked);
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "b")).toMatchObject({
+      pending: false,
+    });
   });
 
-  it("does not show a claim on the Task", async () => {
+  it("neither shows a claim on the Task nor changes it when claiming, marking or finishing", async () => {
     const tasks = createRepository();
     const task = await newTask(tasks);
 
-    const claimed = await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", {
-      expected: null,
+    const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
       token: "a",
       now,
     });
+    await tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now);
+    const finished = await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a");
 
-    expect(Object.keys(claimed!).sort()).toEqual(Object.keys(task).sort());
+    expect(claimed).toEqual(task);
+    expect(finished?.task).toEqual(task);
+    expect(await tasks.getByTenantAndId(task.tenantId, task.id)).toEqual(task);
   });
 
   it("scopes claims to the Tenant and answers null for an unknown or malformed id", async () => {
     const tasks = createRepository();
     const task = await newTask(tasks);
-    const claim = { expected: null, token: "a", now };
+    const claim = { token: "a", now };
 
-    expect(await tasks.claimTrackerLink("another-tenant", task.id, "mondayItemId", claim)).toBeNull();
-    expect(await tasks.claimTrackerLink(task.tenantId, missingId, "mondayItemId", claim)).toBeNull();
-    expect(await tasks.claimTrackerLink(task.tenantId, "not-an-id", "mondayItemId", claim)).toBeNull();
+    expect(await tasks.claimTrackerPush("another-tenant", task.id, "mondayItemId", claim)).toBeNull();
+    expect(await tasks.claimTrackerPush(task.tenantId, missingId, "mondayItemId", claim)).toBeNull();
+    expect(await tasks.claimTrackerPush(task.tenantId, "not-an-id", "mondayItemId", claim)).toBeNull();
+    expect(await tasks.markTrackerPushPending(task.tenantId, "not-an-id", "mondayItemId", now)).toBeNull();
+    expect(await tasks.finishTrackerPush(task.tenantId, "not-an-id", "mondayItemId", "a")).toBeNull();
     expect(await tasks.completeTrackerLink(task.tenantId, "not-an-id", "mondayItemId", "a", "1")).toBeNull();
-    await expect(
-      tasks.releaseTrackerLink(task.tenantId, "not-an-id", "mondayItemId", "a"),
-    ).resolves.toBeUndefined();
 
-    await tasks.claimTrackerLink(task.tenantId, task.id, "mondayItemId", claim);
+    await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", claim);
+    expect(await tasks.markTrackerPushPending("another-tenant", task.id, "mondayItemId", now)).toBeNull();
+    expect(await tasks.markTrackerPushPending(task.tenantId, missingId, "mondayItemId", now)).toBeNull();
+    expect(await tasks.finishTrackerPush("another-tenant", task.id, "mondayItemId", "a")).toBeNull();
     expect(await tasks.completeTrackerLink("another-tenant", task.id, "mondayItemId", "a", "1")).toBeNull();
     expect((await tasks.getByTenantAndId(task.tenantId, task.id))?.mondayItemId).toBeNull();
+    expect(await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a")).toEqual({
+      task,
+      pending: false,
+    });
   });
 };

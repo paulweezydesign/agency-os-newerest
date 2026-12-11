@@ -1,10 +1,13 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
 
-// A save that is creating the Task's tracker record holds one of these until it links it.
+// A push to a tracker holds one of these until it finishes or links the
+// Task's record. Claims stored before `pending` existed have no mark.
 const trackerLinkClaimSchema = new Schema(
   {
     token: { type: String, required: true },
     at: { type: Date, required: true },
+    // Set when another push gave way to this one, so the holder pushes again.
+    pending: { type: Boolean },
   },
   { _id: false },
 );

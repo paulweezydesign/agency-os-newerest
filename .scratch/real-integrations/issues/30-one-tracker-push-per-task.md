@@ -4,7 +4,7 @@
 
 **Blocked by:** 28
 
-**Status:** ready-for-agent
+**Status:** done (as built below)
 
 **Owns:** `src/lib/tasks/` (the repository port, the in-memory and Mongoose repositories, the model, `testing/task-repository-contract.ts`, `mirror-task.ts`, `with-tracker-mirrors.ts`, and their tests), `src/lib/linear/push-task-to-linear.ts` and `src/lib/monday-sync/push-task-to-monday.ts` with their tests, `src/lib/monday-sync/task-service-mirrors.test.ts`, and any other test that calls the claim methods or the two push functions. Not the adapters (`*-http-client.ts`), not the inbound apply functions or webhook handlers, not `docs/`, `CONTEXT.md` or `.scratch/`.
 
@@ -40,3 +40,14 @@
 - `cross-tracker-mirroring.test.ts`: two quick events from one tracker reach the other in order.
 
 **Docs (coordinator, after review):** remove the "pushes are not ordered" known gap from `docs/webhook-safety.md` and `docs/integrations.md`, add the failure mode above, and add the one-minute entry to `docs/runbooks.md`.
+
+**As built (implement, review and stress check, December 11).** Where the build departs from the design above, and why:
+- The repository methods are `claimTrackerPush` (no `expected` link), `markTrackerPushPending` and `finishTrackerPush`, which replaces `releaseTrackerLink`. `completeTrackerLink` is unchanged. Claims stored as `{ token, at }` stay readable, and claim, mark and finish leave the Task's `updatedAt` alone.
+- A push that finds the claim held tries at most twice (claim, mark, claim again) and writes no error when the second claim is refused: the push that took the claim read the Task after this save, so it carries it.
+- A marked holder pushes again whenever it finishes, also when the Task matches what it sent: the tracker may have changed in between (found by the stress check, which proved the divergence). The cost is one extra update in that case.
+- The holder finishes, then starts its next push, then writes its sync log entry, so a slow entry (a Slack post) does not widen the window for the tracker's report of the push.
+- The waiting entry is written for a give-way to a claim more than 3 minutes old (`TRACKER_PUSH_STALLED_AFTER_MS`), not 1: a live push to Linear can take about 130 seconds when Linear is failing or rate-limiting, and these entries are posted to Slack.
+- The "could not save its link" entry now says the second record is created on the first save more than 5 minutes later, not on the next save.
+- A seeded interleaving test (`src/lib/tasks/tracker-push-interleavings.test.ts`) checks the guarantees over 1,000 random interleavings; set `TRACKER_PUSH_SEED` to replay one.
+
+**Left open:** the tracker's report of a push can still overwrite a save made during that push in a narrow window (ticket 35); a storage reply lost twice in a row, or delayed past the claim lifetime, can leave a waiting save unsent until the next save (both need retryable writes to fail).

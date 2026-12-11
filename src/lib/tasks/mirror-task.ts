@@ -28,9 +28,11 @@ export const runBesideResponse = async (work: () => Promise<void>): Promise<void
  * Mirrors a saved Task to trackers side by side, starting at once and running
  * beside the response. Each mirror writes only its own tracker id, so neither
  * can undo the other. `reread` gives the Task as stored when the mirrors
- * start, so a save stored before then is not overwritten by this older copy.
- * That is all it orders: two pushes already in flight for one Task reach the
- * tracker in no set order, so the older one can land last. Never throws.
+ * start, and a Task that is gone is not mirrored. The mirrors order pushes
+ * themselves: one push at a time per Task and tracker sends the Task as
+ * stored when it takes the Task's claim, and a push that finds another in
+ * flight leaves the change to that one, which sends the Task again as stored
+ * when it finishes. Never throws.
  */
 export const mirrorTask = (
   task: Task,

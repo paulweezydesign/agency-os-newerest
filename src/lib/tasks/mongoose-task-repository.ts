@@ -36,6 +36,8 @@ const toTask = (doc: {
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 
+// A claim is not a change to the Task, so taking, marking or finishing one
+// leaves `updatedAt` alone (`timestamps: false`).
 const CLAIM_PATHS: Record<TrackerLinkField, "mondayLinkClaim" | "linearLinkClaim"> = {
   mondayItemId: "mondayLinkClaim",
   linearIssueId: "linearLinkClaim",
@@ -88,29 +90,63 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       .exec();
     return doc ? toTask(doc) : null;
   },
-  claimTrackerLink: async (tenantId, id, field, { expected, token, now }) => {
+  claimTrackerPush: async (tenantId, id, field, { token, now }) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
     const claim = CLAIM_PATHS[field];
-    // One atomic compare-and-set: the link is still the one the save read,
-    // and no other save holds a live claim. `null` also matches a missing field.
+    // One atomic compare-and-set: no other push holds a live claim. `null`
+    // also matches a missing claim. The new claim replaces an expired one
+    // whole, its mark included.
     const doc = await getTaskModel()
       .findOneAndUpdate(
         {
           _id: id,
           tenantId,
-          [field]: expected,
           $or: [
             { [claim]: null },
             { [`${claim}.at`]: { $lte: new Date(now.getTime() - TRACKER_LINK_CLAIM_TTL_MS) } },
           ],
         },
         { $set: { [claim]: { token, at: now } } },
-        { returnDocument: "after" },
+        { returnDocument: "after", timestamps: false },
       )
       .exec();
     return doc ? toTask(doc) : null;
+  },
+  markTrackerPushPending: async (tenantId, id, field, now) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    const claim = CLAIM_PATHS[field];
+    const doc = await getTaskModel()
+      .findOneAndUpdate(
+        {
+          _id: id,
+          tenantId,
+          [`${claim}.at`]: { $gt: new Date(now.getTime() - TRACKER_LINK_CLAIM_TTL_MS) },
+        },
+        { $set: { [`${claim}.pending`]: true } },
+        { returnDocument: "after", timestamps: false },
+      )
+      .exec();
+    return doc?.[claim]?.at ?? null;
+  },
+  finishTrackerPush: async (tenantId, id, field, token) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    const claim = CLAIM_PATHS[field];
+    // The document as it was just before the claim was dropped: the Task's
+    // own fields are the same after, and the claim still shows its mark.
+    const doc = await getTaskModel()
+      .findOneAndUpdate(
+        { _id: id, tenantId, [`${claim}.token`]: token },
+        { $unset: { [claim]: 1 } },
+        { returnDocument: "before", timestamps: false },
+      )
+      .exec();
+    return doc ? { task: toTask(doc), pending: doc[claim]?.pending === true } : null;
   },
   completeTrackerLink: async (tenantId, id, field, token, link) => {
     if (!OBJECT_ID.test(id)) {
@@ -125,14 +161,5 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       )
       .exec();
     return doc ? toTask(doc) : null;
-  },
-  releaseTrackerLink: async (tenantId, id, field, token) => {
-    if (!OBJECT_ID.test(id)) {
-      return;
-    }
-    const claim = CLAIM_PATHS[field];
-    await getTaskModel()
-      .updateOne({ _id: id, tenantId, [`${claim}.token`]: token }, { $unset: { [claim]: 1 } })
-      .exec();
   },
 });

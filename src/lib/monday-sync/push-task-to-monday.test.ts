@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
-import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import {
+  createInMemoryTaskRepository,
+  TRACKER_LINK_CLAIM_TTL_MS,
+  TRACKER_PUSH_STALLED_AFTER_MS,
+} from "@/lib/tasks/task-repository";
 import type { Task } from "@/lib/tasks/schemas";
+import type { MondayOutboundItem } from "./map-task";
 import { MondayClientError, type MondayClient, type MondayItem } from "./monday-client";
 import { createMondayHttpClient } from "./monday-http-client";
 import { syncTaskToMonday } from "./push-task-to-monday";
@@ -196,7 +201,7 @@ describe("syncTaskToMonday", () => {
 
   it("skips without a sync log entry or a claim while Monday.com is not connected", async () => {
     const { sync, task, tasks, logs } = await setup(null);
-    const claim = vi.spyOn(tasks, "claimTrackerLink");
+    const claim = vi.spyOn(tasks, "claimTrackerPush");
 
     const result = await sync(task);
 
@@ -268,7 +273,12 @@ describe("syncTaskToMonday", () => {
 
     expect(result).toEqual({ status: "failed", task });
     expect(await logs()).toEqual([
-      expect.objectContaining({ outcome: "error", mondayItemId: "2000000001" }),
+      expect.objectContaining({
+        outcome: "error",
+        mondayItemId: "2000000001",
+        message:
+          "Created Monday.com item 2000000001 but could not save its link on the Task. Delete it in Monday.com, because AgencyOS creates another item on the first save of this Task more than 5 minutes after this attempt.",
+      }),
     ]);
   });
 
@@ -388,7 +398,7 @@ describe("syncTaskToMonday when saves race", () => {
   it("logs an error and creates nothing when the claim cannot be written", async () => {
     const monday = createNumericMondayClient();
     const { sync, task, tasks, logs } = await setup(monday.client);
-    vi.spyOn(tasks, "claimTrackerLink").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+    vi.spyOn(tasks, "claimTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
 
     const result = await sync(task);
 
@@ -481,5 +491,380 @@ describe("syncTaskToMonday with the Monday.com adapter", () => {
       details: { outcome: "unknown", status: 500 },
     });
     expect(JSON.stringify(log)).not.toContain("test-token");
+  });
+});
+
+/**
+ * A Monday.com double whose first call of `method` waits until `release`, and
+ * then fails with `firstError` when one is given. `started` counts the calls
+ * of `method`; `received` lists, in the order Monday.com applied them, the
+ * inputs of those that went through.
+ */
+const holdFirst = (
+  monday: ReturnType<typeof createNumericMondayClient>,
+  method: "createItem" | "updateItem",
+  firstError?: Error,
+) => {
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const received: Array<Partial<MondayOutboundItem>> = [];
+  let calls = 0;
+  const pass = async (call: () => Promise<MondayItem>, input: Partial<MondayOutboundItem>) => {
+    calls += 1;
+    if (calls === 1) {
+      await gate;
+      if (firstError) throw firstError;
+    }
+    const item = await call();
+    received.push(input);
+    return item;
+  };
+  if (method === "createItem") {
+    const create = monday.client.createItem;
+    monday.client.createItem = (input) => pass(() => create(input), input);
+  } else {
+    const update = monday.client.updateItem;
+    monday.client.updateItem = (id, input) => pass(() => update(id, input), input);
+  }
+  return { received, release: () => release(), started: () => calls };
+};
+
+/** A Task linked to an item the Monday.com double holds, as AgencyOS last pushed it. */
+const linkedSetup = async () => {
+  const monday = createNumericMondayClient();
+  const item = await monday.client.createItem({
+    title: "Draft homepage",
+    description: "Scope",
+    status: "working_on_it",
+    assignee: "alice@agency.test",
+  });
+  monday.calls.length = 0;
+  const context = await setup(monday.client, { mondayItemId: item.id });
+  const save = async (patch: Parameters<typeof context.tasks.updateByTenantAndId>[2]) =>
+    (await context.tasks.updateByTenantAndId("tenant-a", context.task.id, patch))!;
+  return { ...context, monday, itemId: item.id, save };
+};
+
+describe("syncTaskToMonday sends one push at a time", () => {
+  it("makes a save during a push give way, then sends it after, so Monday.com ends on the later save", async () => {
+    const { monday, itemId, sync, save, logs } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem");
+
+    const first = sync(await save({ status: "todo" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = await save({ status: "done" });
+    const second = await sync(later);
+
+    expect(second).toEqual({ status: "superseded", task: later });
+    expect(held.started()).toBe(1);
+    held.release();
+    expect(await first).toEqual({ status: "synced", task: later, mondayItemId: itemId });
+    expect(held.received.map((input) => input.status)).toEqual(["not_started", "done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("does not let an older push undo a later save of the assignee", async () => {
+    const { monday, itemId, sync, save } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem");
+
+    const first = sync(await save({ status: "done" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ assignee: "bob@agency.test" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received.map((input) => [input.status, input.assignee])).toEqual([
+      ["done", "alice@agency.test"],
+      ["done", "bob@agency.test"],
+    ]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done", assignee: "bob@agency.test" });
+  });
+
+  it("sends the Task as stored, even when called with an older copy", async () => {
+    const { monday, task, itemId, sync, save } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem");
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    await save({ status: "done" });
+    expect((await sync(task)).status).toBe("superseded");
+    held.release();
+    const result = await first;
+
+    expect(result.task).toMatchObject({ status: "done" });
+    expect(held.received.map((input) => input.status)).toEqual(["working_on_it", "done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+  });
+
+  it("updates the linked item, not a new one, when called with a copy from before the link", async () => {
+    const monday = createNumericMondayClient();
+    const { sync, task, tasks } = await setup(monday.client);
+    expect(await sync(task)).toMatchObject({ status: "synced", mondayItemId: "2000000001" });
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+
+    const result = await sync(task);
+
+    expect(monday.calls).toEqual([
+      { method: "createItem" },
+      { method: "updateItem", id: "2000000001" },
+    ]);
+    expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
+    expect(result).toEqual({ status: "synced", task: later, mondayItemId: "2000000001" });
+  });
+
+  it("never throws when the claim cannot be dropped, and leaves it to expire", async () => {
+    const { monday, tasks, itemId, sync, save, logs } = await linkedSetup();
+    vi.spyOn(tasks, "finishTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+    const saved = await save({ status: "done" });
+
+    expect(await sync(saved)).toEqual({ status: "synced", task: saved, mondayItemId: itemId });
+    expect(await sync(saved)).toEqual({ status: "superseded", task: saved });
+    expect(monday.calls).toHaveLength(1);
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success"]);
+  });
+
+  it("still sends a save that gave way when the push it gave way to fails, and logs the failure", async () => {
+    const { monday, itemId, sync, save, logs } = await linkedSetup();
+    const held = holdFirst(
+      monday,
+      "updateItem",
+      new MondayClientError("Monday.com answered with 503.", { status: 503, outcome: "not_performed" }),
+    );
+
+    const first = sync(await save({ status: "todo" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    held.release();
+
+    expect(await first).toMatchObject({ status: "synced", mondayItemId: itemId });
+    expect(held.received.map((input) => input.status)).toEqual(["done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "success", mondayItemId: itemId }),
+      expect.objectContaining({
+        outcome: "error",
+        mondayItemId: itemId,
+        message: "Could not update the Monday.com item: Monday.com answered with 503.",
+      }),
+    ]);
+  });
+
+  it("sends a save that gave way even when it matches what the push sent, since the item may have changed in Monday.com since", async () => {
+    const { monday, tasks, task, itemId, sync, save, logs } = await linkedSetup();
+    const update = monday.client.updateItem;
+    let answer = () => undefined as void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const received: Array<string | undefined> = [];
+    monday.client.updateItem = async (id, input) => {
+      const item = await update(id, input);
+      received.push(input.status);
+      if (received.length === 1) await answered;
+      return item;
+    };
+
+    const first = sync(await save({ status: "done" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    // Monday.com holds the push but has not answered. Someone moves the item
+    // back in Monday.com, and its webhook writes that to the Task.
+    monday.items.set(itemId, { ...monday.items.get(itemId)!, status: "working_on_it" });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "in_progress" });
+    // A user saves "done" again: what the push sent, so it gives way.
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    answer();
+
+    expect(await first).toMatchObject({ status: "synced", mondayItemId: itemId });
+    expect(received).toEqual(["done", "done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("recreates a deleted item exactly once while a save waits, then sends that save", async () => {
+    const monday = createNumericMondayClient();
+    const held = holdFirst(monday, "createItem");
+    const { sync, task, tasks } = await setup(monday.client, { mondayItemId: "1999999999" });
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+    const result = await first;
+
+    expect(monday.calls).toEqual([
+      { method: "updateItem", id: "1999999999" },
+      { method: "createItem" },
+      { method: "updateItem", id: "2000000001" },
+    ]);
+    expect(result).toMatchObject({ status: "synced", mondayItemId: "2000000001" });
+    expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
+  });
+
+  it("tries the create again for a save that gave way when Monday.com refused the first", async () => {
+    const monday = createNumericMondayClient();
+    const held = holdFirst(
+      monday,
+      "createItem",
+      new MondayClientError("Monday.com refused create_item: Column value is invalid.", {
+        code: "ColumnValueException",
+        outcome: "not_performed",
+      }),
+    );
+    const { sync, task, tasks, stored, logs } = await setup(monday.client);
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+
+    expect(await first).toMatchObject({ status: "synced", mondayItemId: "2000000001" });
+    expect(held.started()).toBe(2);
+    expect(monday.items.size).toBe(1);
+    expect(monday.items.get("2000000001")).toMatchObject({ status: "done" });
+    expect((await stored())?.mondayItemId).toBe("2000000001");
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "error"]);
+  });
+
+  it("keeps the claim after a create with an unknown outcome, even with a save waiting", async () => {
+    const monday = createNumericMondayClient();
+    const held = holdFirst(
+      monday,
+      "createItem",
+      new MondayClientError("Monday.com answered with 502.", { status: 502, outcome: "unknown" }),
+    );
+    const { sync, task } = await setup(monday.client);
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(task)).status).toBe("superseded");
+    held.release();
+
+    expect((await first).status).toBe("failed");
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(held.started()).toBe(1);
+    expect(monday.items.size).toBe(0);
+  });
+
+  it("logs that a change waits on a push that may have stopped only once its claim is over three minutes old", async () => {
+    const { monday, tasks, task, itemId, sync, logs } = await linkedSetup();
+    const young = new Date(Date.now() - 1_000);
+    await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "stopped", now: young });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(await logs()).toEqual([]);
+
+    await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "stopped");
+    const old = new Date(Date.now() - TRACKER_PUSH_STALLED_AFTER_MS - 1_000);
+    await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "stopped", now: old });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(monday.calls).toEqual([]);
+    const expires = new Date(old.getTime() + TRACKER_LINK_CLAIM_TTL_MS);
+    expect(await logs()).toEqual([
+      expect.objectContaining({
+        direction: "outbound",
+        outcome: "error",
+        mondayItemId: itemId,
+        message: `This change is waiting on a push of this Task to Monday.com that started at ${old.toISOString()} and may have stopped. The first save of this Task after ${expires.toISOString()} sends it.`,
+      }),
+    ]);
+  });
+
+  it.each<[string, MondayClientError | undefined, string[]]>([
+    ["succeeds", undefined, ["not_started", "done"]],
+    [
+      "may have reached Monday.com",
+      new MondayClientError("Monday.com request failed (502)", { status: 502, outcome: "unknown" }),
+      ["done"],
+    ],
+  ])("reads the Task for a save that gave way, when the push it gave way to %s, before Monday.com's report of that push can set it back", async (_first, firstError, sent) => {
+    const { monday, syncLogs, itemId, sync, save } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem", firstError);
+    const append = syncLogs.append;
+    let posted = () => undefined as void;
+    const posting = new Promise<void>((resolve) => {
+      posted = resolve;
+    });
+    // The first entry takes as long as a Slack post of an error.
+    const slowAppend = vi.spyOn(syncLogs, "append").mockImplementationOnce(async (entry) => {
+      const log = await append(entry);
+      await posting;
+      return log;
+    });
+
+    const first = sync(await save({ status: "todo" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    held.release();
+    await vi.waitFor(() => expect(slowAppend).toHaveBeenCalled());
+    // Monday.com reports the first push, and the inbound webhook writes it to the Task.
+    await save({ status: "todo" });
+    posted();
+    await first;
+
+    expect(held.received.map((input) => input.status)).toEqual(sent);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+  });
+
+  it("does not push back a change Monday.com's webhook wrote to the Task during a push", async () => {
+    const { monday, itemId, sync, save, tasks, task } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem");
+
+    const sent = await save({ status: "done" });
+    const first = sync(sent);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    // The inbound webhook writes through the repository and sets no mark.
+    await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "carol@agency.test" });
+    held.release();
+
+    expect(await first).toEqual({ status: "synced", task: sent, mondayItemId: itemId });
+    expect(monday.calls).toHaveLength(1);
+  });
+
+  it("takes the claim when the push holding it finishes before it can be marked", async () => {
+    const { monday, tasks, task, sync } = await linkedSetup();
+    await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "other", now: new Date() });
+    vi.spyOn(tasks, "markTrackerPushPending").mockImplementationOnce(async () => {
+      await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "other");
+      return null;
+    });
+
+    expect((await sync(task)).status).toBe("synced");
+    expect(monday.calls).toHaveLength(1);
+  });
+
+  it("gives way without a mark to a push that took the claim after this change was saved", async () => {
+    const { monday, tasks, task, sync, logs } = await linkedSetup();
+    await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "other", now: new Date() });
+    vi.spyOn(tasks, "markTrackerPushPending").mockImplementationOnce(async () => {
+      await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "other");
+      await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "newer", now: new Date() });
+      return null;
+    });
+
+    expect(await sync(task)).toEqual({ status: "superseded", task });
+    expect(monday.calls).toEqual([]);
+    expect(await logs()).toEqual([]);
+  });
+
+  it("logs an error and updates nothing when the claim cannot be written", async () => {
+    const { monday, tasks, task, itemId, sync, logs } = await linkedSetup();
+    vi.spyOn(tasks, "claimTrackerPush").mockRejectedValueOnce(new Error("mongodb://user:secret@db"));
+
+    expect(await sync(task)).toEqual({ status: "failed", task });
+    expect(monday.calls).toEqual([]);
+    const [log] = await logs();
+    expect(log).toMatchObject({
+      outcome: "error",
+      mondayItemId: itemId,
+      message: "Could not reserve the Task to update its Monday.com item, so the item was not updated.",
+      details: expect.objectContaining({ error: "Error" }),
+    });
+    expect(JSON.stringify(log)).not.toContain("secret");
   });
 });

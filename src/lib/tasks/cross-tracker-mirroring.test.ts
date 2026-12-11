@@ -150,4 +150,43 @@ describe("mirroring between Linear and Monday.com", () => {
     expect(toLinear).toHaveBeenCalledOnce();
     expect(await stored()).toMatchObject({ assignee: "bob" });
   });
+
+  it("sends two quick Linear changes to Monday.com in the order Linear made them", async () => {
+    const { monday, itemId, fromLinear, stored } = await setup();
+    const update = monday.client.updateItem;
+    let release = () => undefined as void;
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const received: Array<string | undefined> = [];
+    let calls = 0;
+    monday.client.updateItem = async (id, input) => {
+      calls += 1;
+      if (calls === 1) await stalled;
+      received.push(input.status);
+      return update(id, input);
+    };
+
+    const first = fromLinear({
+      state: LINEAR_STATES.inProgress,
+      assignee: null,
+      updatedFrom: { stateId: LINEAR_STATES.todo.id },
+      createdAt: "2026-12-10T11:59:58.000Z",
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const second = await fromLinear({
+      state: LINEAR_STATES.done,
+      assignee: null,
+      updatedFrom: { stateId: LINEAR_STATES.inProgress.id },
+      createdAt: "2026-12-10T11:59:59.000Z",
+    });
+    expect(second.body).toMatchObject({ outcome: "success", patch: { status: "done" } });
+    expect(calls).toBe(1);
+    release();
+    await first;
+
+    expect(received).toEqual(["working_on_it", "done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+    expect(await stored()).toMatchObject({ status: "done" });
+  });
 });
