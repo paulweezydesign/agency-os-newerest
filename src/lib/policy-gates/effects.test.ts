@@ -16,7 +16,7 @@ import { createPolicyGateEffects } from "./effects";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import { createPolicyGateService, InvalidPolicyGateRequestError } from "./policy-gate-service";
 import { handleDecidePolicyGate, handleRequestPolicyGate } from "./policy-gates-api";
-import type { PolicyGateActionType } from "./schemas";
+import { hasSowSnapshot, type PolicyGateActionType } from "./schemas";
 
 const TENANT = "tenant-a";
 const RESEND_ENV = {
@@ -97,7 +97,7 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
       budget: 5000, timelineStart: "2026-01-01", timelineEnd: "2026-06-01" });
   };
 
-  return { scripted, resend, stripe, gates, actionLogs, clients, artifacts, depositRequests, service,
+  return { scripted, resend, stripe, gates, actionLogs, clients, artifacts, depositRequests, effects, service,
     request, approve, decisionLogs, createProject };
 };
 
@@ -310,7 +310,8 @@ describe("sow_send effect", () => {
 
     expect(gate.payload).toEqual({ artifactId: sow.id, projectId: project.id, title: sow.title,
       to: "owner@client.test", subject: "Statement of work: Website rebuild",
-      body: "Scope, timeline and price.", clientId: project.clientId });
+      body: "Scope, timeline and price.", clientId: project.clientId, sowSnapshot: 1 });
+    expect(hasSowSnapshot(gate.payload)).toBe(true);
     expect(world.scripted.requests).toHaveLength(0);
   });
 
@@ -341,6 +342,58 @@ describe("sow_send effect", () => {
       { artifactId: sow.id, projectId: project.id, to: "someone@else.test", body: "Other" }, project.id);
 
     expect(gate.payload).toMatchObject({ to: "owner@client.test", body: "Scope, timeline and price." });
+  });
+
+  it("stores its own snapshot marker and recipient when the request carried both", async () => {
+    const world = setup({ steps: [RESEND_SENT] });
+    const { project, sow } = await createSow(world);
+
+    const created = await handleRequestPolicyGate({ session: operator, service: world.service, body: {
+      actionType: "sow_send", projectId: project.id,
+      payload: { artifactId: sow.id, projectId: project.id, sowSnapshot: "from the request",
+        to: "someone@else.test", subject: "Not the SOW", body: "Other text" } } });
+
+    expect(created).toMatchObject({ status: 201, body: { payload: {
+      to: "owner@client.test", subject: "Statement of work: Website rebuild",
+      body: "Scope, timeline and price.", sowSnapshot: 1 } } });
+    const gateId = created.status === 201 ? created.body.id : "";
+    expect(await world.approve(gateId)).toMatchObject({ status: 200 });
+    expect(world.scripted.requests[0]?.json).toMatchObject({ to: ["owner@client.test"],
+      subject: "Statement of work: Website rebuild", text: "Scope, timeline and price." });
+  });
+
+  it("writes the marker over one the resolver is handed", async () => {
+    const world = setup();
+    const { project, sow } = await createSow(world);
+
+    const payload = await world.effects.resolveRequest({ tenantId: TENANT, actionType: "sow_send",
+      payload: { artifactId: sow.id, sowSnapshot: "from the request" }, projectId: project.id });
+
+    expect(payload.sowSnapshot).toBe(1);
+  });
+
+  it("stores nothing when a refused request carried the marker and its own recipient", async () => {
+    const world = setup();
+    const project = await world.createProject();
+
+    const result = await handleRequestPolicyGate({ session: operator, service: world.service, body: {
+      actionType: "sow_send", projectId: project.id,
+      payload: { artifactId: "no-such-artifact", projectId: project.id, sowSnapshot: 1,
+        to: "someone@else.test", subject: "Not the SOW", body: "Other text" } } });
+
+    expect(result).toEqual({ status: 400, body: { error: "The SOW artifact no longer exists on this Project." } });
+    expect(await world.gates.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it("stores a request for another action without the marker it carried", async () => {
+    const world = setup();
+
+    const created = await handleRequestPolicyGate({ session: operator, service: world.service,
+      body: { actionType: "client_email", payload: { ...email, sowSnapshot: 1 } } });
+
+    expect(created).toMatchObject({ status: 201 });
+    const [gate] = await world.gates.listByTenant(TENANT);
+    expect(gate?.payload).toEqual(email);
   });
 
   it.each([
@@ -377,13 +430,19 @@ describe("sow_send effect", () => {
     expect(await world.gates.listByTenant(TENANT)).toEqual([]);
   });
 
-  it("refuses with 400 a gate stored before the recipient was, and leaves it deniable", async () => {
+  it.each([
+    { label: "names only the artifact", extra: {} },
+    { label: "carries its own recipient, subject and body",
+      extra: { to: "someone@else.test", subject: "Not the SOW", body: "Other text" } },
+    { label: "carries them with a marker AgencyOS never wrote",
+      extra: { to: "someone@else.test", subject: "Not the SOW", body: "Other text", sowSnapshot: "1" } },
+  ])("refuses with 400 a gate stored before the snapshot that $label, and leaves it deniable", async ({ extra }) => {
     const { scripted, resend, gates, service, approve, createProject, artifacts } = setup({ steps: [RESEND_SENT] });
     const project = await createProject("owner@client.test");
     const sow = await artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
       title: "Website rebuild", body: "Scope, timeline and price." });
     const legacy = await gates.create({ tenantId: TENANT, actionType: "sow_send",
-      payload: { artifactId: sow.id, projectId: project.id, title: sow.title }, projectId: project.id,
+      payload: { artifactId: sow.id, projectId: project.id, title: sow.title, ...extra }, projectId: project.id,
       requestedBy: "operator", correlationId: "legacy" });
 
     const result = await approve(legacy.id);
@@ -400,10 +459,12 @@ describe("sow_send effect", () => {
   it("refuses with 400 a stored recipient that is not one address", async () => {
     const { scripted, gates, approve } = setup({ steps: [RESEND_SENT] });
     const gate = await gates.create({ tenantId: TENANT, actionType: "sow_send",
-      payload: { artifactId: "sow-1", to: "a@client.test, b@client.test", subject: "SOW", body: "Body" },
+      payload: { artifactId: "sow-1", to: "a@client.test, b@client.test", subject: "SOW", body: "Body",
+        sowSnapshot: 1 },
       requestedBy: "operator", correlationId: "tampered" });
 
-    expect((await approve(gate.id)).status).toBe(400);
+    expect(await approve(gate.id)).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("The recipient must be one email address") } });
     expect(scripted.requests).toHaveLength(0);
   });
 });

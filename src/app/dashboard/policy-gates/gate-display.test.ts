@@ -242,12 +242,39 @@ describe("describeGateConnection", () => {
     expect((await world.stored(gate)).status).toBe("pending");
   });
 
+  it("promises a SOW send only for a gate whose approval would send it", async () => {
+    const world = createGateWorld();
+    const gates = await produceEveryOutcome(world);
+
+    expect(describeGateConnection(gates.pendingSow, world.env)).toEqual({
+      kind: "connected",
+      text: "Email delivery (Resend) is connected. Approving sends this SOW, exactly as shown, through Resend.",
+    });
+    expect(describeGateConnection(gates.pendingLegacySow, world.env)).toEqual({
+      kind: "connected",
+      text: "Email delivery (Resend) is connected, but approving this SOW send is refused and the gate stays pending.",
+    });
+    expect(describeGateConnection({ actionType: "sow_send",
+      payload: { to: "owner@client.test", subject: "Statement of work", sowSnapshot: 1 } }, world.env).text)
+      .not.toContain("Approving sends");
+
+    const refused = await world.decide(gates.pendingLegacySow.id, "approve", [RESEND_SENT]);
+    expect(refused.result.status).toBe(400);
+    expect(refused.requests).toBe(0);
+    expect((await world.stored(gates.pendingLegacySow)).status).toBe("pending");
+  });
+
   it("needs no service for a dry run", () => {
     expect(describeGateConnection({ actionType: "client_email", dryRun: true }, {})).toMatchObject({ kind: "dry-run" });
   });
 });
 
 describe("describeGateAction", () => {
+  const UNRESOLVED_SOW = {
+    kind: "unresolved",
+    text: "Requested before AgencyOS stored the recipient and content of a SOW send, so approving is refused. Deny it and send the SOW again from the Project page.",
+  };
+
   it("shows the recipient, subject and body a SOW send stored when it was requested", async () => {
     const world = createGateWorld();
     const gates = await produceEveryOutcome(world);
@@ -258,11 +285,34 @@ describe("describeGateAction", () => {
       subject: "Statement of work: Website rebuild",
       excerpt: "Scope, timeline and price.",
     });
-    expect(describeGateAction(gates.pendingLegacySow)).toEqual({
-      kind: "unresolved",
-      text: "Requested before AgencyOS stored the recipient and content of a SOW send, so approving is refused. Deny it and send the SOW again from the Project page.",
-    });
+    expect(describeGateAction(gates.pendingLegacySow)).toEqual(UNRESOLVED_SOW);
     expect(describeGateAction(gates.pendingEmail)).toBeUndefined();
+  });
+
+  it.each([
+    { label: "no recipient or content", payload: { artifactId: "sow-1", title: "Website rebuild" } },
+    { label: "a recipient and content without the marker",
+      payload: { artifactId: "sow-1", to: "someone@else.test", subject: "Not the SOW", body: "Other text" } },
+    { label: "a marker AgencyOS never wrote",
+      payload: { artifactId: "sow-1", to: "someone@else.test", subject: "Not the SOW", body: "Other text",
+        sowSnapshot: true } },
+    { label: "the marker but no body",
+      payload: { artifactId: "sow-1", to: "owner@client.test", subject: "Statement of work", sowSnapshot: 1 } },
+  ])("shows a SOW send whose payload has $label as unresolved, never as what approval sends", ({ payload }) => {
+    expect(describeGateAction({ actionType: "sow_send", payload })).toEqual(UNRESOLVED_SOW);
+  });
+
+  it("shows as unresolved exactly the SOW send that approval refuses", async () => {
+    const world = createGateWorld();
+    const gates = await produceEveryOutcome(world);
+
+    const refused = await world.decide(gates.pendingLegacySow.id, "approve", [RESEND_SENT]);
+
+    expect(refused.result).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("requested before AgencyOS stored the recipient and content") } });
+    expect(refused.requests).toBe(0);
+    expect((await world.stored(gates.pendingLegacySow)).status).toBe("pending");
+    expect(describeGateAction(gates.pendingLegacySow)).toEqual(UNRESOLVED_SOW);
   });
 
   it("shortens a long body to its beginning", async () => {

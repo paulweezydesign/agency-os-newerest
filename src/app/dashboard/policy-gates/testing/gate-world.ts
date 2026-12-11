@@ -159,9 +159,11 @@ export const produceEveryOutcome = async (world: GateWorld) => {
   const sow = await world.createSow(project.id);
   const pendingSow = await world.request("sow_send", { artifactId: sow.id, projectId: project.id },
     { projectId: project.id });
-  // Stored before the recipient and content were resolved with the request.
+  // Stored before AgencyOS resolved and marked the recipient and content: an
+  // older request could carry its own, which approval must not send.
   const pendingLegacySow = await world.gates.create({ tenantId: TENANT, actionType: "sow_send",
-    payload: { artifactId: sow.id, projectId: project.id, title: sow.title }, projectId: project.id,
+    payload: { artifactId: sow.id, projectId: project.id, title: sow.title,
+      to: "someone@else.test", subject: "Not the SOW", body: "Other text" }, projectId: project.id,
     requestedBy: "agent-operator:user-operator", correlationId: "corr-legacy-sow" });
 
   const denied = await world.request("client_email", email);

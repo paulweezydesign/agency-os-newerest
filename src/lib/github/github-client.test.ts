@@ -40,16 +40,16 @@ describe("createInMemoryGitHubClient", () => {
     ).resolves.toBe("trunk");
   });
 
-  it("finds the pull request it opened from a head into a base, and nothing else", async () => {
+  it("finds the pull request it opened from a head, whatever its base, and nothing else", async () => {
     const github = createInMemoryGitHubClient();
-    const find = { repo: "acme/site", head: "agencyos/task-abc", base: "main" };
+    const find = { repo: "acme/site", head: "agencyos/task-abc" };
     await expect(github.findPullRequest(find)).resolves.toBeNull();
 
     await github.createBranch({ repo: "acme/site", branch: find.head, fromRef: "main" });
-    const opened = await github.openPullRequest({ ...find, title: "Add login", body: "" });
+    const opened = await github.openPullRequest({ ...find, base: "release", title: "Add login", body: "" });
 
     await expect(github.findPullRequest(find)).resolves.toEqual(opened);
-    await expect(github.findPullRequest({ ...find, base: "develop" })).resolves.toBeNull();
+    await expect(github.findPullRequest({ ...find, head: "agencyos/task-other" })).resolves.toBeNull();
     await expect(github.findPullRequest({ ...find, repo: "acme/other" })).resolves.toBeNull();
     await expect(github.findPullRequest({ ...find, repo: "acme" })).rejects.toThrow(
       'Invalid GitHub repo binding "acme". Expected owner/name.',

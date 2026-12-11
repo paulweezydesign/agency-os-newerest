@@ -20,9 +20,10 @@ export class DepositRequestConflictError extends Error {
 
 export type DepositRequestRepository = {
   /**
-   * Resolves once the store can enforce one request per gate and per session.
-   * Approval waits for it before Stripe is called, so a store that cannot
-   * record the request refuses the approval instead.
+   * Resolves once the store's indexes exist, so it can enforce one request
+   * per gate and per session. Approval waits for it before Stripe is called.
+   * It does not promise that `create` will succeed: a write that fails after
+   * Stripe answered leaves the gate unknown with the session's reference.
    */
   ready: () => Promise<void>;
   /**

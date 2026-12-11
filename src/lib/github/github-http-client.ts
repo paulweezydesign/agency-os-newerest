@@ -5,6 +5,7 @@ import type {
 import {
   integrationRequest,
   readString,
+  sanitizeProviderText,
   type IntegrationFetch,
   type IntegrationResponse,
 } from "@/lib/integrations/http";
@@ -457,16 +458,17 @@ export const createGitHubHttpClient = (
   };
 
   /**
-   * The open pull request from `head` into `base`, or null when none was ever
-   * opened. The latest closed one decides otherwise, merged or not.
+   * The open pull request from `head`, or null when none was ever opened.
+   * The latest closed one decides otherwise, merged or not.
    */
   const findOpenPullRequest = async (
     token: string,
     target: Repo,
     head: string,
-    base: string,
   ): Promise<GitHubPullRequest | null> => {
-    // Closed pull requests too, so one a person closed or merged is not opened again:
+    // Closed pull requests too, so one a person closed or merged is not opened
+    // again. No `base` filter: a pull request can be retargeted, and the
+    // default branch can change, after it was opened.
     // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
     const listed = await githubRequest(token, deps, {
       method: "GET",
@@ -474,7 +476,6 @@ export const createGitHubHttpClient = (
       query: {
         state: "all",
         head: `${target.owner}:${head}`,
-        base,
         per_page: "100",
       },
       refusals: pullRequestRefusals(target),
@@ -492,9 +493,7 @@ export const createGitHubHttpClient = (
     const previous = entries
       .filter(
         (pullRequest): pullRequest is ListedPullRequest =>
-          pullRequest !== null &&
-          pullRequest.head === head &&
-          pullRequest.base === base,
+          pullRequest !== null && pullRequest.head === head,
       )
       .sort((a, b) => b.number - a.number);
 
@@ -506,6 +505,8 @@ export const createGitHubHttpClient = (
     if (!latest) {
       return null;
     }
+    // The pull request's own base, as GitHub reports it: it need not be the caller's.
+    const base = sanitizeProviderText(latest.base, [token]);
     const from = `Pull request #${latest.number} from "${head}" into "${base}" on ${target.label}`;
     throw new GitHubClientError(
       latest.merged
@@ -584,11 +585,11 @@ export const createGitHubHttpClient = (
       return { repo, branch };
     },
 
-    findPullRequest: async ({ repo, head, base }) => {
+    findPullRequest: async ({ repo, head }) => {
       const target = parseRepo(repo);
-      requireBranchPair(head, base);
+      requireBranchName(head, "head");
       const token = readToken(config);
-      return findOpenPullRequest(token, target, head, base);
+      return findOpenPullRequest(token, target, head);
     },
 
     openPullRequest: async ({ repo, title, body, head, base }) => {
@@ -598,7 +599,7 @@ export const createGitHubHttpClient = (
       const token = readToken(config);
 
       // The same check as findPullRequest, for callers that did not make it first.
-      const existing = await findOpenPullRequest(token, target, head, base);
+      const existing = await findOpenPullRequest(token, target, head);
       if (existing) {
         return existing;
       }

@@ -84,8 +84,8 @@ const pullBody = (number: number, head = BRANCH, base = "main") => ({
 });
 
 // A person closed it; `merged_at` is set only when it was merged.
-const closedPullBody = (number: number, mergedAt: string | null) => ({
-  ...pullBody(number),
+const closedPullBody = (number: number, mergedAt: string | null, base = "main") => ({
+  ...pullBody(number, BRANCH, base),
   state: "closed",
   closed_at: "2026-12-09T16:00:00Z",
   merged_at: mergedAt,
@@ -588,7 +588,7 @@ describe("GitHub HTTP client openPullRequest", () => {
 
     expect(scripted.requests).toEqual([
       {
-        url: `${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-abc&base=main&per_page=100`,
+        url: `${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-abc&per_page=100`,
         method: "GET",
         headers: READ_HEADERS,
         body: undefined,
@@ -718,17 +718,56 @@ describe("GitHub HTTP client openPullRequest", () => {
     expect(scripted.requests).toHaveLength(2);
   });
 
-  it("does not refuse because of a closed pull request into another base", async () => {
+  it("returns the open pull request from the head even when it targets another base", async () => {
     const { scripted, github } = setup([
-      {
-        status: 200,
-        json: [{ ...pullBody(7, BRANCH, "develop"), state: "closed", merged_at: null }],
-      },
-      { status: 201, json: pullBody(8) },
+      { status: 200, json: [pullBody(7, BRANCH, "release")] },
     ]);
 
-    await expect(open(github)).resolves.toMatchObject({ number: 8 });
-    expect(scripted.requests.map((request) => request.method)).toEqual(["GET", "POST"]);
+    await expect(open(github)).resolves.toEqual({
+      number: 7,
+      url: "https://github.com/acme/site/pull/7",
+      head: BRANCH,
+      base: "release",
+      title: "Add login page",
+    });
+    expect(scripted.requests.map((request) => request.method)).toEqual(["GET"]);
+  });
+
+  it.each([
+    {
+      label: "closed without merging",
+      mergedAt: null,
+      refusal: `Pull request #7 from "${BRANCH}" into "develop" on acme/site was closed without being merged, so AgencyOS will not open another.`,
+    },
+    {
+      label: "merged",
+      mergedAt: "2026-12-09T16:00:00Z",
+      refusal: `Pull request #7 from "${BRANCH}" into "develop" on acme/site was merged, and AgencyOS opens one pull request per Task, so it will not open another:`,
+    },
+  ])("refuses because of a pull request $label into another base, and names that base", async ({ mergedAt, refusal }) => {
+    const { scripted, github } = setup([
+      { status: 200, json: [closedPullBody(7, mergedAt, "develop")] },
+    ]);
+
+    const error = await capture(open(github));
+
+    expect(error.message).toContain(refusal);
+    expect(error).toMatchObject({ outcome: "not_performed", retryable: false });
+    expect(scripted.requests.map((request) => request.method)).toEqual(["GET"]);
+  });
+
+  it("reports a created pull request into another base than it asked for as unknown", async () => {
+    const { github } = setup([
+      { status: 200, json: [] },
+      { status: 201, json: pullBody(9, BRANCH, "develop") },
+    ]);
+
+    const error = await capture(open(github));
+
+    expect(error).toMatchObject({ status: 201, outcome: "unknown" });
+    expect(error.message).toBe(
+      "GitHub answered without the number and link of the pull request it opened on acme/site.",
+    );
   });
 
   it("refuses a pull request between a branch and itself, a missing title and a bad branch", async () => {
@@ -921,9 +960,9 @@ describe("GitHub HTTP client openPullRequest", () => {
 
 describe("GitHub HTTP client findPullRequest", () => {
   const find = (github: ReturnType<typeof createGitHubHttpClient>) =>
-    github.findPullRequest({ repo: "acme/site", head: BRANCH, base: "main" });
+    github.findPullRequest({ repo: "acme/site", head: BRANCH });
 
-  it("returns the open pull request from the head into the base with one GET", async () => {
+  it("returns the open pull request from the head with one GET", async () => {
     const { scripted, github } = setup([
       { status: 200, json: [closedPullBody(3, null), pullBody(7)] },
     ]);
@@ -937,7 +976,7 @@ describe("GitHub HTTP client findPullRequest", () => {
     });
     expect(scripted.requests).toEqual([
       {
-        url: `${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-abc&base=main&per_page=100`,
+        url: `${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-abc&per_page=100`,
         method: "GET",
         headers: READ_HEADERS,
         body: undefined,
@@ -946,23 +985,93 @@ describe("GitHub HTTP client findPullRequest", () => {
     ]);
   });
 
-  it("returns null when no pull request was ever opened from the head into the base", async () => {
+  it("returns null when no pull request was ever opened from the head", async () => {
     const { scripted, github } = setup([
       { status: 200, json: [] },
       {
         status: 200,
         json: [
           pullBody(7, "agencyos/task-other"),
-          { ...closedPullBody(8, null), base: { ref: "develop" } },
-          pullBody(9, BRANCH, "develop"),
+          { ...closedPullBody(8, null), head: { ref: "agencyos/task-abcd" } },
         ],
       },
     ]);
 
     await expect(find(github)).resolves.toBeNull();
-    // Pull requests from another head or into another base are not this one.
+    // A pull request from another head is not this one, whatever GitHub listed.
     await expect(find(github)).resolves.toBeNull();
     expect(scripted.requests).toHaveLength(2);
+  });
+
+  it("returns the open pull request whatever branch it targets now", async () => {
+    const { scripted, github } = setup([
+      { status: 200, json: [closedPullBody(3, null), pullBody(7, BRANCH, "release")] },
+    ]);
+
+    await expect(find(github)).resolves.toEqual({
+      number: 7,
+      url: "https://github.com/acme/site/pull/7",
+      head: BRANCH,
+      base: "release",
+      title: "Add login page",
+    });
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it("returns the latest when several are open from the head", async () => {
+    const { github } = setup([
+      { status: 200, json: [pullBody(7), pullBody(9, BRANCH, "release"), closedPullBody(8, null)] },
+    ]);
+
+    await expect(find(github)).resolves.toMatchObject({ number: 9, base: "release" });
+  });
+
+  it.each([
+    {
+      label: "closed without merging",
+      mergedAt: null,
+      refusal: `Pull request #7 from "${BRANCH}" into "develop" on acme/site was closed without being merged, so AgencyOS will not open another. A person with triage or write access to the repository can reopen it on GitHub: https://github.com/acme/site/pull/7`,
+    },
+    {
+      label: "merged",
+      mergedAt: "2026-12-09T16:00:00Z",
+      refusal: `Pull request #7 from "${BRANCH}" into "develop" on acme/site was merged, and AgencyOS opens one pull request per Task, so it will not open another: https://github.com/acme/site/pull/7`,
+    },
+  ])("refuses on a pull request $label into another base, and names that base", async ({ mergedAt, refusal }) => {
+    const { github } = setup([
+      { status: 200, json: [closedPullBody(7, mergedAt, "develop")] },
+    ]);
+
+    const error = await capture(find(github));
+
+    expect(error.message).toBe(refusal);
+    expect(error).toMatchObject({ outcome: "not_performed", retryable: false });
+  });
+
+  it("decides on the latest pull request across bases", async () => {
+    const { github } = setup([
+      {
+        status: 200,
+        json: [closedPullBody(5, "2026-12-08T16:00:00Z"), closedPullBody(9, null, "release")],
+      },
+    ]);
+
+    const error = await capture(find(github));
+
+    expect(error.message).toContain(
+      `Pull request #9 from "${BRANCH}" into "release" on acme/site was closed without being merged`,
+    );
+  });
+
+  it("names the base as GitHub reports it, on one line and without the token", async () => {
+    const { github } = setup([
+      { status: 200, json: [closedPullBody(7, null, `release\n${TOKEN}`)] },
+    ]);
+
+    const error = await capture(find(github));
+
+    expect(error.message).toContain(`from "${BRANCH}" into "release [redacted]" on acme/site`);
+    expect(error.message).not.toContain(TOKEN);
   });
 
   it("refuses when the latest pull request was closed without being merged", async () => {
@@ -998,17 +1107,14 @@ describe("GitHub HTTP client findPullRequest", () => {
     expect(error.outcome).toBe("not_performed");
   });
 
-  it("checks the binding and both branches before asking GitHub", async () => {
+  it("checks the binding and the head before asking GitHub", async () => {
     const { scripted, github } = setup([]);
 
     await expect(
-      github.findPullRequest({ repo: "acme/site", head: "main", base: "main" }),
-    ).rejects.toThrow('A pull request needs two different branches; head and base are both "main".');
+      github.findPullRequest({ repo: "acme/site", head: "x&base=y" }),
+    ).rejects.toThrow('The head branch "x&base=y" is not a branch name');
     await expect(
-      github.findPullRequest({ repo: "acme/site", head: BRANCH, base: "x&head=y" }),
-    ).rejects.toThrow('The base branch "x&head=y" is not a branch name');
-    await expect(
-      github.findPullRequest({ repo: "acme/..", head: BRANCH, base: "main" }),
+      github.findPullRequest({ repo: "acme/..", head: BRANCH }),
     ).rejects.toThrow('Invalid GitHub repo binding "acme/..". Expected owner/name.');
     expect(scripted.requests).toHaveLength(0);
   });
@@ -1206,7 +1312,7 @@ describe("getGitHubClient", () => {
     for (const attempt of [
       github.getDefaultBranch("acme/site"),
       github.createBranch({ repo: "acme/site", branch: BRANCH, fromRef: "main" }),
-      github.findPullRequest({ repo: "acme/site", head: BRANCH, base: "main" }),
+      github.findPullRequest({ repo: "acme/site", head: BRANCH }),
       github.openPullRequest({ repo: "acme/site", title: "T", body: "", head: BRANCH, base: "main" }),
     ]) {
       await expect(attempt).rejects.toBeInstanceOf(IntegrationNotConfiguredError);

@@ -15,6 +15,7 @@ import {
   decidePolicyGateInputSchema,
   policyGateEffectReferenceSchema,
   requestPolicyGateInputSchema,
+  SOW_SNAPSHOT_KEY,
   type PolicyGate,
   type PolicyGateActionType,
   type PolicyGateEffectReference,
@@ -220,6 +221,11 @@ export type PolicyGateService = {
   }) => Promise<PolicyGate>;
 };
 
+// The SOW snapshot marker is AgencyOS's to write: whatever a request carried
+// under that key is dropped, so no stored payload has one a caller chose.
+const withoutSowSnapshot = (payload: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(payload).filter(([key]) => key !== SOW_SNAPSHOT_KEY));
+
 const validateDryRun = (gate: { actionType: PolicyGateActionType; payload: Record<string, unknown> }) => {
   z.literal("client_email").parse(gate.actionType);
   z.email().refine((address) => address.toLowerCase().endsWith(".test"),
@@ -320,13 +326,14 @@ export const createPolicyGateService = (
     dryRun,
     requestKey,
   }) => {
-    const parsed = requestPolicyGateInputSchema.parse({
+    const requested = requestPolicyGateInputSchema.parse({
       actionType,
       payload,
       projectId,
       dryRun,
       requestKey,
     });
+    const parsed = { ...requested, payload: withoutSowSnapshot(requested.payload) };
     if (!parsed.dryRun && parsed.payload.executionMode === "dry-run") {
       throw new HistoricalPolicyGateError("Synthetic requests must use the explicit dryRun receipt protocol.");
     }

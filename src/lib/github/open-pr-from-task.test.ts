@@ -174,6 +174,33 @@ describe("openPullRequestFromTask", () => {
     expect(github.pullRequests).toHaveLength(1);
   });
 
+  it("looks the Task's pull request up by its branch alone and returns it after the default branch changed", async () => {
+    const { projects, tasks, github, project, task } = await setup();
+    await projects.bindGithubRepo({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      githubRepo: "acme/site",
+    });
+    const run = (client: GitHubClient) =>
+      openPullRequestFromTask({ tenantId: "tenant-a", taskId: task.id, projects, tasks, github: client });
+    const first = await run(github);
+    const findPullRequest = vi.spyOn(github, "findPullRequest");
+    const createBranch = vi.spyOn(github, "createBranch");
+    const openPullRequest = vi.spyOn(github, "openPullRequest");
+
+    const second = await run({ ...github, getDefaultBranch: async () => "develop" });
+
+    expect(findPullRequest).toHaveBeenCalledWith({
+      repo: "acme/site",
+      head: `agencyos/task-${task.id}`,
+    });
+    expect(second).toEqual(first);
+    expect(second.pullRequest.base).toBe("main");
+    expect(createBranch).not.toHaveBeenCalled();
+    expect(openPullRequest).not.toHaveBeenCalled();
+    expect(github.pullRequests).toHaveLength(1);
+  });
+
   it("creates no branch when GitHub refuses another pull request for the Task", async () => {
     const { projects, tasks, github, project, task } = await setup();
     await projects.bindGithubRepo({
@@ -339,13 +366,13 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       scripted.requests.map((request) => `${request.method} ${request.url}`),
     ).toEqual([
       `GET ${API}`,
-      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk&per_page=100`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
       `GET ${API}/git/ref/heads/agencyos/task-${context.task.id}`,
       `GET ${API}/git/ref/heads/trunk`,
       `GET ${API}/git/commits/${MAIN_SHA}`,
       `POST ${API}/git/commits`,
       `POST ${API}/git/refs`,
-      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=trunk&per_page=100`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
       `POST ${API}/pulls`,
     ]);
     expect(scripted.requests[5]?.json).toEqual({
@@ -395,7 +422,7 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       second.scripted.requests.map((request) => `${request.method} ${request.url}`),
     ).toEqual([
       `GET ${API}`,
-      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=main&per_page=100`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
     ]);
   });
 
@@ -453,7 +480,64 @@ describe("openPullRequestFromTask through the GitHub HTTP adapter", () => {
       scripted.requests.map((request) => `${request.method} ${request.url}`),
     ).toEqual([
       `GET ${API}`,
-      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&base=main&per_page=100`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
+    ]);
+  });
+
+  it("returns the Task's open pull request as it is after a person retargeted it", async () => {
+    const context = await bound();
+    const branch = `agencyos/task-${context.task.id}`;
+
+    const { scripted, result } = run(context, [
+      repository("main"),
+      { status: 200, json: [pull(12, branch, "release")] },
+    ]);
+
+    await expect(result).resolves.toEqual({
+      branch,
+      pullRequest: {
+        number: 12,
+        url: "https://github.com/acme/site/pull/12",
+        head: branch,
+        base: "release",
+        title: "Add login page",
+      },
+      repo: "acme/site",
+      taskId: context.task.id,
+      projectId: context.project.id,
+    });
+    expect(
+      scripted.requests.map((request) => `${request.method} ${request.url}`),
+    ).toEqual([
+      `GET ${API}`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
+    ]);
+  });
+
+  it("refuses a Task whose pull request was merged into the former default branch, and recreates nothing", async () => {
+    const context = await bound();
+    const branch = `agencyos/task-${context.task.id}`;
+
+    const { scripted, result } = run(context, [
+      repository("develop"),
+      {
+        status: 200,
+        json: [{ ...pull(12, branch, "main"), state: "closed", merged_at: "2026-12-09T16:00:00Z" }],
+      },
+    ]);
+
+    await expect(result).rejects.toMatchObject({
+      name: "GitHubClientError",
+      outcome: "not_performed",
+      retryable: false,
+      message: `Pull request #12 from "${branch}" into "main" on acme/site was merged, and AgencyOS opens one pull request per Task, so it will not open another: https://github.com/acme/site/pull/12`,
+    });
+    // No git/refs and no POST /pulls: the branch GitHub deleted is not made again.
+    expect(
+      scripted.requests.map((request) => `${request.method} ${request.url}`),
+    ).toEqual([
+      `GET ${API}`,
+      `GET ${API}/pulls?state=all&head=acme%3Aagencyos%2Ftask-${context.task.id}&per_page=100`,
     ]);
   });
 

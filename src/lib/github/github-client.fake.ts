@@ -44,13 +44,12 @@ export const createInMemoryGitHubClient = ({
       return { repo, branch };
     },
     // The fake closes and merges nothing, so a pull request it opened is still open.
-    findPullRequest: async ({ repo, head, base }) => {
+    findPullRequest: async ({ repo, head }) => {
       requireRepo(repo);
       const pullRequest = pullRequests.findLast(
         (entry) =>
           entry.url.startsWith(`https://github.com/${repo}/pull/`) &&
-          entry.head === head &&
-          entry.base === base,
+          entry.head === head,
       );
       return pullRequest ? { ...pullRequest } : null;
     },

@@ -3,8 +3,15 @@ import {
   type IntegrationErrorDetails,
 } from "@/lib/integrations/errors";
 
-// The largest amount Stripe documents is 12 digits in the minor unit:
-// https://docs.stripe.com/currencies#maximum-charge-amounts
+// The most Stripe documents for most card payments in any currency: 12 digits
+// in the minor unit (https://docs.stripe.com/currencies#maximum-charge-amounts).
+// American Express stops at 9 digits. Non-card methods in USD stop at 8 digits
+// ($999,999.99), and Checkout, which chooses the methods it offers by the
+// amount, does not offer them above that
+// (https://docs.stripe.com/payments/payment-methods/dynamic-payment-methods).
+// The PaymentIntent reference still says eight digits for every charge
+// (https://docs.stripe.com/api/payment_intents/object), so the largest USD
+// session Stripe accepts is a live check.
 export const STRIPE_MAX_AMOUNT_CENTS = 999_999_999_999;
 
 export type StripeCheckoutSession = {

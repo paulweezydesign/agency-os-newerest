@@ -12,6 +12,7 @@ import {
 } from "@/lib/policy-gates/policy-gate-service";
 import type { ApiResult } from "@/lib/policy-gates/policy-gates-api";
 import {
+  hasSowSnapshot,
   historicalGateBlockReason,
   type PolicyGate,
   type PolicyGateActionType,
@@ -85,9 +86,13 @@ const unusableSettings = (provider: Provider, env?: EnvSource): string | undefin
   }
 };
 
-/** Whether approving a pending gate can reach its service. Variable names only, never values. */
+/**
+ * Whether approving a pending gate can reach its service. Variable names
+ * only, never values. `payload` is a stored gate's; without one the text
+ * describes the action type.
+ */
 export const describeGateConnection = (
-  gate: Pick<PolicyGate, "actionType" | "dryRun">,
+  gate: Pick<PolicyGate, "actionType" | "dryRun"> & Partial<Pick<PolicyGate, "payload">>,
   env?: EnvSource,
 ): GateConnection => {
   if (gate.dryRun) {
@@ -122,6 +127,13 @@ export const describeGateConnection = (
       missing: webhookMissing.missing,
     };
   }
+  // A SOW send shown as unresolved is refused whatever is connected.
+  if (gate.payload && describeGateAction({ actionType: gate.actionType, payload: gate.payload })?.kind === "unresolved") {
+    return {
+      kind: "connected",
+      text: `${service.label} is connected, but approving this SOW send is refused and the gate stays pending.`,
+    };
+  }
   return {
     kind: "connected",
     text: `${service.label} is connected. ${APPROVAL_EFFECT[gate.actionType]}`,
@@ -140,18 +152,21 @@ const excerptOf = (text: string): string =>
 const readPayloadText = (payload: Record<string, unknown>, key: string): string | undefined =>
   typeof payload[key] === "string" ? payload[key] : undefined;
 
+const UNRESOLVED_SOW: GateAction = {
+  kind: "unresolved",
+  text: "Requested before AgencyOS stored the recipient and content of a SOW send, so approving is refused. Deny it and send the SOW again from the Project page.",
+};
+
 /** What approving a pending SOW send would email, as stored with the request. */
 export const describeGateAction = (gate: Pick<PolicyGate, "actionType" | "payload">): GateAction | undefined => {
   if (gate.actionType !== "sow_send") return undefined;
+  // Without the marker, a recipient and content in the payload are whatever
+  // an older request carried, not what AgencyOS resolved, and approval refuses them.
+  if (!hasSowSnapshot(gate.payload)) return UNRESOLVED_SOW;
   const to = readPayloadText(gate.payload, "to");
   const subject = readPayloadText(gate.payload, "subject");
   const body = readPayloadText(gate.payload, "body");
-  if (to === undefined || subject === undefined || body === undefined) {
-    return {
-      kind: "unresolved",
-      text: "Requested before AgencyOS stored the recipient and content of a SOW send, so approving is refused. Deny it and send the SOW again from the Project page.",
-    };
-  }
+  if (to === undefined || subject === undefined || body === undefined) return UNRESOLVED_SOW;
   return { kind: "email", to, subject, excerpt: excerptOf(body) };
 };
 

@@ -14,6 +14,19 @@ export const policyGateStatusSchema = z.enum([
 
 export const policyGatePayloadSchema = z.record(z.string(), z.unknown());
 
+/**
+ * Marks a `sow_send` payload whose recipient, subject and body AgencyOS read
+ * from its own records when the send was requested. A request cannot carry
+ * it: the service removes the key from every incoming payload and only the
+ * request resolver writes it, so `to`, `subject` and `body` beside it are
+ * never the caller's.
+ */
+export const SOW_SNAPSHOT_KEY = "sowSnapshot";
+export const SOW_SNAPSHOT_VERSION = 1;
+
+export const hasSowSnapshot = (payload: Record<string, unknown>): boolean =>
+  payload[SOW_SNAPSHOT_KEY] === SOW_SNAPSHOT_VERSION;
+
 /** What the provider returned for a performed effect: a Resend email id, or a Stripe Checkout Session id and link. */
 export const policyGateEffectReferenceSchema = z.object({
   provider: z.enum(["resend", "stripe"]),

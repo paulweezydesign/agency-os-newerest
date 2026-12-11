@@ -71,15 +71,15 @@ export const openPullRequestFromTask = async ({
   });
 
   try {
-    // The work starts from and targets whatever branch the repository names as its default.
+    // New work starts from and targets whatever branch the repository names as its default.
     const base = await github.getDefaultBranch(githubRepo);
 
-    // One pull request per Task: an open one is reused, and a closed or merged
-    // one refuses before the branch, which GitHub may have deleted, is made again.
+    // One pull request per Task, found by the Task's own branch whatever it
+    // targets now: an open one is reused, and a closed or merged one refuses
+    // before the branch, which GitHub may have deleted, is made again.
     const existing = await github.findPullRequest({
       repo: githubRepo,
       head: branch,
-      base,
     });
     if (existing) {
       return resultWith(existing);

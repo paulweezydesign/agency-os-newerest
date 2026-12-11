@@ -25,7 +25,13 @@ import {
   type PolicyGateEffectRunner,
   type PolicyGateRequestResolver,
 } from "./policy-gate-service";
-import type { PolicyGateActionType, PolicyGateEffectReference } from "./schemas";
+import {
+  hasSowSnapshot,
+  SOW_SNAPSHOT_KEY,
+  SOW_SNAPSHOT_VERSION,
+  type PolicyGateActionType,
+  type PolicyGateEffectReference,
+} from "./schemas";
 
 export type PolicyGateEffectDeps = {
   /** Called only after the gate is claimed. */
@@ -113,8 +119,10 @@ const checkProviderSettings = (provider: Effect["provider"], env?: EnvSource): v
 const UNRESOLVED_SOW =
   "It was requested before AgencyOS stored the recipient and content of a SOW send, so what it would send cannot be shown";
 
+// Only the snapshot marker says the stored recipient and content are
+// AgencyOS's: an older request could carry its own `to`, `subject` and `body`.
 const readStoredSow = (payload: Record<string, unknown>): Email => {
-  if (payload.to === undefined) throw new InvalidPolicyGateEffectError(UNRESOLVED_SOW);
+  if (!hasSowSnapshot(payload)) throw new InvalidPolicyGateEffectError(UNRESOLVED_SOW);
   return readEmailPayload(payload);
 };
 
@@ -192,9 +200,10 @@ export const createPolicyGateEffects = (
         throw error;
       }
       // What approval sends, fixed now so the approver sees it and a later
-      // change to the Client or the artifact cannot change it.
+      // change to the Client or the artifact cannot change it. The marker
+      // comes last, so nothing the request carried can stand in for it.
       return { ...input.payload, to: email.to, subject: email.subject, body: email.body,
-        clientId: email.clientId };
+        clientId: email.clientId, [SOW_SNAPSHOT_KEY]: SOW_SNAPSHOT_VERSION };
     },
     prepare: async (input) => {
       const effect = await resolve(input);
