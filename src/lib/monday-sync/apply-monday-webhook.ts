@@ -136,7 +136,9 @@ const readChange = async (
  * Applies one Monday.com item event to its Task through the repository, never
  * the Task service, so the change is not mirrored back to Monday.com. Safe to
  * repeat: a field AgencyOS already holds is left out of the patch. Throws
- * MondayItemReadDeferredError when the item could not be read for now.
+ * MondayItemReadDeferredError when the item could not be read for now. Once
+ * the Task holds a change, the result is returned even when its sync log
+ * entry could not be written; a non-empty `patch` says the Task was changed.
  */
 export const applyMondayWebhook = async (
   deps: ApplyMondayWebhookDeps,
@@ -222,19 +224,32 @@ export const applyMondayWebhook = async (
     return result;
   }
 
-  await syncLogs.append({
-    ...entry,
-    outcome,
-    message: result.message,
-    ...(inbound.rejectedFields.length > 0
-      ? { rejectedFields: inbound.rejectedFields }
-      : {}),
-    details: {
-      eventType: event.type,
-      ...(event.columnId ? { columnId: event.columnId } : {}),
-      patch: result.patch,
-      ...inbound.details,
-    },
-  });
+  try {
+    await syncLogs.append({
+      ...entry,
+      outcome,
+      message: result.message,
+      ...(inbound.rejectedFields.length > 0
+        ? { rejectedFields: inbound.rejectedFields }
+        : {}),
+      details: {
+        eventType: event.type,
+        ...(event.columnId ? { columnId: event.columnId } : {}),
+        patch: result.patch,
+        ...inbound.details,
+      },
+    });
+  } catch (error) {
+    // With nothing applied, Monday.com's retry finds the same outcome and logs it.
+    if (applied.length === 0) throw error;
+    // The Task holds the change, so a retry would find nothing to apply, log
+    // or mirror: the lost entry must not fail the event. Only the class is
+    // printed: a database error message can carry a connection string.
+    console.error(
+      `[monday-sync] could not record the ${outcome} sync log entry: ${
+        error instanceof Error ? error.name : "unknown error"
+      }`,
+    );
+  }
   return result;
 };

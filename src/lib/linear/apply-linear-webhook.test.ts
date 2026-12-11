@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LinearClientError } from "./linear-client";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import type { Task } from "@/lib/tasks/schemas";
@@ -43,6 +43,10 @@ const setup = async (overrides: Partial<Task> = {}) => {
     });
   return { tasks, syncLogs, task, apply, findUserId };
 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("applyLinearIssueUpdate", () => {
   it("applies a status-only change and leaves the AgencyOS assignee untouched", async () => {
@@ -266,6 +270,124 @@ describe("applyLinearIssueUpdate", () => {
     await expect(attempt).rejects.toMatchObject({ cause: failure });
     expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: "a status change",
+      change: { state: LINEAR_STATES.inProgress, updatedFrom: { stateId: LINEAR_STATES.todo.id } },
+      outcome: "success",
+    },
+    {
+      label: "a status change sent with a rejected title edit",
+      change: {
+        title: "Hijacked",
+        state: LINEAR_STATES.inProgress,
+        updatedFrom: { title: "Draft homepage", stateId: LINEAR_STATES.todo.id },
+      },
+      outcome: "rejected-field",
+    },
+  ])(
+    "answers with the applied patch when the sync log entry of $label cannot be written",
+    async ({ change, outcome }) => {
+      const { tasks, syncLogs, task, apply } = await setup();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.spyOn(syncLogs, "append").mockRejectedValueOnce(
+        new Error("mongodb://test-user:test-password@db.test/agencyos refused the write"),
+      );
+
+      const result = await apply(change);
+
+      expect(result).toMatchObject({ outcome, taskId: task.id, patch: { status: "in_progress" } });
+      expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+        status: "in_progress",
+        title: "Draft homepage",
+        assignee: "carol@agency.test",
+      });
+      expect(consoleError.mock.calls).toEqual([
+        [`[linear-sync] could not record the ${outcome} sync log entry: Error`],
+      ]);
+    },
+  );
+
+  it("answers with the applied status when the entry that also holds a conflict cannot be written", async () => {
+    const { tasks, syncLogs, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    findUserId.mockRejectedValueOnce(
+      new LinearClientError("Linear request failed (401)", { status: 401 }),
+    );
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(new Error("Synthetic storage failure"));
+
+    const result = await apply({
+      state: LINEAR_STATES.inProgress,
+      assignee: LINEAR_USERS.bob,
+      updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: LINEAR_USERS.alice.id },
+    });
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: { status: "in_progress" } });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+      status: "in_progress",
+      assignee: "jdoe",
+    });
+    expect(consoleError.mock.calls).toEqual([
+      ["[linear-sync] could not record the conflict sync log entry: Error"],
+    ]);
+  });
+
+  it("names a thrown value that is not an Error as an unknown error", async () => {
+    const { syncLogs, apply } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce("test-password");
+
+    const result = await apply({
+      state: LINEAR_STATES.inProgress,
+      updatedFrom: { stateId: LINEAR_STATES.todo.id },
+    });
+
+    expect(result).toMatchObject({ outcome: "success", patch: { status: "in_progress" } });
+    expect(consoleError.mock.calls).toEqual([
+      ["[linear-sync] could not record the success sync log entry: unknown error"],
+    ]);
+  });
+
+  it.each([
+    {
+      label: "a conflict",
+      change: { state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id } },
+    },
+    {
+      label: "a rejected title edit",
+      change: { title: "Hijacked", updatedFrom: { title: "Draft homepage" } },
+    },
+  ])(
+    "rejects when the sync log entry of $label cannot be written, as nothing was applied",
+    async ({ change }) => {
+      const { tasks, syncLogs, task, apply } = await setup();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const failure = new Error("Synthetic storage failure");
+      vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+
+      await expect(apply(change)).rejects.toBe(failure);
+
+      expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+      expect(consoleError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects when the Task was deleted before the update and that conflict cannot be logged", async () => {
+    const { tasks, syncLogs, task } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+
+    const attempt = applyLinearIssueUpdate({
+      event: linearIssueUpdateEventSchema.parse(issueUpdatePayload()),
+      task: { ...task, id: "deleted-task" },
+      tasks,
+      syncLogs,
+      findUserId: async () => null,
+    });
+
+    await expect(attempt).rejects.toBe(failure);
   });
 
   it.each([

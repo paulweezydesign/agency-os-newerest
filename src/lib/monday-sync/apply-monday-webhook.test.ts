@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { applyMondayWebhook, MondayItemReadDeferredError } from "./apply-monday-webhook";
@@ -67,6 +67,10 @@ const setup = async (
   const logs = () => syncLogs.listByTenant("tenant-a");
   return { tasks, syncLogs, readItem, task, apply, stored, logs };
 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("applyMondayWebhook", () => {
   it("applies a status change read from the item and leaves the AgencyOS assignee untouched", async () => {
@@ -336,6 +340,91 @@ describe("applyMondayWebhook", () => {
     expect(result).toMatchObject({ outcome: "conflict", patch: {} });
     expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ status: "todo" });
     expect(await logs()).toHaveLength(1);
+  });
+
+  it("answers with the applied patch when its sync log entry cannot be written", async () => {
+    const { syncLogs, task, apply, stored, logs } = await setup({}, withStatus("Done"));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(
+      new Error("mongodb://test-user:test-password@db.test/agencyos refused the write"),
+    );
+
+    const result = await apply(statusChangeEvent({ label: "Done" }));
+
+    expect(result).toEqual({
+      outcome: "success",
+      taskId: task.id,
+      patch: { status: "done" },
+      rejectedFields: [],
+      message: "Applied Monday.com status to the Task.",
+    });
+    expect(await stored()).toMatchObject({ status: "done", assignee: "alice@agency.test" });
+    expect(await logs()).toEqual([]);
+    expect(consoleError.mock.calls).toEqual([
+      ["[monday-sync] could not record the success sync log entry: Error"],
+    ]);
+  });
+
+  it("names a thrown value that is not an Error as an unknown error", async () => {
+    const { syncLogs, apply } = await setup({}, mondayItem({ assignee: "bob@agency.test" }));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce("test-password");
+
+    const result = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }));
+
+    expect(result).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(consoleError.mock.calls).toEqual([
+      ["[monday-sync] could not record the success sync log entry: unknown error"],
+    ]);
+  });
+
+  it.each([
+    {
+      label: "a conflict",
+      item: withStatus("Stuck"),
+      payload: statusChangeEvent({ label: "Stuck" }),
+    },
+    {
+      label: "a rejected title edit",
+      item: mondayItem({ title: "Hijacked" }),
+      payload: columnChangeEvent({ columnId: "name", columnType: "name" }),
+    },
+  ])(
+    "rejects when the sync log entry of $label cannot be written, as nothing was applied",
+    async ({ item, payload }) => {
+      const { syncLogs, task, apply, stored } = await setup({}, item);
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const failure = new Error("Synthetic storage unavailable");
+      vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+
+      await expect(apply(payload)).rejects.toBe(failure);
+
+      expect(await stored()).toEqual(task);
+      expect(consoleError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects when the Task was deleted before the change and that conflict cannot be logged", async () => {
+    const { syncLogs, task, apply } = await setup({}, withStatus("Done"));
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+
+    const attempt = apply(statusChangeEvent({ label: "Done" }), { ...task, id: "deleted-task" });
+
+    await expect(attempt).rejects.toBe(failure);
+  });
+
+  it("rejects when the error entry of a read refused for good cannot be written", async () => {
+    const { syncLogs, readItem, apply } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    readItem.mockRejectedValueOnce(
+      new MondayClientError("Monday.com request failed (401)", { status: 401 }),
+    );
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+
+    await expect(
+      apply(columnChangeEvent({ columnId: "text", columnType: "text" })),
+    ).rejects.toBe(failure);
   });
 
   it("is safe to apply again: the second run finds nothing to change", async () => {

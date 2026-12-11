@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
 import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
@@ -97,6 +97,10 @@ const setup = async () => {
 
 const keyOf = (payload: unknown) => mondayEventKey(mondayItemEventSchema.parse(payload).event);
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("handleMondayWebhook", () => {
   it("applies a signed status-only change and leaves the AgencyOS assignee untouched", async () => {
     const { deliver, task, stored, logs, events } = await setup();
@@ -161,6 +165,20 @@ describe("handleMondayWebhook", () => {
     expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
     );
+  });
+
+  it("marks the event finished before the mirror starts, so the claim is not held for it", async () => {
+    const { deliver, mirrorElsewhere, events } = await setup();
+    const payload = statusChangeEvent({ label: "Done" });
+    let statusAtMirror: string | undefined;
+    mirrorElsewhere.mockImplementationOnce(async () => {
+      statusAtMirror = (await events.get(keyOf(payload)))?.status;
+      return undefined;
+    });
+
+    await deliver(signedDelivery(payload));
+
+    expect(statusAtMirror).toBe("finished");
   });
 
   it("mirrors nothing elsewhere when the event changed nothing, was a duplicate or was a conflict", async () => {
@@ -261,22 +279,202 @@ describe("handleMondayWebhook", () => {
   });
 
   it("gives the claim up when applying fails, so Monday.com's retry applies the change", async () => {
-    const { deliver, syncLogs, stored, events } = await setup();
+    const { deliver, tasks, mirrorElsewhere, stored, logs, events } = await setup();
     const payload = statusChangeEvent({ label: "Done" });
     const failure = new Error("Synthetic storage unavailable");
-    const append = vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    vi.spyOn(tasks, "updateByTenantAndId").mockRejectedValueOnce(failure);
 
     await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
     expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await logs()).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
 
-    append.mockRestore();
     const retry = await deliver(signedDelivery(payload));
-    expect(retry.body).toMatchObject({ outcome: "unchanged" });
+    expect(retry.body).toMatchObject({ outcome: "success" });
     expect(await stored()).toMatchObject({ status: "done" });
+    expect(await logs()).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("finishes and mirrors an applied change whose sync log entry could not be written", async () => {
+    const { deliver, syncLogs, mirrorElsewhere, task, stored, logs, events } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(
+      new Error("mongodb://test-user:test-password@db.test/agencyos refused the write"),
+    );
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: { outcome: "success", taskId: task.id, patch: { status: "done" } },
+    });
+    expect(await stored()).toMatchObject({ status: "done" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(consoleError.mock.calls).toEqual([
+      ["[monday-sync] could not record the success sync log entry: Error"],
+    ]);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await logs()).toEqual([]);
+  });
+
+  it("gives the claim up when a conflict cannot be logged, so Monday.com's retry logs it", async () => {
+    const { deliver, syncLogs, mirrorElsewhere, holds, stored, logs, events } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    holds({ status: null, statusLabel: "Stuck" });
+    const payload = statusChangeEvent({ label: "Stuck" });
+
+    await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
+    expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await logs()).toEqual([]);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry).toMatchObject({ status: 200, body: { outcome: "conflict", patch: {} } });
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
+    ]);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(await stored()).toMatchObject({ status: "todo" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("mirrors the Task read under the claim, with the change on top, when the read after finishing fails", async () => {
+    const { deliver, tasks, mirrorElsewhere, task, stored, logs, events } = await setup();
+    const start = events.start;
+    // A save that lands after the handler found the Task and before it claimed the event.
+    vi.spyOn(events, "start").mockImplementationOnce(async (key) => {
+      await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "dana@agency.test" });
+      return start(key);
+    });
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic storage unavailable"));
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    const saved = await stored();
+    expect(saved).toMatchObject({ status: "done", assignee: "dana@agency.test" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({
+      ...saved,
+      updatedAt: expect.any(String),
+    });
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(await logs()).toHaveLength(1);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors nothing when the Task is gone by the read after finishing", async () => {
+    const { deliver, tasks, mirrorElsewhere, events } = await setup();
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockResolvedValueOnce(null);
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("mirrors an applied change once, then fails the delivery, when the event cannot be marked finished", async () => {
+    const { deliver, mirrorElsewhere, task, stored, logs, events, advance, tokenNow } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const payload = statusChangeEvent({ label: "Done" });
+
+    await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
+
+    expect(await stored()).toMatchObject({ status: "done" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "started", attempts: 1 });
+
+    // The claim is still held, so a delivery that arrives now applies and mirrors nothing.
+    expect((await deliver(signedDelivery(payload))).status).toBe(409);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+
+    advance(60_000);
+    const retry = await deliver(signedDelivery(payload, tokenNow()));
+
+    expect(retry).toMatchObject({ status: 200, body: { outcome: "unchanged", patch: {} } });
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished", attempts: 2 });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await logs()).toHaveLength(1);
+  });
+
+  it("mirrors nothing when a conflict-only event cannot be marked finished", async () => {
+    const { deliver, mirrorElsewhere, holds, stored, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    holds({ status: null, statusLabel: "Stuck" });
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Stuck" })))).rejects.toBe(failure);
+
+    expect(await stored()).toMatchObject({ status: "todo" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "rejects", mirror: async () => Promise.reject(new Error("Synthetic mirror failure")) },
+    {
+      label: "throws",
+      mirror: () => {
+        throw new Error("Synthetic mirror failure");
+      },
+    },
+  ])("fails the delivery with the ledger's error when the mirror $label as well", async ({ mirror }) => {
+    const { deliver, mirrorElsewhere, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    mirrorElsewhere.mockImplementationOnce(mirror);
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Done" })))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors the copy in hand when the event cannot be marked finished and the Task cannot be read again", async () => {
+    const { deliver, tasks, mirrorElsewhere, task, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const read = tasks.getByTenantAndId;
+    vi.spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic read failure"));
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Done" })))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({ ...task, status: "done" });
   });
 
   it("answers 503 and gives the claim up when Monday.com cannot answer the read, so its retry applies the change", async () => {
-    const { deliver, readItem, stored, logs, events } = await setup();
+    const { deliver, readItem, mirrorElsewhere, stored, logs, events } = await setup();
     const scripted = createScriptedFetch([
       new TypeError("fetch failed"),
       new TypeError("fetch failed"),
@@ -299,10 +497,12 @@ describe("handleMondayWebhook", () => {
     expect(await logs()).toEqual([]);
     expect(await events.get(keyOf(payload))).toBeNull();
     expect(await stored()).toMatchObject({ assignee: "carol@agency.test" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
 
     const retry = await deliver(signedDelivery(payload));
     expect(retry.body).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
     expect(await logs()).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
   });
 
   it("answers 503 for a 5xx or a rate limit on the read, writing no sync log", async () => {

@@ -45,7 +45,8 @@ type LinearWebhookInput = {
   getRuntime: () => Promise<LinearWebhookRuntime>;
   /**
    * Mirrors a Task changed by this event to the other tracker, never back to
-   * Linear. Called once the event is finished; never throws.
+   * Linear. Called once the Task holds the change, whether or not the event
+   * could then be marked finished; never throws.
    */
   mirrorElsewhere?: TaskMirror;
 };
@@ -71,9 +72,16 @@ export const linearEventKey = (event: LinearIssueUpdateEvent): WebhookEventKey =
 
 /**
  * Verifies, de-duplicates and applies one Linear webhook delivery. Storage is
- * reached only for a verified, fresh, well-formed Issue update. A thrown error,
- * or 503 when Linear could not be asked about the assignee for now, means the
- * event was not applied and Linear sends it again.
+ * reached only for a verified, fresh, well-formed Issue update. After a thrown
+ * error, or 503 when Linear could not be asked about the assignee for now,
+ * Linear sends the event again, and that delivery applies it unless the Task
+ * already holds the change. A sync log entry that cannot be written for a
+ * change the Task holds does not fail the delivery. The Task holds the change
+ * after a thrown error in two cases, and in both the resend finds nothing to
+ * apply. When the event could not be marked finished, the change is mirrored
+ * to the other tracker before the error is thrown. When the update was stored
+ * but reported as failed, nothing is mirrored, and the other tracker catches
+ * up on the Task's next save.
  */
 export const handleLinearWebhook = async ({
   rawBody,
@@ -145,10 +153,11 @@ export const handleLinearWebhook = async ({
     };
   }
 
+  let current = task;
   let result: ApplyLinearWebhookResult;
   try {
     // Read again under the claim, so the change is compared with the Task as it is now.
-    const current = (await tasks.getByTenantAndId(task.tenantId, task.id)) ?? task;
+    current = (await tasks.getByTenantAndId(task.tenantId, task.id)) ?? task;
     result = await applyLinearIssueUpdate({
       event,
       task: current,
@@ -167,10 +176,27 @@ export const handleLinearWebhook = async ({
     }
     throw error;
   }
-  await events.finish(key, claim.claimId);
-  if (mirrorElsewhere && Object.keys(result.patch).length > 0) {
-    const changed = await tasks.getByTenantAndId(task.tenantId, task.id).catch(() => null);
-    if (changed) await mirrorElsewhere(changed).catch(() => undefined);
+  const { patch } = result;
+  const mirrorChange = async (): Promise<void> => {
+    if (!mirrorElsewhere || Object.keys(patch).length === 0) return;
+    // When the Task cannot be read again, the copy read under the claim is
+    // mirrored with the applied change on top. A Task that is gone (null) is
+    // not mirrored.
+    const changed = await tasks
+      .getByTenantAndId(task.tenantId, task.id)
+      .catch(() => ({ ...current, ...patch }));
+    if (changed) await mirrorElsewhere(changed);
+  };
+  try {
+    await events.finish(key, claim.claimId);
+  } finally {
+    // No resend makes up for a mirror skipped here. A finished event is a
+    // duplicate. One that could not be marked finished is refused while its
+    // claim is held and applied again once it lapses, when the Task already
+    // holds the change, so the patch is empty. The change is therefore
+    // mirrored on both paths, once, and the ledger's error is still thrown:
+    // nothing the mirror throws may take its place.
+    await mirrorChange().catch(() => undefined);
   }
   return { status: 200, body: result };
 };

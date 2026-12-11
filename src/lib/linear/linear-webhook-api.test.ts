@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
@@ -71,6 +71,12 @@ const statusChange = { state: LINEAR_STATES.inProgress, updatedFrom: { stateId: 
 const keyOf = (options: IssueUpdateOptions) =>
   linearEventKey(linearIssueUpdateEventSchema.parse(issueUpdatePayload(options)));
 
+const canceled = { state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id } };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("handleLinearWebhook", () => {
   it("applies a verified status-only change and leaves the AgencyOS assignee untouched", async () => {
     const { tasks, syncLogs, events, task, deliver } = await setup();
@@ -134,6 +140,19 @@ describe("handleLinearWebhook", () => {
     );
   });
 
+  it("marks the event finished before the mirror starts, so the claim is not held for it", async () => {
+    const { events, mirrorElsewhere, deliver } = await setup();
+    let statusAtMirror: string | undefined;
+    mirrorElsewhere.mockImplementationOnce(async () => {
+      statusAtMirror = (await events.get(keyOf(statusChange)))?.status;
+      return undefined;
+    });
+
+    await deliver(signedDelivery(issueUpdatePayload(statusChange)));
+
+    expect(statusAtMirror).toBe("finished");
+  });
+
   it("mirrors nothing elsewhere for an echo, a duplicate or a conflict", async () => {
     const { mirrorElsewhere, deliver } = await setup();
     const delivery = signedDelivery(issueUpdatePayload(statusChange));
@@ -155,7 +174,7 @@ describe("handleLinearWebhook", () => {
   });
 
   it("answers 503 and gives the claim up when Linear cannot be asked about the assignee for now", async () => {
-    const { tasks, events, syncLogs, task, findUserId, deliver } = await setup();
+    const { tasks, events, syncLogs, mirrorElsewhere, task, findUserId, deliver } = await setup();
     await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "jdoe" });
     findUserId.mockRejectedValueOnce(
       new LinearClientError("Linear request failed (503)", { status: 503, retryable: true }),
@@ -170,9 +189,11 @@ describe("handleLinearWebhook", () => {
     });
     expect(await events.get(keyOf(change))).toBeNull();
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
 
     const retry = await deliver(signedDelivery(issueUpdatePayload(change)));
     expect(retry.body).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
   });
 
   it("acknowledges a replayed delivery and changes nothing", async () => {
@@ -309,18 +330,196 @@ describe("handleLinearWebhook", () => {
   });
 
   it("gives the event up when applying fails, so Linear's next delivery applies it", async () => {
-    const { syncLogs, tasks, task, deliver } = await setup();
+    const { syncLogs, tasks, mirrorElsewhere, task, deliver } = await setup();
     const failure = new Error("Synthetic storage failure");
     vi.spyOn(tasks, "updateByTenantAndId").mockRejectedValueOnce(failure);
     const delivery = signedDelivery(issueUpdatePayload(statusChange));
 
     await expect(deliver(delivery)).rejects.toBe(failure);
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
     const retried = await deliver(delivery);
 
     expect(retried.body).toMatchObject({ outcome: "success" });
     expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ status: "in_progress" });
     expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("finishes and mirrors an applied change whose sync log entry could not be written", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, task, deliver } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(
+      new Error("mongodb://test-user:test-password@db.test/agencyos refused the write"),
+    );
+    const delivery = signedDelivery(issueUpdatePayload(statusChange));
+
+    const result = await deliver(delivery);
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: { outcome: "success", taskId: task.id, patch: { status: "in_progress" } },
+    });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ status: "in_progress" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "in_progress", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(statusChange))).toMatchObject({ status: "finished" });
+    expect(consoleError.mock.calls).toEqual([
+      ["[linear-sync] could not record the success sync log entry: Error"],
+    ]);
+
+    const resent = await deliver(delivery);
+
+    expect(resent.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+  });
+
+  it("gives the event up when a conflict cannot be logged, so Linear's next delivery logs it", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, task, deliver } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    const delivery = signedDelivery(issueUpdatePayload(canceled));
+
+    await expect(deliver(delivery)).rejects.toBe(failure);
+    expect(await events.get(keyOf(canceled))).toBeNull();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+
+    const resent = await deliver(delivery);
+
+    expect(resent).toMatchObject({ status: 200, body: { outcome: "conflict", patch: {} } });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([
+      expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
+    ]);
+    expect(await events.get(keyOf(canceled))).toMatchObject({ status: "finished" });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("mirrors the Task read under the claim, with the change on top, when the read after finishing fails", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, task, deliver } = await setup();
+    const start = events.start;
+    // A save that lands after the handler found the Task and before it claimed the event.
+    vi.spyOn(events, "start").mockImplementationOnce(async (key) => {
+      await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "dana@agency.test" });
+      return start(key);
+    });
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic storage failure"));
+    const delivery = signedDelivery(issueUpdatePayload(statusChange));
+
+    const result = await deliver(delivery);
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    const stored = await tasks.getByTenantAndId("tenant-a", task.id);
+    expect(stored).toMatchObject({ status: "in_progress", assignee: "dana@agency.test" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({
+      ...stored,
+      updatedAt: expect.any(String),
+    });
+    expect(await events.get(keyOf(statusChange))).toMatchObject({ status: "finished" });
+    expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+
+    const resent = await deliver(delivery);
+
+    expect(resent.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors nothing when the Task is gone by the read after finishing", async () => {
+    const { tasks, events, mirrorElsewhere, deliver } = await setup();
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockResolvedValueOnce(null);
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(statusChange)));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    expect(await events.get(keyOf(statusChange))).toMatchObject({ status: "finished" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("mirrors an applied change once, then fails the delivery, when the event cannot be marked finished", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, task, deliver, advance } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const delivery = signedDelivery(issueUpdatePayload(statusChange));
+
+    await expect(deliver(delivery)).rejects.toBe(failure);
+
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ status: "in_progress" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "in_progress", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(statusChange))).toMatchObject({ status: "started", attempts: 1 });
+
+    // The claim is still held, so a delivery that arrives now applies and mirrors nothing.
+    expect((await deliver(delivery)).status).toBe(409);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+
+    advance(60_000);
+    const resent = await deliver(
+      signedDelivery(issueUpdatePayload({ ...statusChange, webhookTimestamp: NOW + 60_000 })),
+    );
+
+    expect(resent).toMatchObject({ status: 200, body: { outcome: "unchanged", patch: {} } });
+    expect(await events.get(keyOf(statusChange))).toMatchObject({ status: "finished", attempts: 2 });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+  });
+
+  it("mirrors nothing when a conflict-only event cannot be marked finished", async () => {
+    const { tasks, events, mirrorElsewhere, task, deliver } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+
+    await expect(deliver(signedDelivery(issueUpdatePayload(canceled)))).rejects.toBe(failure);
+
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["rejects", async () => Promise.reject(new Error("Synthetic mirror failure"))],
+    [
+      "throws",
+      () => {
+        throw new Error("Synthetic mirror failure");
+      },
+    ],
+  ])("fails the delivery with the ledger's error when the mirror %s as well", async (_label, mirror) => {
+    const { events, mirrorElsewhere, deliver } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    mirrorElsewhere.mockImplementationOnce(mirror);
+
+    await expect(deliver(signedDelivery(issueUpdatePayload(statusChange)))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors the copy in hand when the event cannot be marked finished and the Task cannot be read again", async () => {
+    const { tasks, events, mirrorElsewhere, task, deliver } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const read = tasks.getByTenantAndId;
+    vi.spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic read failure"));
+
+    await expect(deliver(signedDelivery(issueUpdatePayload(statusChange)))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({ ...task, status: "in_progress" });
   });
 
   it("logs a Linear status with no AgencyOS equivalent as a conflict and changes nothing", async () => {

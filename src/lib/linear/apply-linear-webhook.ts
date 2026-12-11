@@ -91,6 +91,8 @@ const list = (items: string[]): string => items.join(" and ");
  * Applies a Linear issue update to its Task through the repository, never the
  * Task service, so the change is not mirrored back to Linear. Throws
  * LinearAssigneeCheckDeferredError when Linear could not be asked for now.
+ * Once the Task holds a change, the result is returned even when its sync log
+ * entry could not be written; a non-empty `patch` says the Task was changed.
  */
 export const applyLinearIssueUpdate = async (
   deps: ApplyLinearWebhookDeps,
@@ -142,27 +144,40 @@ export const applyLinearIssueUpdate = async (
     return result;
   }
 
-  await syncLogs.append({
-    tenantId: task.tenantId,
-    taskId: task.id,
-    linearIssueId: event.data.id,
-    direction: "inbound",
-    outcome,
-    message: result.message,
-    ...(change.rejectedFields.length > 0
-      ? { rejectedFields: change.rejectedFields }
-      : {}),
-    details: {
-      ...(event.data.identifier ? { identifier: event.data.identifier } : {}),
-      patch: result.patch,
-      linearStateType: event.data.state.type,
-      ...(change.rejectedFields.includes("title")
-        ? { attemptedTitle: event.data.title }
+  try {
+    await syncLogs.append({
+      tenantId: task.tenantId,
+      taskId: task.id,
+      linearIssueId: event.data.id,
+      direction: "inbound",
+      outcome,
+      message: result.message,
+      ...(change.rejectedFields.length > 0
+        ? { rejectedFields: change.rejectedFields }
         : {}),
-      ...(change.rejectedFields.includes("description")
-        ? { attemptedDescription: event.data.description ?? "" }
-        : {}),
-    },
-  });
+      details: {
+        ...(event.data.identifier ? { identifier: event.data.identifier } : {}),
+        patch: result.patch,
+        linearStateType: event.data.state.type,
+        ...(change.rejectedFields.includes("title")
+          ? { attemptedTitle: event.data.title }
+          : {}),
+        ...(change.rejectedFields.includes("description")
+          ? { attemptedDescription: event.data.description ?? "" }
+          : {}),
+      },
+    });
+  } catch (error) {
+    // With nothing applied, Linear's resend finds the same outcome and logs it.
+    if (applied.length === 0) throw error;
+    // The Task holds the change, so a resend would find nothing to apply, log
+    // or mirror: the lost entry must not fail the event. Only the class is
+    // printed: a database error message can carry a connection string.
+    console.error(
+      `[linear-sync] could not record the ${outcome} sync log entry: ${
+        error instanceof Error ? error.name : "unknown error"
+      }`,
+    );
+  }
   return result;
 };
