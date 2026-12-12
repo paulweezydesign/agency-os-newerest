@@ -176,15 +176,16 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       ? { status: doc.status, statusRevision: doc.statusRevision ?? 0, keptRevision: doc[kept] ?? null }
       : null;
   },
-  holdTrackerStatus: async (tenantId, id, field, seen) => {
+  holdTrackerStatus: async (tenantId, id, field, record, seen) => {
     if (!OBJECT_ID.test(id)) {
       return false;
     }
     const kept = STATUS_REVISION_PATHS[field];
-    // One compare-and-set on the status, revision and kept revision the
-    // handler read; `null` also matches a missing field, so a Task stored
-    // without a revision reads as 0 and one with nothing kept as null. A hold
-    // is not a change to the Task, so it leaves `updatedAt` alone.
+    // One compare-and-set on the record that reported and the status,
+    // revision and kept revision the handler read; `null` also matches a
+    // missing field, so a Task stored without a revision reads as 0 and one
+    // with nothing kept as null. A hold is not a change to the Task, so it
+    // leaves `updatedAt` alone.
     // https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
     // https://www.mongodb.com/docs/manual/tutorial/query-for-null-fields/
     // https://mongoosejs.com/docs/timestamps.html#disabling-timestamps
@@ -193,6 +194,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
         {
           _id: id,
           tenantId,
+          [field]: record,
           status: seen.status,
           statusRevision: seen.statusRevision === 0 ? { $in: [0, null] } : seen.statusRevision,
           [kept]: seen.keptRevision,

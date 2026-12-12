@@ -552,7 +552,7 @@ describe("applyLinearIssueUpdate and the status Linear holds", () => {
     const result = await apply({ state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id } });
 
     expect(result).toMatchObject({ outcome: "conflict", patch: {} });
-    expect(hold).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", {
+    expect(hold).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", LINEAR_ISSUE_ID, {
       status: "todo",
       statusRevision: 0,
       keptRevision: null,
@@ -697,6 +697,52 @@ describe("applyLinearIssueUpdate and the status Linear holds", () => {
       expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(true);
     },
   );
+
+  it("holds nothing for an issue the Task is no longer linked to, so the next push sends the status to the issue that replaced it", async () => {
+    const { tasks, syncLogs, task, apply } = await setup();
+    // A push found the issue deleted and created another with the status it
+    // claimed; AgencyOS changed the status meanwhile. The link keeps the same
+    // revision the deleted issue had taken.
+    const pushed = await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "push", now: new Date() });
+    await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "push", undefined, pushed!.statusRevision);
+    const replacing = await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "replace", now: new Date() });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" });
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+    // The deleted issue's Canceled arrives with the Task as read before the
+    // link; the link lands while Linear is asked who Carol is.
+    const findUserId = vi.fn(async () => {
+      await tasks.completeTrackerLink(
+        "tenant-a",
+        task.id,
+        "linearIssueId",
+        "replace",
+        "7d0c1a52-6f2e-4c55-9a3b-0c4d5e6f7a8b",
+        undefined,
+        replacing!.statusRevision,
+      );
+      return null;
+    });
+
+    const result = await applyLinearIssueUpdate({
+      event: linearIssueUpdateEventSchema.parse(
+        issueUpdatePayload({
+          state: LINEAR_STATES.canceled,
+          assignee: LINEAR_USERS.bob,
+          updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: LINEAR_USERS.alice.id },
+        }),
+      ),
+      task,
+      tasks,
+      syncLogs,
+      findUserId,
+    });
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: { assignee: "bob@agency.test" } });
+    expect(findUserId).toHaveBeenCalledOnce();
+    await expect(hold.mock.results[0]!.value).resolves.toBe(false);
+    expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+    expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(false);
+  });
 
   it("holds nothing for an issue whose Task is gone, and logs the conflict as before", async () => {
     const { tasks, syncLogs, task } = await setup();

@@ -471,7 +471,7 @@ describe("applyMondayWebhook and the status Monday.com holds", () => {
     const result = await apply(statusChangeEvent({ label: "Stuck" }));
 
     expect(result).toMatchObject({ outcome: "conflict", patch: {} });
-    expect(hold).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "mondayItemId", {
+    expect(hold).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "mondayItemId", ITEM_ID, {
       status: "todo",
       statusRevision: 0,
       keptRevision: null,
@@ -594,6 +594,31 @@ describe("applyMondayWebhook and the status Monday.com holds", () => {
       expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(true);
     },
   );
+
+  it("holds nothing for an item the Task is no longer linked to, so the next push sends the status to the item that replaced it", async () => {
+    const { tasks, task, apply, readItem, logs } = await setup({}, withStatus("Stuck"));
+    // A push found the item deleted and created another with the status it
+    // claimed; AgencyOS changed the status meanwhile. The link keeps the same
+    // revision the deleted item had taken.
+    const pushed = await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "push", now: new Date() });
+    await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "push", undefined, pushed!.statusRevision);
+    const replacing = await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "replace", now: new Date() });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" });
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+    // Monday.com still answers a read of the deleted item: Stuck. The link
+    // lands while it is read.
+    readItem.mockImplementationOnce(async () => {
+      await tasks.completeTrackerLink("tenant-a", task.id, "mondayItemId", "replace", "1772099345", undefined, replacing!.statusRevision);
+      return withStatus("Stuck");
+    });
+
+    const result = await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    await expect(hold.mock.results[0]!.value).resolves.toBe(false);
+    expect(await logs()).toHaveLength(1);
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(false);
+  });
 
   it("holds nothing for an item whose Task is gone, and logs the conflict as before", async () => {
     const { tasks, task, apply, logs } = await setup({}, withStatus("Stuck"));

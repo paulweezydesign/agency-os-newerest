@@ -707,3 +707,128 @@ describe("mirroring corrects a tracker's report applied after the echo of a late
     expect(await lastPush(mondayLogs)).not.toMatchObject({ details: { statusSent: false } });
   });
 });
+
+describe("mirroring holds a tracker-only status only for the record the Task is linked to", () => {
+  /**
+   * Holds the next hold and the next claim of a push to `field` until the
+   * test opens them: a hold slow to reach storage, and the push a link sends
+   * on for a status saved while the record was created.
+   */
+  const slowHoldAndClaim = (tasks: Awaited<ReturnType<typeof setup>>["tasks"], field: "linearIssueId" | "mondayItemId") => {
+    const hold = gate();
+    const claim = gate();
+    const holdTrackerStatus = tasks.holdTrackerStatus;
+    const claimTrackerPush = tasks.claimTrackerPush;
+    let holds = 0;
+    let claims = 0;
+    vi.spyOn(tasks, "holdTrackerStatus").mockImplementation(async (...args) => {
+      if ((holds += 1) === 1) {
+        hold.entered();
+        await hold.released;
+      }
+      return holdTrackerStatus(...args);
+    });
+    vi.spyOn(tasks, "claimTrackerPush").mockImplementation(async (...args) => {
+      if (args[2] === field && (claims += 1) === 1) {
+        claim.entered();
+        await claim.released;
+      }
+      return claimTrackerPush(...args);
+    });
+    return { hold, claim };
+  };
+
+  it("sends In Progress to the Linear issue that replaced a deleted one, when the deleted issue's Canceled is held after the link", async () => {
+    const mirror = await setup();
+    const { tasks, linear, linearLogs, issueId, toLinear, fromLinear, stored } = mirror;
+    const id = (await stored())!.id;
+
+    // Someone cancels the issue and deletes it. A save of the title finds it
+    // gone and creates another, with the status Linear took; that create waits.
+    linear.issues.delete(issueId);
+    const create = gate();
+    const createIssue = linear.client.createIssue;
+    linear.client.createIssue = async (input) => {
+      create.entered();
+      await create.released;
+      return createIssue(input);
+    };
+    const pushing = toLinear((await tasks.updateByTenantAndId("tenant-a", id, { title: "Ship homepage" }))!);
+    await create.reached;
+    // AgencyOS: In Progress, while the issue is created. Its push gives way.
+    expect(await toLinear((await tasks.updateByTenantAndId("tenant-a", id, { status: "in_progress" }))!)).toMatchObject({
+      status: "superseded",
+    });
+
+    // The deleted issue's Canceled arrives; its hold is slow to reach storage.
+    const { hold, claim } = slowHoldAndClaim(tasks, "linearIssueId");
+    const canceled = fromLinear({ state: LINEAR_STATES.canceled, assignee: null, updatedFrom: { stateId: LINEAR_STATES.todo.id } });
+    await hold.reached;
+    // The new issue is linked, then the hold lands before the push the link sends on claims.
+    create.open();
+    await claim.reached;
+    hold.open();
+    expect((await canceled).body).toMatchObject({ outcome: "conflict" });
+    claim.open();
+    await pushing;
+    linear.client.createIssue = createIssue;
+
+    const linked = (await stored())!;
+    expect(linked).toMatchObject({ status: "in_progress", title: "Ship homepage" });
+    expect(linked.linearIssueId).not.toBe(issueId);
+    expect(linear.issues.get(linked.linearIssueId!)).toMatchObject({ status: "started", title: "Ship homepage" });
+    expect(await lastPush(linearLogs)).toMatchObject({ outcome: "success", details: { mapped: { status: "started" } } });
+    expect(await lastPush(linearLogs)).not.toMatchObject({ details: { statusSent: false } });
+  });
+
+  it("sends Working on it to the Monday.com item that replaced a deleted one, when the deleted item still reads Stuck after the link", async () => {
+    const mirror = await setup();
+    const { tasks, monday, mondayLogs, itemId, toMonday, fromMonday, stored } = mirror;
+    const id = (await stored())!.id;
+
+    // Someone sets Stuck and deletes the item; Monday.com still answers a read
+    // of it by id. A save of the title finds it gone and creates another.
+    monday.items.set(itemId, { ...monday.items.get(itemId)!, status: null });
+    const updateItem = monday.client.updateItem;
+    monday.client.updateItem = async (item, input) => {
+      if (item === itemId) {
+        throw new MondayClientError("Monday.com refused change_multiple_column_values: Item not found.", {
+          status: 200,
+          code: "ResourceNotFoundException",
+          outcome: "not_performed",
+        });
+      }
+      return updateItem(item, input);
+    };
+    const create = gate();
+    const createItem = monday.client.createItem;
+    monday.client.createItem = async (input) => {
+      create.entered();
+      await create.released;
+      return createItem(input);
+    };
+    const pushing = toMonday((await tasks.updateByTenantAndId("tenant-a", id, { title: "Ship homepage" }))!);
+    await create.reached;
+    expect(await toMonday((await tasks.updateByTenantAndId("tenant-a", id, { status: "in_progress" }))!)).toMatchObject({
+      status: "superseded",
+    });
+
+    const { hold, claim } = slowHoldAndClaim(tasks, "mondayItemId");
+    const stuck = fromMonday(statusChangeEvent({ itemId, label: "Stuck", triggerUuid: "g1" }));
+    await hold.reached;
+    create.open();
+    await claim.reached;
+    hold.open();
+    expect((await stuck).body).toMatchObject({ outcome: "conflict" });
+    claim.open();
+    await pushing;
+    monday.client.createItem = createItem;
+    monday.client.updateItem = updateItem;
+
+    const linked = (await stored())!;
+    expect(linked).toMatchObject({ status: "in_progress", title: "Ship homepage" });
+    expect(linked.mondayItemId).not.toBe(itemId);
+    expect(monday.items.get(linked.mondayItemId!)).toMatchObject({ status: "working_on_it", title: "Ship homepage" });
+    expect(await lastPush(mondayLogs)).not.toMatchObject({ details: { statusSent: false } });
+  });
+});

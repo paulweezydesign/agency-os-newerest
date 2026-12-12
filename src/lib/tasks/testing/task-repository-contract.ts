@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
+import type { Task } from "../schemas";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
   type LinearAssigneeMatch,
   type TaskRepository,
+  type TaskStatusRevision,
   type TrackerLinkField,
 } from "../task-repository";
 
@@ -28,6 +30,12 @@ export const registerTaskRepositoryContract = (
       assignee: null,
       ...links,
     });
+  // Linked to a record in each tracker, as a Task is when a tracker reports its status.
+  const linkedTask = (tasks: TaskRepository) =>
+    newTask(tasks, { mondayItemId: `item-${randomUUID()}`, linearIssueId: `issue-${randomUUID()}` });
+  /** Holds a status reported by the record the Task is linked to in that tracker. */
+  const hold = (tasks: TaskRepository, task: Task, field: TrackerLinkField, seen: TaskStatusRevision) =>
+    tasks.holdTrackerStatus(task.tenantId, task.id, field, task[field]!, seen);
   const now = new Date("2026-12-10T12:00:00.000Z");
   const later = (ms: number) => new Date(now.getTime() + ms);
 
@@ -505,13 +513,13 @@ export const registerTaskRepositoryContract = (
     "holds a status for %s at the revision read, so its next push leaves the status out, and not the other tracker's",
     async (field) => {
       const tasks = createRepository();
-      const task = await newTask(tasks);
+      const task = await linkedTask(tasks);
       const other: TrackerLinkField = field === "mondayItemId" ? "linearIssueId" : "mondayItemId";
       // The tracker reported a mapped status, which kept nothing, then one AgencyOS has no equivalent for.
       const reported = (await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "in_progress" }))!;
       const seen = (await tasks.getStatusRevision(task.tenantId, task.id, field))!;
 
-      const held = await tasks.holdTrackerStatus(task.tenantId, task.id, field, seen);
+      const held = await hold(tasks, task, field, seen);
       const after = await tasks.getByTenantAndId(task.tenantId, task.id);
       const holder = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "a", now }))!;
       const elsewhere = (await tasks.claimTrackerPush(task.tenantId, task.id, other, { token: "b", now }))!;
@@ -526,9 +534,9 @@ export const registerTaskRepositoryContract = (
 
   it("holds the status of a Task stored without a status revision at revision 0", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
 
-    const held = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", {
+    const held = await hold(tasks, task, "linearIssueId", {
       status: "todo",
       statusRevision: 0,
       keptRevision: null,
@@ -542,17 +550,17 @@ export const registerTaskRepositoryContract = (
 
   it("refuses a hold once the status changed since it was read, even to and back, and keeps nothing", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const pushed = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now }))!;
     await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a", undefined, pushed.statusRevision);
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
-    const hold = () => tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen);
+    const holdSeen = () => hold(tasks, task, "mondayItemId", seen);
 
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" });
-    const changed = await hold();
+    const changed = await holdSeen();
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo" });
-    const changedBack = await hold();
-    const wrongStatus = await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", {
+    const changedBack = await holdSeen();
+    const wrongStatus = await hold(tasks, task, "mondayItemId", {
       status: "done",
       statusRevision: 2,
       keptRevision: 0,
@@ -565,11 +573,11 @@ export const registerTaskRepositoryContract = (
 
   it("holds through a save of another field made after the status was read", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
     const saved = await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "bob@agency.test", title: "Ship" });
 
-    expect(await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen)).toBe(true);
+    expect(await hold(tasks, task, "mondayItemId", seen)).toBe(true);
     expect(await tasks.getByTenantAndId(task.tenantId, task.id)).toEqual(saved);
     expect(
       await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now }),
@@ -578,7 +586,7 @@ export const registerTaskRepositoryContract = (
 
   it("holds the current revision after several changes, so no older kept revision matches it", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     // Monday.com took the status after one change; AgencyOS has changed it since.
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "in_progress" });
     const pushed = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now }))!;
@@ -587,7 +595,7 @@ export const registerTaskRepositoryContract = (
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo" });
 
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId"))!;
-    await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", seen);
+    await hold(tasks, task, "linearIssueId", seen);
     const holder = (await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now }))!;
     const elsewhere = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "c", now }))!;
 
@@ -598,11 +606,11 @@ export const registerTaskRepositoryContract = (
 
   it("keeps the revision of a push that sent an older status and finished after the hold, so the next push sends the status", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const inFlight = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now }))!;
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "in_progress" });
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
-    const held = await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen);
+    const held = await hold(tasks, task, "mondayItemId", seen);
     await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a", undefined, inFlight.statusRevision);
 
     const next = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "b", now }))!;
@@ -616,7 +624,7 @@ export const registerTaskRepositoryContract = (
     "reads the revision kept for %s alone, and refuses a hold once a push to it kept another since",
     async (field) => {
       const tasks = createRepository();
-      const task = await newTask(tasks);
+      const task = await linkedTask(tasks);
       const other: TrackerLinkField = field === "mondayItemId" ? "linearIssueId" : "mondayItemId";
       // A push that sent the status the Task was created with is under way when AgencyOS changes it.
       const older = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "a", now }))!;
@@ -625,7 +633,7 @@ export const registerTaskRepositoryContract = (
       // It lands after the tracker was read and finishes before the hold.
       await tasks.finishTrackerPush(task.tenantId, task.id, field, "a", undefined, older.statusRevision);
 
-      const held = await tasks.holdTrackerStatus(task.tenantId, task.id, field, seen);
+      const held = await hold(tasks, task, field, seen);
       const next = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "b", now }))!;
       await tasks.finishTrackerPush(task.tenantId, task.id, field, "b", undefined, next.statusRevision);
       const kept = await tasks.getStatusRevision(task.tenantId, task.id, field);
@@ -641,12 +649,12 @@ export const registerTaskRepositoryContract = (
 
   it("holds through a push to the other tracker that kept a revision after the status was read", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
     const elsewhere = (await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now }))!;
     await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", undefined, elsewhere.statusRevision);
 
-    expect(await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen)).toBe(true);
+    expect(await hold(tasks, task, "mondayItemId", seen)).toBe(true);
     expect(await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId")).toEqual({
       status: "todo",
       statusRevision: 0,
@@ -656,11 +664,11 @@ export const registerTaskRepositoryContract = (
 
   it("keeps nothing when a save changes the status while a hold races it", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
 
     const [held] = await Promise.all([
-      tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen),
+      hold(tasks, task, "mondayItemId", seen),
       tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" }),
     ]);
     const claimed = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now }))!;
@@ -670,17 +678,55 @@ export const registerTaskRepositoryContract = (
     expect(claimed).toMatchObject({ statusMirrored: false, statusRevision: 1, task: { status: "done" } });
   });
 
+  it.each<TrackerLinkField>(["mondayItemId", "linearIssueId"])(
+    "refuses a hold for a %s record the Task is no longer or never was linked to, though the new link kept the same revision",
+    async (field) => {
+      const tasks = createRepository();
+      const task = await linkedTask(tasks);
+      const unlinked = await newTask(tasks);
+      const deleted = task[field]!;
+      // The record took the status; a push that left the status out then found
+      // it deleted and is creating another, while AgencyOS changes the status.
+      const pushed = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "a", now }))!;
+      await tasks.finishTrackerPush(task.tenantId, task.id, field, "a", undefined, pushed.statusRevision);
+      const replacing = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "b", now }))!;
+      await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" });
+      const seen = (await tasks.getStatusRevision(task.tenantId, task.id, field))!;
+      await tasks.completeTrackerLink(task.tenantId, task.id, field, "b", "replacement", undefined, replacing.statusRevision);
+      const afterLink = (await tasks.getStatusRevision(task.tenantId, task.id, field))!;
+
+      const readBefore = await tasks.holdTrackerStatus(task.tenantId, task.id, field, deleted, seen);
+      const readAfter = await tasks.holdTrackerStatus(task.tenantId, task.id, field, deleted, afterLink);
+      const never = await tasks.holdTrackerStatus(
+        unlinked.tenantId,
+        unlinked.id,
+        field,
+        deleted,
+        (await tasks.getStatusRevision(unlinked.tenantId, unlinked.id, field))!,
+      );
+      const next = (await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: "c", now }))!;
+
+      expect(afterLink).toEqual(seen);
+      expect([readBefore, readAfter, never]).toEqual([false, false, false]);
+      expect(next).toMatchObject({ statusMirrored: false, statusRevision: 1, task: { status: "done", [field]: "replacement" } });
+      expect(
+        (await tasks.claimTrackerPush(unlinked.tenantId, unlinked.id, field, { token: "d", now }))?.statusMirrored,
+      ).toBe(false);
+    },
+  );
+
   it("refuses a hold or a read for another Tenant or an unknown or malformed id, and keeps no revision", async () => {
     const tasks = createRepository();
-    const task = await newTask(tasks);
+    const task = await linkedTask(tasks);
     const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId"))!;
 
     expect(await tasks.getStatusRevision("another-tenant", task.id, "linearIssueId")).toBeNull();
     expect(await tasks.getStatusRevision(task.tenantId, missingId, "linearIssueId")).toBeNull();
     expect(await tasks.getStatusRevision(task.tenantId, "not-an-id", "linearIssueId")).toBeNull();
-    expect(await tasks.holdTrackerStatus("another-tenant", task.id, "linearIssueId", seen)).toBe(false);
-    expect(await tasks.holdTrackerStatus(task.tenantId, missingId, "linearIssueId", seen)).toBe(false);
-    expect(await tasks.holdTrackerStatus(task.tenantId, "not-an-id", "linearIssueId", seen)).toBe(false);
+    const issueId = task.linearIssueId!;
+    expect(await tasks.holdTrackerStatus("another-tenant", task.id, "linearIssueId", issueId, seen)).toBe(false);
+    expect(await tasks.holdTrackerStatus(task.tenantId, missingId, "linearIssueId", issueId, seen)).toBe(false);
+    expect(await tasks.holdTrackerStatus(task.tenantId, "not-an-id", "linearIssueId", issueId, seen)).toBe(false);
 
     expect(await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now })).toMatchObject({
       statusMirrored: false,

@@ -9,7 +9,7 @@ Updated December 12, 2026. This covers the work that replaced AgencyOS's in-memo
 
 ## Done, waiting in the open pull request
 
-- **Ticket 31: a tracker-only status stays when another field is mirrored** (`cc23efa`). A status AgencyOS has no equivalent for, such as Monday.com's Stuck or a canceled Linear issue, is no longer overwritten by the next push of another field. Every write that changes a Task's status is counted, so the change still reaches both trackers. It was built, reviewed and attacked in three rounds; the stress check of the last round (31c) is still to run.
+- **Ticket 31: a tracker-only status stays when another field is mirrored** (`cc23efa`). A status AgencyOS has no equivalent for, such as Monday.com's Stuck or a canceled Linear issue, is no longer overwritten by the next push of another field. Every write that changes a Task's status is counted, so the change still reaches both trackers. It was built, reviewed and attacked in three rounds. The last attack fixed one more case, a status reported by a deleted issue or item that was kept for the record that replaced it, and found two narrow races that need ticket 35's version check.
 - **CodeQL code scanning** (`5b93092`), the scanner the owner chose. It scans the JavaScript and TypeScript code and the workflow files on pull requests and pushes to `main`, and weekly.
 - **Ticket 35's design** (`6adb374`): the owner chose option 2, recognising a tracker's echo of AgencyOS's own push by the record's version.
 - This document, and the status lines of tickets 01 to 29, which still read "ready-for-agent".
@@ -17,10 +17,9 @@ Updated December 12, 2026. This covers the work that replaced AgencyOS's in-memo
 
 ## Left to do
 
-1. **Ticket 31c's stress check.** An adversarial search for interleavings that break its guarantees (about an hour of agent time); fix what it finds.
-2. **Ticket 35, by version.** Each push stores the tracker record's `updatedAt` from the provider's answer; an event that arrives while a push of that Task is live is answered with 503 so the tracker resends it; an event that is not newer than what AgencyOS last pushed or applied changes nothing. It closes the lost save, the late retry and the flicker described in the ticket. Build it after ticket 31 lands, because both change the same files.
-3. **One combined review** of everything since Copilot's last review: tickets 30 to 33, ticket 31 and CodeQL. Fix what it confirms.
-4. **Ticket 34.** One read-only query on Production for knowledge documents an operator stored under a `research:` sourceId before #39. The expected result is none; the ticket holds the query.
+1. **Ticket 35, by version.** Each push stores the tracker record's `updatedAt` from the provider's answer; an event that arrives while a push of that Task is live is answered with 503 so the tracker resends it; an event that is not newer than what AgencyOS last pushed or applied changes nothing. It closes the lost save, the late retry and the flicker described in the ticket, and the two races ticket 31's last stress check left. Build it after ticket 31 lands, because both change the same files.
+2. **One combined review** of everything since Copilot's last review: tickets 30 to 33, ticket 31 and CodeQL. Fix what it confirms.
+3. **Ticket 34.** One read-only query on Production for knowledge documents an operator stored under a `research:` sourceId before #39. The expected result is none; the ticket holds the query.
 
 ## Waiting on the owner
 

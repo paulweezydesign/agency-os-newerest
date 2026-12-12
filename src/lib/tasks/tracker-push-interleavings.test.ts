@@ -48,9 +48,10 @@ import {
 // (G6), a status left out only while the tracker holds it (G7), and that an
 // update sends the status exactly when the tracker has not taken or held the
 // Task's status as claimed, by the rule (G8). A report of a status AgencyOS
-// has no equivalent for asks for a hold, which is made exactly when neither
-// the Task's status nor the revision kept for that tracker has moved since
-// the report arrived (G10). Then one more save of another field goes to both
+// has no equivalent for asks for a hold, which is made exactly when the Task
+// is still linked to the record that reported it and neither the Task's
+// status nor the revision kept for that tracker has moved since the report
+// arrived (G10). Then one more save of another field goes to both
 // trackers with nothing failing, and every tracker must hold the Task's
 // status, unless it holds a status AgencyOS has no equivalent for that
 // AgencyOS held after the Task's last status change (G9). A failure names its
@@ -198,6 +199,8 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   };
   const stored = createInMemoryTaskRepository();
   const holders = new Map<TrackerLinkField, string>();
+  // The record each tracker's link names, as stored.
+  const linkedTo = new Map<TrackerLinkField, string | null>();
 
   const gated = <T,>(
     label: string,
@@ -290,6 +293,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         (task, push) => {
           if (task === null) return;
           numbered(task);
+          linkedTo.set(field, task[field]);
           holders.delete(field);
           accept(field, push);
         },
@@ -434,6 +438,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       links[target.field] = id;
     }
     await tasks.updateByTenantAndId(TENANT, created.id, links);
+    for (const target of trackers) linkedTo.set(target.field, links[target.field] ?? null);
   }
   const current = async () => (await stored.getByTenantAndId(TENANT, created.id))!;
 
@@ -510,19 +515,22 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const wait = (label: string) => gated(`delivery ${delivery} ${label}`, async () => undefined, () => undefined, ["done"]);
     const inbound: TaskRepository = {
       ...tasks,
-      holdTrackerStatus: (tenantId, taskId, field, seen) => {
+      holdTrackerStatus: (tenantId, taskId, field, record, seen) => {
         asked = true;
+        if (record !== id) problems.push(`G10: delivery ${delivery} held ${field} for ${record}, reported by ${id}`);
         return gated(
           `delivery ${delivery} holds ${field} at ${JSON.stringify(seen)}`,
-          () => stored.holdTrackerStatus(tenantId, taskId, field, seen),
+          () => stored.holdTrackerStatus(tenantId, taskId, field, record, seen),
           (made) => {
             steps.push(`delivery ${delivery} ${made ? "held" : "could not hold"} ${field}`);
             // G10: a push that finished since may have landed after the
-            // tracker was read, so only a hold with nothing moved is made.
-            const due = statusRevision === arrivedAt && trackerOf(field).keptAt === keptOnArrival;
+            // tracker was read, and a push that replaced the record links
+            // another, so only a hold with nothing moved is made.
+            const due =
+              statusRevision === arrivedAt && trackerOf(field).keptAt === keptOnArrival && linkedTo.get(field) === id;
             if (made !== due) {
               problems.push(
-                `G10: delivery ${delivery} ${made ? "held" : "did not hold"} ${field}, with status revision ${statusRevision} (${arrivedAt} on arrival) and kept ${String(trackerOf(field).keptAt)} (${String(keptOnArrival)} on arrival)`,
+                `G10: delivery ${delivery} ${made ? "held" : "did not hold"} ${field} for ${id} (linked ${String(linkedTo.get(field))}), with status revision ${statusRevision} (${arrivedAt} on arrival) and kept ${String(trackerOf(field).keptAt)} (${String(keptOnArrival)} on arrival)`,
               );
             }
             if (made) trackerOf(field).keptAt = arrivedAt;

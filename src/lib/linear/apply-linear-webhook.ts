@@ -115,10 +115,10 @@ const movedToUnmappedState = (event: LinearIssueUpdateEvent, task: Task): boolea
  * applies keeps nothing for Linear: the report can be older than what Linear
  * holds, so the next push to Linear sends the Task's status again. A state
  * AgencyOS has no status for (canceled, backlog, triage, duplicate) is logged
- * as a conflict and held for Linear while the Task's status is still the one
- * read before Linear was asked anything and no push to Linear has finished
- * since, so later pushes to Linear leave that state as it is until the Task's
- * status changes. Throws
+ * as a conflict and held for Linear while the Task is still linked to the
+ * issue that reported it, its status is still the one read before Linear was
+ * asked anything, and no push to Linear has finished since, so later pushes
+ * to Linear leave that state as it is until the Task's status changes. Throws
  * LinearAssigneeCheckDeferredError when Linear could not be asked for now.
  * Once the Task holds a change, the result is returned even when its sync log
  * entry could not be written; a non-empty `patch` says the Task was changed.
@@ -140,7 +140,7 @@ export const applyLinearIssueUpdate = async (
   // Held before anything is applied or logged, so a hold that cannot be
   // written fails the event with nothing to undo, and Linear's resend holds
   // the state and logs the conflict once.
-  if (seen !== null) await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", seen);
+  if (seen !== null) await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", event.data.id, seen);
 
   // The patch holds only the fields that changed in Linear, so an update
   // racing with this one on another field keeps its value.

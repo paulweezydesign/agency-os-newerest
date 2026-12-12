@@ -25,6 +25,7 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     vi.restoreAllMocks();
   });
 
+  // Linked to a record in each tracker, as a Task is when a tracker reports its status.
   const newTask = (tasks: ReturnType<typeof createMongooseTaskRepository>) =>
     tasks.create({
       tenantId: `${tenantPrefix}${randomUUID()}`,
@@ -33,6 +34,8 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
       description: "Agency scope",
       status: "todo",
       assignee: null,
+      mondayItemId: `item-${randomUUID()}`,
+      linearIssueId: `issue-${randomUUID()}`,
     });
 
   registerTaskRepositoryContract(createMongooseTaskRepository, {
@@ -162,9 +165,9 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     const updateOne = vi.spyOn(getTaskModel(), "updateOne");
 
     const seen = await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId");
-    const held = await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen!);
+    const held = await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", task.mondayItemId!, seen!);
     const afterHold = await raw();
-    const refused = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", {
+    const refused = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, {
       status: "done",
       statusRevision: 0,
       keptRevision: null,
@@ -187,12 +190,12 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     const raw = () => getTaskModel().collection.findOne({ _id });
 
     const first = { status: "todo", statusRevision: 0, keptRevision: null } as const;
-    await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", first);
+    await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, first);
     await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "in_progress" });
     const afterSave = await raw();
-    const stale = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", { ...first, keptRevision: 0 });
+    const stale = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, { ...first, keptRevision: 0 });
     const current = (await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId"))!;
-    const again = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", current);
+    const again = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, current);
 
     expect(afterSave).toMatchObject({ statusRevision: 1, linearStatusRevision: 0 });
     expect(stale).toBe(false);
@@ -236,7 +239,7 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
       ]);
     const stuck = async () => {
       const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
-      await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen);
+      await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", task.mondayItemId!, seen);
     };
     const counted = interleave({
       1: async () => {

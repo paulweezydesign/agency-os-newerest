@@ -137,24 +137,27 @@ export type TaskRepository = {
     field: TrackerLinkField,
   ) => Promise<TaskStatusRevision | null>;
   /**
-   * Keeps `seen.statusRevision` for the tracker `field` links, which reported
-   * a status AgencyOS has no equivalent for, so its later pushes leave that
-   * status as it is until the Task's status changes. One atomic write, made
-   * only while the Task's status, its status revision and the revision kept
-   * for that tracker are still `seen`; it changes no Task field and no
-   * `updatedAt`. True when it was made; false when the status changed since
-   * `seen` was read, even to and back, the revision kept for that tracker
-   * changed since (a push to it that finished meanwhile may have written over
-   * the reported status after the tracker was read), or the Task is not
-   * found. A push to that
-   * tracker that sent an older status and finishes after the hold keeps its
-   * own revision in place of the held one, so the push after it sends the
+   * Keeps `seen.statusRevision` for the tracker `field` links, whose record
+   * `record` reported a status AgencyOS has no equivalent for, so its later
+   * pushes leave that status as it is until the Task's status changes. One
+   * atomic write, made only while the Task is still linked to `record` and
+   * its status, its status revision and the revision kept for that tracker
+   * are still `seen`; it changes no Task field and no `updatedAt`. True when
+   * it was made; false when the Task is linked to another record (a push
+   * replaced a deleted one, and the new record holds the status that push
+   * sent) or to none, the status changed since `seen` was read, even to and
+   * back, the revision kept for that tracker changed since (a push to it
+   * that finished meanwhile may have written over the reported status after
+   * the tracker was read), or the Task is not found. A push to that tracker
+   * that sent an older status and finishes after the hold keeps its own
+   * revision in place of the held one, so the push after it sends the
    * status.
    */
   holdTrackerStatus: (
     tenantId: string,
     id: string,
     field: TrackerLinkField,
+    record: string,
     seen: TaskStatusRevision,
   ) => Promise<boolean>;
   /**
@@ -314,10 +317,11 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
           }
         : null;
     },
-    holdTrackerStatus: async (tenantId, id, field, seen) => {
+    holdTrackerStatus: async (tenantId, id, field, record, seen) => {
       const task = tasks[find(tenantId, id)];
       if (
-        task?.status !== seen.status ||
+        task?.[field] !== record ||
+        task.status !== seen.status ||
         (statusRevisions.get(id) ?? 0) !== seen.statusRevision ||
         (mirroredStatusRevisions.get(claimKey(id, field)) ?? null) !== seen.keptRevision
       ) {
