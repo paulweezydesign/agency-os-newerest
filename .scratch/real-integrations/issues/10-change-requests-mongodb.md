@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/change-requests/` (all files).
 

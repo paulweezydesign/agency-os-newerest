@@ -4,7 +4,7 @@
 
 **Blocked by:** 20–27 (committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/github/github-client.ts`, `github-http-client.ts`, `github-client.fake.ts`, `open-pr-from-task.ts` and their tests (`github-http-client.test.ts`, `github-client.test.ts`, `open-pr-from-task.test.ts`); `src/lib/policy-gates/schemas.ts`, `effects.ts`, `policy-gate-service.ts` (only the request path) and their tests; `src/app/dashboard/policy-gates/gate-display.ts`, `gate-display.test.ts` and `testing/gate-world.ts`; any other test that asserts a stored `sow_send` payload exactly (grep, for example `src/lib/project-artifacts/artifact-service.test.ts`); comments only in `src/lib/stripe/stripe-client.ts` and `src/lib/stripe/deposit-request-repository.ts`. Do not edit docs, `CONTEXT.md` or the PR description: list every doc sentence your change makes wrong under `outside_ownership`, with file and line.
 

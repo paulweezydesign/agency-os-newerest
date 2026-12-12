@@ -44,6 +44,7 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
 - `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
+- `docs/real-integrations-status.md` — the real-services work: what is done, what is left, what waits on the owner
 - `docs/v1-release-readiness.md` — release evidence and the remaining gates
 - `docs/operator-pilot.md` — the opt-in, no-send operator pilot
 - `.scratch/agencyos-v1/issues/` — tickets

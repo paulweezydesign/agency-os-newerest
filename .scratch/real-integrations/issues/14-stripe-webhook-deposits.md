@@ -4,7 +4,7 @@
 
 **Blocked by:** 13 — Policy gate effects, 15 — Linear mirroring and webhook (builds the event ledger)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/app/api/webhooks/stripe/`, `src/lib/stripe/webhook-api.ts`, `webhook-api.test.ts`, the Stripe cases in `src/app/api/webhooks/webhook-routes.test.ts`, the deposit methods in `src/lib/projects/` and their tests, and `applyCheckoutCompleted` in `src/lib/stripe/deposit-service.ts`.
 

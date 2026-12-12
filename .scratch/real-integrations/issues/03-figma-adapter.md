@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/figma/figma-client.ts`, `figma-http-client.ts`, `figma-http-client.test.ts`, `figma-client.fake.ts`, `figma-client.test.ts`, `get-figma-client.ts`; in `src/lib/design-reviews/`: the Figma call inside `design-review-service.ts`, and `design-review-service.test.ts` and `design-reviews-api.test.ts` where they use the fake. Nothing else.
 

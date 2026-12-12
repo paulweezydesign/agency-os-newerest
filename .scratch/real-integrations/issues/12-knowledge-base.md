@@ -4,7 +4,7 @@
 
 **Blocked by:** 04 — Exa adapter
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/rag/` (all files), and the hash-embedding and in-memory knowledge base import lines in `src/mastra/agents/teammates.test.ts` and `src/mastra/tools/search-tools.test.ts`.
 

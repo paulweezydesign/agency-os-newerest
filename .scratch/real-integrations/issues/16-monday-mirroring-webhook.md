@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 08 and 15, all done
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/monday-sync/` except the client files, `src/app/api/webhooks/monday/`, `src/lib/tasks/get-task-service.ts`.
 

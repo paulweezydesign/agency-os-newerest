@@ -4,7 +4,7 @@
 
 **Blocked by:** all other packages (01–17, 19)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/integrations/no-stand-ins.test.ts`, `src/lib/demo/`, `scripts/demo.mjs`, `scripts/seed.mjs`, `package.json` (the `demo` and `seed` scripts only), `docs/adr/0010-*.md`, `docs/integrations.md`, `docs/webhook-safety.md`, `docs/architecture.md`, `docs/plan.md`, `docs/workflows.md`, `docs/runbooks.md`, `docs/release-v1.md` (the stand-in blocker line), `README.md`, `CONTEXT.md`, `.env.example`, and the dead code listed below.
 

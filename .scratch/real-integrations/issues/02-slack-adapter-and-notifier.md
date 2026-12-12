@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/slack/slack-client.ts`, `slack-http-client.ts`, `slack-http-client.test.ts`, `slack-client.fake.ts`, `get-slack-client.ts`, `get-slack-notifier.ts`, `get-slack-notifier.test.ts`, `notify.ts`, `notify.test.ts`, `wiring.test.ts` (the Slack fake's import line only), and the notifier wiring in `src/lib/projects/get-project-service.ts`. Nothing else.
 

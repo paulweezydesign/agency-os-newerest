@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/stripe/stripe-client.ts`, `stripe-http-client.ts`, `stripe-http-client.test.ts`, `stripe-signature.ts`, `stripe-signature.test.ts`, `stripe-client.fake.ts`, `get-stripe-client.ts`, and the fake's import lines in `src/lib/stripe/webhook-api.test.ts`, `src/lib/stripe/deposit-service.test.ts` and `src/app/api/webhooks/webhook-routes.test.ts`. Do not change `deposit-service.ts`, `webhook-api.ts` or any route; later packages own them.
 

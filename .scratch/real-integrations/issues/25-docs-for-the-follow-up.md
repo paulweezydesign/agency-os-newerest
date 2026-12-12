@@ -4,7 +4,7 @@
 
 **Blocked by:** 21, 22, 23 (committed); 24 runs at the same time and touches no docs
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `docs/integrations.md`, `docs/webhook-safety.md`, `docs/runbooks.md`, `docs/workflows.md`, `docs/plan.md`, `docs/bounded-agent-run-verification.md`, `CONTEXT.md`, and `README.md` only if something it says is no longer true.
 

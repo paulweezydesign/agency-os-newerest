@@ -4,7 +4,7 @@
 
 **Blocked by:** 20–25 (committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/stripe/deposit-request-repository.ts` (the transition table and the port's doc comments), `src/lib/stripe/deposit-service.ts` (comments only, unless item 1 needs more), `src/lib/stripe/testing/deposit-request-repository-contract.ts`, `src/lib/stripe/deposit-service.test.ts`, `src/lib/stripe/webhook-api.test.ts`; `src/lib/github/github-client.ts`, `src/lib/github/github-http-client.ts`, `src/lib/github/github-client.fake.ts`, `src/lib/github/get-github-client.ts`, `src/lib/github/open-pr-from-task.ts` and their tests (`github-http-client.test.ts`, `github-client.test.ts`, `open-pr-from-task.test.ts`). Do not edit docs, `CONTEXT.md` or the PR description: list every doc sentence your change makes wrong under `outside_ownership`, with file and line.
 
