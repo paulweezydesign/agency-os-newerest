@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
+import { createScriptedFetch, type ScriptedStep } from "@/lib/integrations/testing/scripted-fetch";
 import {
   createInMemoryTaskRepository,
   TRACKER_LINK_CLAIM_TTL_MS,
   TRACKER_PUSH_STALLED_AFTER_MS,
 } from "@/lib/tasks/task-repository";
 import type { Task } from "@/lib/tasks/schemas";
-import type { MondayOutboundItem } from "./map-task";
+import { mapAgencyTaskToMonday, type MondayOutboundItem } from "./map-task";
 import { MondayClientError, type MondayClient, type MondayItem } from "./monday-client";
 import { createMondayHttpClient } from "./monday-http-client";
 import { syncTaskToMonday } from "./push-task-to-monday";
@@ -576,9 +576,10 @@ describe("syncTaskToMonday sends one push at a time", () => {
     held.release();
     await first;
 
+    // The status did not change after the first push sent it, so the second leaves it out.
     expect(held.received.map((input) => [input.status, input.assignee])).toEqual([
       ["done", "alice@agency.test"],
-      ["done", "bob@agency.test"],
+      [undefined, "bob@agency.test"],
     ]);
     expect(monday.items.get(itemId)).toMatchObject({ status: "done", assignee: "bob@agency.test" });
   });
@@ -866,5 +867,229 @@ describe("syncTaskToMonday sends one push at a time", () => {
       details: expect.objectContaining({ error: "Error" }),
     });
     expect(JSON.stringify(log)).not.toContain("secret");
+  });
+});
+
+/**
+ * A linked Task whose status Monday.com took from AgencyOS in a first push.
+ * `inputs` lists what each later update sent.
+ */
+const pushedSetup = async () => {
+  const context = await linkedSetup();
+  expect((await context.sync(context.task)).status).toBe("synced");
+  context.monday.calls.length = 0;
+  const inputs: Array<Partial<MondayOutboundItem>> = [];
+  const update = context.monday.client.updateItem;
+  context.monday.client.updateItem = (id, input) => {
+    inputs.push(input);
+    return update(id, input);
+  };
+  return { ...context, inputs };
+};
+
+/** As pushedSetup, with the item then set in Monday.com to a label AgencyOS has no equivalent for (null in the double): Stuck. */
+const stuckSetup = async () => {
+  const context = await pushedSetup();
+  context.monday.items.set(context.itemId, { ...context.monday.items.get(context.itemId)!, status: null });
+  return context;
+};
+
+describe("syncTaskToMonday keeps a label AgencyOS has no equivalent for", () => {
+  it("leaves a Stuck item Stuck for an assignee-only save, sends the rest and logs success", async () => {
+    const { monday, itemId, sync, save, logs, inputs } = await stuckSetup();
+
+    const saved = await save({ assignee: "bob@agency.test", title: "Ship homepage" });
+    const result = await sync(saved);
+
+    expect(result).toEqual({ status: "synced", task: saved, mondayItemId: itemId });
+    expect(inputs).toEqual([{ title: "Ship homepage", description: "Scope", assignee: "bob@agency.test" }]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: null, title: "Ship homepage", assignee: "bob@agency.test" });
+    const [latest] = await logs();
+    expect(latest).toMatchObject({
+      outcome: "success",
+      mondayItemId: itemId,
+      message: "Updated Monday item status/assignee from AgencyOS task",
+      details: { mapped: mapAgencyTaskToMonday(saved), statusSent: false },
+    });
+  });
+
+  it("sends a status changed in AgencyOS, which replaces Stuck", async () => {
+    const { monday, itemId, sync, save, logs, inputs } = await stuckSetup();
+
+    await sync(await save({ status: "done" }));
+
+    expect(inputs.map((input) => input.status)).toEqual(["done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
+    expect((await logs())[0]?.details).not.toHaveProperty("statusSent");
+  });
+
+  it("sends the status again after it changed and changed back, even though it matches what was last sent", async () => {
+    const { monday, tasks, task, itemId, sync, save, inputs } = await pushedSetup();
+    // Someone moves the item on in Monday.com, and its webhook writes it to the Task.
+    monday.items.set(itemId, { ...monday.items.get(itemId)!, status: "done" });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" });
+
+    // A user moves the Task back to the status AgencyOS last sent.
+    await sync(await save({ status: "in_progress" }));
+
+    expect(inputs.map((input) => input.status)).toEqual(["working_on_it"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "working_on_it" });
+  });
+
+  it.each([
+    ["refused", "not_performed" as const],
+    ["may have been carried out", "unknown" as const],
+  ])("sends a status again on the next save when the push that sent it was %s", async (_label, outcome) => {
+    const { monday, itemId, sync, save, inputs } = await stuckSetup();
+    const update = monday.client.updateItem;
+    monday.client.updateItem = async (id, input) => {
+      monday.client.updateItem = update;
+      inputs.push(input);
+      throw new MondayClientError("Monday.com answered with 503.", { status: 503, outcome });
+    };
+
+    expect((await sync(await save({ status: "done" }))).status).toBe("failed");
+    expect((await sync(await save({ assignee: "bob@agency.test" }))).status).toBe("synced");
+
+    expect(inputs.map((input) => input.status)).toEqual(["done", "done"]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done", assignee: "bob@agency.test" });
+  });
+
+  it("keeps the status revision only with the finish of a push Monday.com carried out that sent the status", async () => {
+    const { monday, tasks, sync, save } = await stuckSetup();
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+    const update = monday.client.updateItem;
+    monday.client.updateItem = async () => {
+      monday.client.updateItem = update;
+      throw new MondayClientError("Monday.com answered with 503.", { status: 503, outcome: "unknown" });
+    };
+
+    await sync(await save({ status: "done" }));
+    await sync(await save({ status: "todo" }));
+    await sync(await save({ assignee: "bob@agency.test" }));
+
+    expect(finish.mock.calls.map((call) => call[5])).toEqual([undefined, expect.any(Number), undefined]);
+    expect(finish.mock.calls.every((call) => call[2] === "mondayItemId" && call[4] === undefined)).toBe(true);
+  });
+
+  it("does not send an unchanged status again for a save that gave way", async () => {
+    const { monday, itemId, sync, save } = await linkedSetup();
+    const held = holdFirst(monday, "updateItem");
+
+    const first = sync(await save({ status: "done" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ title: "Ship homepage" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received).toEqual([
+      { title: "Draft homepage", description: "Scope", status: "done", assignee: "alice@agency.test" },
+      { title: "Ship homepage", description: "Scope", assignee: "alice@agency.test" },
+    ]);
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done", title: "Ship homepage" });
+  });
+
+  it("sends the status with every create, and not again with the push for a save made while it was created", async () => {
+    const monday = createNumericMondayClient();
+    const held = holdFirst(monday, "createItem");
+    const { sync, task, tasks } = await setup(monday.client);
+    const updates: Array<Partial<MondayOutboundItem>> = [];
+    const update = monday.client.updateItem;
+    monday.client.updateItem = (id, input) => {
+      updates.push(input);
+      return update(id, input);
+    };
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "bob@agency.test" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received.map((input) => input.status)).toEqual(["working_on_it"]);
+    expect(updates).toEqual([{ title: "Draft homepage", description: "Scope", assignee: "bob@agency.test" }]);
+  });
+});
+
+describe("syncTaskToMonday keeps Stuck through the Monday.com adapter", () => {
+  const ITEM_ID = "9876543210";
+  const NEW_ITEM_ID = "9876543211";
+  const config = {
+    MONDAY_API_TOKEN: "test-token",
+    MONDAY_BOARD_ID: "1234567890",
+    MONDAY_ASSIGNEE_COLUMN_ID: "text",
+  };
+  const answer = (field: string, label: string, name = "Draft homepage", id = ITEM_ID) => ({
+    data: {
+      [field]: {
+        id,
+        name,
+        column_values: [
+          { id: "status", text: label },
+          { id: "text", text: "alice@agency.test" },
+        ],
+      },
+    },
+    account_id: 18888528,
+  });
+  const columnValuesOf = (request: { json: unknown } | undefined) =>
+    JSON.parse((request?.json as { variables: { columnValues: string } }).variables.columnValues) as unknown;
+
+  const pushTwice = async (second: ScriptedStep[]) => {
+    const scripted = createScriptedFetch([
+      // The first push sends the status.
+      { json: answer("change_multiple_column_values", "Working on it") },
+      ...second,
+    ]);
+    const monday = createMondayHttpClient(config, { fetch: scripted.fetch, sleep: async () => undefined });
+    const context = await setup(monday, { mondayItemId: ITEM_ID });
+    expect((await context.sync(context.task)).status).toBe("synced");
+    const saved = (await context.tasks.updateByTenantAndId("tenant-a", context.task.id, { title: "Ship homepage" }))!;
+    return { ...context, scripted, result: await context.sync(saved) };
+  };
+
+  it("adds no request, sends no status column, and logs success for a Stuck item", async () => {
+    const { scripted, result, logs } = await pushTwice([
+      { json: answer("change_multiple_column_values", "Stuck", "Ship homepage") },
+    ]);
+
+    expect(result).toMatchObject({ status: "synced", mondayItemId: ITEM_ID });
+    expect(scripted.remaining()).toBe(0);
+    expect(scripted.requests).toHaveLength(2);
+    expect(columnValuesOf(scripted.requests[0])).toEqual({
+      status: { label: "Working on it" },
+      text: "alice@agency.test",
+      name: "Draft homepage",
+    });
+    expect(columnValuesOf(scripted.requests[1])).toEqual({ text: "alice@agency.test", name: "Ship homepage" });
+    expect((await logs()).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("still relinks a deleted item when the push leaves the status out", async () => {
+    const { scripted, result, stored } = await pushTwice([
+      {
+        json: {
+          errors: [
+            {
+              message: "Item not found",
+              path: ["change_multiple_column_values"],
+              extensions: { code: "ResourceNotFoundException", status_code: 200 },
+            },
+          ],
+          data: { change_multiple_column_values: null },
+        },
+      },
+      { json: answer("create_item", "Working on it", "Ship homepage", NEW_ITEM_ID) },
+    ]);
+
+    expect(result).toMatchObject({ status: "synced", mondayItemId: NEW_ITEM_ID });
+    expect(scripted.remaining()).toBe(0);
+    expect(scripted.requests[2]?.body).toContain("create_item");
+    expect(columnValuesOf(scripted.requests[2])).toEqual({
+      status: { label: "Working on it" },
+      text: "alice@agency.test",
+    });
+    expect((await stored())?.mondayItemId).toBe(NEW_ITEM_ID);
   });
 });

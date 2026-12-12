@@ -5,6 +5,7 @@ import type { Task } from "@/lib/tasks/schemas";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
   TRACKER_PUSH_STALLED_AFTER_MS,
+  type ClaimedTrackerPush,
   type LinearAssigneeMatch,
   type TaskRepository,
 } from "@/lib/tasks/task-repository";
@@ -132,6 +133,22 @@ const assigneeMatch = (mapped: LinearOutboundIssue, issue: LinearIssue): LinearA
 const quoted = (assignee: string | null): string =>
   assignee === null ? "no one" : `"${sanitizeProviderText(assignee)}"`;
 
+/**
+ * What an update sends: the whole mapped Task, or all of it but the status
+ * when Linear holds the Task's status as it is now, as far as AgencyOS knows:
+ * it took it from AgencyOS, or it reported a state AgencyOS has no equivalent
+ * for while the Task's status stood there. Linear then keeps its state, so
+ * one AgencyOS has no equivalent for (canceled, backlog, triage) survives a
+ * push of another field.
+ */
+const toSend = (mapped: LinearOutboundIssue, statusMirrored: boolean): Partial<LinearOutboundIssue> =>
+  statusMirrored
+    ? { title: mapped.title, description: mapped.description, assignee: mapped.assignee }
+    : mapped;
+
+/** Said in an entry's details when the push left Linear's state as it was. */
+const statusNotSent = (statusMirrored: boolean) => (statusMirrored ? { statusSent: false } : {});
+
 type Entry = Omit<SyncLogCreateInput, "tenantId" | "taskId" | "direction">;
 
 const logFor =
@@ -140,11 +157,11 @@ const logFor =
     record(syncLogs, { tenantId: task.tenantId, taskId: task.id, direction: "outbound", ...entry });
 
 /**
- * This push holds the claim on `task`, or gave way to the push that holds it:
+ * This push holds the claim it took, or gave way to the push that holds it:
  * one taken at `heldSince` and now marked, or (null) one taken after this
  * change was saved.
  */
-type Turn = { held: true; task: Task } | { held: false; heldSince: Date | null };
+type Turn = { held: true; claimed: ClaimedTrackerPush } | { held: false; heldSince: Date | null };
 
 /**
  * The entry for an issue Linear now holds. The adapter assigns only when the
@@ -188,6 +205,16 @@ const savedEntry = (
  * so only the push holding the claim saves it, and Linear's webhook can tell
  * the echo of this push from a change without asking Linear. A push that
  * failed saves nothing.
+ *
+ * An update sends the status only when it changed since Linear last took it
+ * from AgencyOS or reported a state AgencyOS has no equivalent for, or when
+ * neither is kept: such a state, canceled for one, then lasts until the
+ * Task's status changes. A state Linear reports that AgencyOS maps keeps
+ * nothing, so the next push sends the status again. A create always sends it.
+ * A push that sent the status and that Linear carried out keeps the status
+ * revision it sent in the same write as the assignee match; a failed one
+ * keeps nothing, so the next push sends the status again, unless Linear
+ * reports a state AgencyOS has no equivalent for first.
  */
 export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
   const sync = async (task: Task): Promise<LinearSyncResult> => {
@@ -222,7 +249,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
       });
       return { status: "failed", task };
     }
-    if (turn.held) return push(linear, turn.task, token);
+    if (turn.held) return push(linear, turn.claimed, token);
 
     const { heldSince } = turn;
     if (heldSince !== null && Date.now() - heldSince.getTime() > TRACKER_PUSH_STALLED_AFTER_MS) {
@@ -248,24 +275,29 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
       token,
       now,
     });
-    if (claimed !== null) return { held: true, task: claimed };
+    if (claimed !== null) return { held: true, claimed };
     const heldSince = await deps.tasks.markTrackerPushPending(task.tenantId, task.id, "linearIssueId", now);
     if (heldSince !== null) return { held: false, heldSince };
     const retaken = await deps.tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
       token,
       now: new Date(),
     });
-    return retaken !== null ? { held: true, task: retaken } : { held: false, heldSince: null };
+    return retaken !== null ? { held: true, claimed: retaken } : { held: false, heldSince: null };
   };
 
   /**
-   * Drops this push's claim, saving `linearAssignee` in the same write when it
-   * is given. Null when another push took the claim over, or it could not be
-   * dropped and expires.
+   * Drops this push's claim, saving `linearAssignee` and `statusRevision` in
+   * the same write when they are given. Null when another push took the claim
+   * over, or it could not be dropped and expires.
    */
-  const finish = (task: Task, token: string, linearAssignee?: LinearAssigneeMatch | null) =>
+  const finish = (
+    task: Task,
+    token: string,
+    linearAssignee?: LinearAssigneeMatch | null,
+    statusRevision?: number,
+  ) =>
     deps.tasks
-      .finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, linearAssignee)
+      .finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, linearAssignee, statusRevision)
       .catch(() => null);
 
   /**
@@ -274,19 +306,23 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
    * entry is written, which can post to Slack: the sooner it reads the Task,
    * the less time Linear's report of this push has to set the Task back first.
    */
-  const push = async (linear: LinearClient, task: Task, token: string): Promise<LinearSyncResult> => {
+  const push = async (
+    linear: LinearClient,
+    { task, statusRevision, statusMirrored }: ClaimedTrackerPush,
+    token: string,
+  ): Promise<LinearSyncResult> => {
     const log = logFor(deps.syncLogs, task);
     const mapped = mapAgencyTaskToLinear(task);
     const issueId = linkedIssueId(task);
-    if (issueId === null) return createAndLink(linear, task, mapped, token, null);
+    if (issueId === null) return createAndLink(linear, task, mapped, token, null, statusRevision);
 
     let issue: LinearIssue;
     try {
-      issue = await linear.updateIssue(issueId, mapped);
+      issue = await linear.updateIssue(issueId, toSend(mapped, statusMirrored));
     } catch (error) {
       if (findIntegrationError(error) instanceof LinearIssueNotFoundError) {
         // The linked issue was deleted in Linear: mirror the Task to a new issue.
-        return createAndLink(linear, task, mapped, token, issueId);
+        return createAndLink(linear, task, mapped, token, issueId, statusRevision);
       }
       const finished = await finish(task, token);
       // A save that gave way to this push still gets its own attempt.
@@ -295,18 +331,24 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
         linearIssueId: issueId,
         outcome: "error",
         message: `Could not update the Linear issue: ${failureMessage(error)}`,
-        details: { ...failureDetails(error), mapped },
+        details: { ...failureDetails(error), mapped, ...statusNotSent(statusMirrored) },
       });
       return next ?? { status: "failed", task };
     }
 
-    const finished = await finish(task, token, assigneeMatch(mapped, issue));
+    const finished = await finish(
+      task,
+      token,
+      assigneeMatch(mapped, issue),
+      statusMirrored ? undefined : statusRevision,
+    );
     // A save that gave way to this push is sent on even when the Task now
     // matches what this push sent: the issue may have changed in Linear since.
     const next = finished?.pending ? sync(finished.task) : null;
     await log(
       savedEntry(issue, mapped, "Updated Linear issue status/assignee from AgencyOS task", {
         mapped,
+        ...statusNotSent(statusMirrored),
       }),
     );
     return next ?? { status: "synced", task, linearIssueId: issue.id };
@@ -318,6 +360,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
     mapped: LinearOutboundIssue,
     token: string,
     replaced: string | null,
+    statusRevision: number,
   ): Promise<LinearSyncResult> => {
     const log = logFor(deps.syncLogs, task);
 
@@ -352,6 +395,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
         token,
         linearIssueId,
         assigneeMatch(mapped, issue),
+        statusRevision,
       )
       .catch(() => null);
     if (linked === null) {

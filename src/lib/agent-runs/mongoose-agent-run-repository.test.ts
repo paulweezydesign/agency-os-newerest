@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { syncTaskToLinear } from "@/lib/linear/push-task-to-linear";
+import { createInMemorySyncLogRepository } from "@/lib/linear/sync-log-repository";
+import { createUuidLinearClient } from "@/lib/linear/testing/uuid-linear-client";
 import { getProjectModel } from "@/lib/projects/project-model";
+import { createMongooseTaskRepository } from "@/lib/tasks/mongoose-task-repository";
 import { getTaskModel } from "@/lib/tasks/task-model";
 import { getProjectArtifactModel } from "@/lib/project-artifacts/artifact-model";
 import { getAgentActionLogModel } from "@/lib/agent-action-logs/agent-action-log-model";
@@ -118,6 +122,43 @@ describe.skipIf(!enabled)("AgentRun Mongo transactions (opt-in replica set)", ()
     await repository.complete(run, brief);
     await repository.markUncertain(run);
     expect((await repository.inspect(run))!.state).toBe("completed");
+  });
+  it("moves the Task's status revision when it completes, so a push creating the Task's Linear issue meanwhile still sends done", async () => {
+    await repository.admit(run);
+    const taskId = (await repository.createTask(run, task)).taskId!;
+    const tasks = createMongooseTaskRepository();
+    const linear = createUuidLinearClient();
+    const createIssue = linear.client.createIssue;
+    let entered = () => undefined as void;
+    let release = () => undefined as void;
+    const creating = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    linear.client.createIssue = async (input) => {
+      entered();
+      await held;
+      return createIssue(input);
+    };
+    const push = syncTaskToLinear({ tasks, syncLogs: createInMemorySyncLogRepository(), getLinear: () => linear.client });
+
+    // A save that changes nothing pushes the Task, and the push creates its issue.
+    const pushed = push((await tasks.updateByTenantAndId(tenantId, taskId, {}))!);
+    await creating;
+    const completed = await repository.complete(run, brief);
+    release();
+    await pushed;
+    const issueId = (await tasks.getByTenantAndId(tenantId, taskId))!.linearIssueId!;
+    const afterLink = linear.issues.get(issueId)?.status;
+    await push((await tasks.updateByTenantAndId(tenantId, taskId, { assignee: "alice@agency.test" }))!);
+
+    expect(completed.state).toBe("completed");
+    expect({ afterLink, afterLaterSave: linear.issues.get(issueId)?.status }).toEqual({
+      afterLink: "completed",
+      afterLaterSave: "completed",
+    });
   });
   it("rejects a changed or tracker-bound Task before artifact commit", async () => {
     await repository.admit(run);

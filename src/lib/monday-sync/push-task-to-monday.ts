@@ -4,6 +4,7 @@ import type { Task } from "@/lib/tasks/schemas";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
   TRACKER_PUSH_STALLED_AFTER_MS,
+  type ClaimedTrackerPush,
   type TaskRepository,
 } from "@/lib/tasks/task-repository";
 import { mapAgencyTaskToMonday, type MondayOutboundItem } from "./map-task";
@@ -129,6 +130,22 @@ const sameItem = (left: MondayOutboundItem, right: MondayOutboundItem): boolean 
   left.status === right.status &&
   left.assignee === right.assignee;
 
+/**
+ * What an update sends: the whole mapped Task, or all of it but the status
+ * when Monday.com holds the Task's status as it is now, as far as AgencyOS
+ * knows: it took it from AgencyOS, or it reported a label AgencyOS has no
+ * equivalent for while the Task's status stood there. Monday.com then keeps
+ * its label, so one AgencyOS has no equivalent for (such as Stuck) survives a
+ * push of another field.
+ */
+const toSend = (mapped: MondayOutboundItem, statusMirrored: boolean): Partial<MondayOutboundItem> =>
+  statusMirrored
+    ? { title: mapped.title, description: mapped.description, assignee: mapped.assignee }
+    : mapped;
+
+/** Said in an entry's details when the push left Monday.com's label as it was. */
+const statusNotSent = (statusMirrored: boolean) => (statusMirrored ? { statusSent: false } : {});
+
 type Entry = Omit<SyncLogCreateInput, "tenantId" | "taskId" | "direction">;
 
 const logFor =
@@ -137,11 +154,11 @@ const logFor =
     record(syncLogs, { tenantId: task.tenantId, taskId: task.id, direction: "outbound", ...entry });
 
 /**
- * This push holds the claim on `task`, or gave way to the push that holds it:
+ * This push holds the claim it took, or gave way to the push that holds it:
  * one taken at `heldSince` and now marked, or (null) one taken after this
  * change was saved.
  */
-type Turn = { held: true; task: Task } | { held: false; heldSince: Date | null };
+type Turn = { held: true; claimed: ClaimedTrackerPush } | { held: false; heldSince: Date | null };
 
 /**
  * Mirrors a saved Task's status and assignee (and its AgencyOS-owned title and
@@ -159,6 +176,17 @@ type Turn = { held: true; task: Task } | { held: false; heldSince: Date | null }
  * webhook sets no mark and finds no Task before its item is linked, so a
  * change Monday.com reported never by itself makes a push to Monday.com. An
  * item is created only under the claim, so two pushes cannot both create one.
+ *
+ * An update sends the status only when it changed since Monday.com last took
+ * it from AgencyOS or reported a label AgencyOS has no equivalent for, or when
+ * neither is kept: such a label, Stuck for one, then lasts until the Task's
+ * status changes. A label Monday.com reports that AgencyOS maps keeps
+ * nothing, so the next push sends the status again. A create always sends it.
+ * A push that sent the status and that Monday.com carried out keeps the
+ * status revision it sent in the same storage write that drops its claim or
+ * links the item; a failed one keeps nothing, so the next push sends the
+ * status again, unless Monday.com reports a label AgencyOS has no equivalent
+ * for first.
  */
 export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
   const sync = async (task: Task): Promise<MondaySyncResult> => {
@@ -193,7 +221,7 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
       });
       return { status: "failed", task };
     }
-    if (turn.held) return push(monday, turn.task, token);
+    if (turn.held) return push(monday, turn.claimed, token);
 
     const { heldSince } = turn;
     if (heldSince !== null && Date.now() - heldSince.getTime() > TRACKER_PUSH_STALLED_AFTER_MS) {
@@ -219,19 +247,25 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
       token,
       now,
     });
-    if (claimed !== null) return { held: true, task: claimed };
+    if (claimed !== null) return { held: true, claimed };
     const heldSince = await deps.tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now);
     if (heldSince !== null) return { held: false, heldSince };
     const retaken = await deps.tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
       token,
       now: new Date(),
     });
-    return retaken !== null ? { held: true, task: retaken } : { held: false, heldSince: null };
+    return retaken !== null ? { held: true, claimed: retaken } : { held: false, heldSince: null };
   };
 
-  /** Drops this push's claim. Null when another push took it over, or it could not be dropped and expires. */
-  const finish = (task: Task, token: string) =>
-    deps.tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", token).catch(() => null);
+  /**
+   * Drops this push's claim, saving `statusRevision` in the same write when it
+   * is given. Null when another push took it over, or it could not be dropped
+   * and expires.
+   */
+  const finish = (task: Task, token: string, statusRevision?: number) =>
+    deps.tasks
+      .finishTrackerPush(task.tenantId, task.id, "mondayItemId", token, undefined, statusRevision)
+      .catch(() => null);
 
   /**
    * Sends the Task as this push claimed it: an update when it is linked,
@@ -240,19 +274,23 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
    * the less time Monday.com's report of this push has to set the Task back
    * first.
    */
-  const push = async (monday: MondayClient, task: Task, token: string): Promise<MondaySyncResult> => {
+  const push = async (
+    monday: MondayClient,
+    { task, statusRevision, statusMirrored }: ClaimedTrackerPush,
+    token: string,
+  ): Promise<MondaySyncResult> => {
     const log = logFor(deps.syncLogs, task);
     const mapped = mapAgencyTaskToMonday(task);
     const itemId = linkedItemId(task);
-    if (itemId === null) return createAndLink(monday, task, mapped, token, null);
+    if (itemId === null) return createAndLink(monday, task, mapped, token, null, statusRevision);
 
     let item: MondayItem;
     try {
-      item = await monday.updateItem(itemId, mapped);
+      item = await monday.updateItem(itemId, toSend(mapped, statusMirrored));
     } catch (error) {
       if (isDeletedItem(error)) {
         // The linked item was deleted in Monday.com: mirror the Task to a new item.
-        return createAndLink(monday, task, mapped, token, itemId);
+        return createAndLink(monday, task, mapped, token, itemId, statusRevision);
       }
       const finished = await finish(task, token);
       // A save that gave way to this push still gets its own attempt.
@@ -261,12 +299,12 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
         mondayItemId: itemId,
         outcome: "error",
         message: `Could not update the Monday.com item: ${failureMessage(error)}`,
-        details: { ...failureDetails(error), mapped },
+        details: { ...failureDetails(error), mapped, ...statusNotSent(statusMirrored) },
       });
       return next ?? { status: "failed", task };
     }
 
-    const finished = await finish(task, token);
+    const finished = await finish(task, token, statusMirrored ? undefined : statusRevision);
     // A save that gave way to this push is sent on even when the Task now
     // matches what this push sent: the item may have changed in Monday.com since.
     const next = finished?.pending ? sync(finished.task) : null;
@@ -274,7 +312,7 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
       mondayItemId: item.id,
       outcome: "success",
       message: "Updated Monday item status/assignee from AgencyOS task",
-      details: { mapped },
+      details: { mapped, ...statusNotSent(statusMirrored) },
     });
     return next ?? { status: "synced", task, mondayItemId: item.id };
   };
@@ -285,6 +323,7 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
     mapped: MondayOutboundItem,
     token: string,
     replaced: string | null,
+    statusRevision: number,
   ): Promise<MondaySyncResult> => {
     const log = logFor(deps.syncLogs, task);
 
@@ -312,7 +351,7 @@ export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
 
     const mondayItemId = item.id;
     const linked = await deps.tasks
-      .completeTrackerLink(task.tenantId, task.id, "mondayItemId", token, mondayItemId)
+      .completeTrackerLink(task.tenantId, task.id, "mondayItemId", token, mondayItemId, undefined, statusRevision)
       .catch(() => null);
     if (linked === null) {
       await log({

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TaskRepository } from "@/lib/tasks/task-repository";
+import type { Task } from "@/lib/tasks/schemas";
+import type { TaskRepository, TrackerLinkField } from "@/lib/tasks/task-repository";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { applyMondayWebhook, MondayItemReadDeferredError } from "./apply-monday-webhook";
 import { mondayFieldChange } from "./map-task";
@@ -435,5 +436,173 @@ describe("applyMondayWebhook", () => {
 
     expect(again.outcome).toBe("unchanged");
     expect(await logs()).toHaveLength(1);
+  });
+});
+
+/** Takes and drops a push's claim on the Task: would that push leave the status out? */
+const statusMirrored = async (tasks: TaskRepository, task: Task, field: TrackerLinkField) => {
+  const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, field, { token: field, now: new Date() });
+  await tasks.finishTrackerPush(task.tenantId, task.id, field, field);
+  return claimed?.statusMirrored;
+};
+
+describe("applyMondayWebhook and the status Monday.com holds", () => {
+  it("keeps nothing for Monday.com or Linear from a status it applies, so the next push to Monday.com sends it again", async () => {
+    const { tasks, task, apply } = await setup({ linearIssueId: "lin-1" }, withStatus("Working on it"));
+    const update = vi.spyOn(tasks, "updateByTenantAndId");
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+
+    const result = await apply(statusChangeEvent({ label: "Working on it" }));
+
+    expect(result).toMatchObject({ outcome: "success", patch: { status: "in_progress" } });
+    expect(update).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, { status: "in_progress" });
+    expect(hold).not.toHaveBeenCalled();
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(false);
+    expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(false);
+  });
+
+  it.each([
+    { label: "Stuck", item: withStatus("Stuck") },
+    { label: "a cleared label", item: withStatus(null) },
+  ])("holds $label for Monday.com, changing no Task field, and logs the conflict once", async ({ item }) => {
+    const { tasks, task, apply, stored, logs } = await setup({ linearIssueId: "lin-1" }, item);
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+
+    const result = await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    expect(hold).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "mondayItemId", {
+      status: "todo",
+      statusRevision: 0,
+      keptRevision: null,
+    });
+    await expect(hold.mock.results[0]!.value).resolves.toBe(true);
+    expect(await stored()).toEqual(task);
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "conflict", direction: "inbound" })]);
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(true);
+    expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(false);
+  });
+
+  it("holds Stuck reported after AgencyOS changed the status Monday.com has not taken yet", async () => {
+    const { tasks, task, apply, stored } = await setup({}, withStatus("Stuck", { assignee: "bob@agency.test" }));
+    // Monday.com took the Task's status; AgencyOS has changed it since, and that push failed.
+    const pushed = await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "push", now: new Date() });
+    await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "push", undefined, pushed!.statusRevision);
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" });
+
+    const assignee = await apply(columnChangeEvent({ columnId: "text", columnType: "text" }), (await stored())!);
+    const afterAssignee = await statusMirrored(tasks, task, "mondayItemId");
+    const stuck = await apply(statusChangeEvent({ label: "Stuck" }), (await stored())!);
+
+    expect(assignee).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(afterAssignee).toBe(false);
+    expect(stuck).toMatchObject({ outcome: "conflict", patch: {} });
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(true);
+    expect(await stored()).toMatchObject({ status: "done", assignee: "bob@agency.test" });
+  });
+
+  it.each([
+    { label: "changes", statuses: ["done"] as const },
+    { label: "changes and changes back", statuses: ["done", "todo"] as const },
+  ])("holds nothing when the Task's status $label while the item is read", async ({ statuses }) => {
+    const { tasks, task, apply, readItem, logs } = await setup({}, withStatus("Stuck"));
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+    readItem.mockImplementationOnce(async () => {
+      for (const status of statuses) await tasks.updateByTenantAndId("tenant-a", task.id, { status });
+      return withStatus("Stuck");
+    });
+
+    const result = await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    await expect(hold.mock.results[0]!.value).resolves.toBe(false);
+    expect(await logs()).toHaveLength(1);
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(false);
+  });
+
+  it("holds nothing when a push to Monday.com finishes while the item is read, so the next push sends the status", async () => {
+    const { tasks, task, apply, readItem, logs } = await setup({}, withStatus("Stuck"));
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+    // A push of the status the Task had before AgencyOS changed it is under way.
+    const older = await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "older", now: new Date() });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" });
+    // The item reads Stuck; the push then lands over it and finishes before the read answers.
+    readItem.mockImplementationOnce(async () => {
+      await tasks.finishTrackerPush("tenant-a", task.id, "mondayItemId", "older", undefined, older!.statusRevision);
+      return withStatus("Stuck");
+    });
+
+    const result = await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    await expect(hold.mock.results[0]!.value).resolves.toBe(false);
+    expect(await logs()).toHaveLength(1);
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(false);
+  });
+
+  it("holds through an assignee saved while the item is read", async () => {
+    const { tasks, task, apply, readItem } = await setup({}, withStatus("Stuck"));
+    readItem.mockImplementationOnce(async () => {
+      await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "bob@agency.test" });
+      return withStatus("Stuck");
+    });
+
+    await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(true);
+  });
+
+  it.each([
+    { label: "an assignee change", payload: columnChangeEvent({ columnId: "text", columnType: "text" }) },
+    { label: "a title change", payload: columnChangeEvent({ columnId: "name", columnType: "name" }) },
+  ])("reads no status revision and holds nothing for $label", async ({ payload }) => {
+    const { tasks, apply } = await setup({}, withStatus("Stuck", { assignee: "bob@agency.test", title: "Renamed" }));
+    const read = vi.spyOn(tasks, "getStatusRevision");
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+
+    await apply(payload);
+
+    expect(read).not.toHaveBeenCalled();
+    expect(hold).not.toHaveBeenCalled();
+  });
+
+  it("reads the status revision before the item", async () => {
+    const { tasks, apply, readItem } = await setup({}, withStatus("Stuck"));
+    const read = vi.spyOn(tasks, "getStatusRevision");
+
+    await apply(statusChangeEvent({ label: "Stuck" }));
+
+    expect(read.mock.invocationCallOrder[0]).toBeLessThan(readItem.mock.invocationCallOrder[0]!);
+  });
+
+  it.each(["getStatusRevision", "holdTrackerStatus"] as const)(
+    "fails the event with nothing logged when %s fails, and the retry holds and logs once",
+    async (method) => {
+      const { tasks, task, apply, readItem, stored, logs } = await setup({}, withStatus("Stuck"));
+      const failure = new Error("Synthetic storage unavailable");
+      vi.spyOn(tasks, method).mockRejectedValueOnce(failure);
+
+      await expect(apply(statusChangeEvent({ label: "Stuck" }))).rejects.toBe(failure);
+      expect(readItem).toHaveBeenCalledTimes(method === "getStatusRevision" ? 0 : 1);
+      expect(await stored()).toEqual(task);
+      expect(await logs()).toEqual([]);
+
+      const retried = await apply(statusChangeEvent({ label: "Stuck" }));
+
+      expect(retried).toMatchObject({ outcome: "conflict", patch: {} });
+      expect(await logs()).toHaveLength(1);
+      expect(await statusMirrored(tasks, task, "mondayItemId")).toBe(true);
+    },
+  );
+
+  it("holds nothing for an item whose Task is gone, and logs the conflict as before", async () => {
+    const { tasks, task, apply, logs } = await setup({}, withStatus("Stuck"));
+    const hold = vi.spyOn(tasks, "holdTrackerStatus");
+
+    const result = await apply(statusChangeEvent({ label: "Stuck" }), { ...task, id: "deleted-task" });
+
+    expect(result).toMatchObject({ outcome: "conflict", patch: {} });
+    expect(hold).not.toHaveBeenCalled();
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "conflict", taskId: "deleted-task" })]);
   });
 });

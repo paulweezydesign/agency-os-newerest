@@ -66,6 +66,8 @@ type InboundChange = {
   rejectedFields: Array<"title" | "description">;
   conflicts: string[];
   details: Record<string, unknown>;
+  /** The item's label is blank or one AgencyOS has no equivalent for, such as Stuck. */
+  unmappedStatus: boolean;
 };
 
 const list = (items: string[]): string => items.join(" and ");
@@ -82,7 +84,13 @@ const sameText = (left: string | null, right: string | null): boolean =>
 const readChange = async (
   { event, change, task, readItem }: ApplyMondayWebhookDeps,
 ): Promise<InboundChange> => {
-  const result: InboundChange = { patch: {}, rejectedFields: [], conflicts: [], details: {} };
+  const result: InboundChange = {
+    patch: {},
+    rejectedFields: [],
+    conflicts: [],
+    details: {},
+    unmappedStatus: false,
+  };
 
   const item = await readItem(event.pulseId);
   switch (change.field) {
@@ -90,6 +98,7 @@ const readChange = async (
       const label = item.statusLabel === null ? null : sanitizeProviderText(item.statusLabel);
       result.details.mondayStatusLabel = label;
       if (item.status === null) {
+        result.unmappedStatus = true;
         result.conflicts.push(
           `Monday.com status "${label ?? ""}" has no AgencyOS equivalent, so the Task status was left as it is`,
         );
@@ -134,8 +143,15 @@ const readChange = async (
 
 /**
  * Applies one Monday.com item event to its Task through the repository, never
- * the Task service, so the change is not mirrored back to Monday.com. Safe to
- * repeat: a field AgencyOS already holds is left out of the patch. Throws
+ * the Task service, so the change is not mirrored back to Monday.com. A status
+ * it applies keeps nothing for Monday.com: the item can have changed again
+ * before its read answered, so the next push to Monday.com sends the Task's
+ * status again. A label AgencyOS has no equivalent for (such as Stuck, or a
+ * blank one) is logged as a conflict and held for Monday.com while the Task's
+ * status is still the one read before the item and no push to Monday.com has
+ * finished since, so later pushes to Monday.com leave that label as it is
+ * until the Task's status changes. Safe to repeat: a
+ * field AgencyOS already holds is left out of the patch. Throws
  * MondayItemReadDeferredError when the item could not be read for now. Once
  * the Task holds a change, the result is returned even when its sync log
  * entry could not be written; a non-empty `patch` says the Task was changed.
@@ -151,6 +167,11 @@ export const applyMondayWebhook = async (
     direction: "inbound" as const,
   };
 
+  // Read before the item, so the hold below is refused when the Task's status
+  // changes while the item is read, even to and back, or a push to Monday.com
+  // finishes meanwhile: it may have landed after the read.
+  const seen =
+    change.field === "status" ? await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId") : null;
   let inbound: InboundChange;
   try {
     inbound = await readChange(deps);
@@ -180,6 +201,12 @@ export const applyMondayWebhook = async (
 
   const conflicts = [...inbound.conflicts];
   let applied = Object.keys(inbound.patch);
+  // Held before the conflict is logged, so a hold that cannot be written fails
+  // the event with nothing logged, and Monday.com's retry holds the label and
+  // logs the conflict once.
+  if (inbound.unmappedStatus && seen !== null) {
+    await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", seen);
+  }
   // The patch holds only the field this event changed, so an update racing
   // with this one on another field keeps its value.
   if (applied.length > 0) {
