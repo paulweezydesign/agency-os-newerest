@@ -4,7 +4,7 @@
 
 **Blocked by:** 20–27 (committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/linear/apply-linear-webhook.ts`, `src/lib/monday-sync/apply-monday-webhook.ts`, `src/lib/linear/linear-webhook-api.ts`, `src/lib/monday-sync/monday-webhook-api.ts` and their four test files (`apply-linear-webhook.test.ts`, `apply-monday-webhook.test.ts`, `linear-webhook-api.test.ts`, `monday-webhook-api.test.ts`); comments only in `src/lib/webhooks/webhook-event-repository.ts` and `src/lib/tasks/mirror-task.ts`. Do not edit docs, `CONTEXT.md` or the PR description: list every doc sentence your change makes wrong under `outside_ownership`, with file and line.
 

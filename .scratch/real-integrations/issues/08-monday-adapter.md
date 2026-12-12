@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/monday-sync/monday-client.ts`, `monday-http-client.ts`, `monday-http-client.test.ts`, `monday-client.fake.ts`, `get-monday-client.ts`, and the fake's import lines in `src/lib/monday-sync/push-task-to-monday.test.ts` and `with-monday-task-sync.test.ts`. Also the single import line in `get-monday-runtime.ts` that names the in-memory client: point it at the new `.fake` file so the tree still compiles. That is a stop-gap; the mirroring package replaces it with the real factory. Change nothing else in the runtime, sync log, webhook or mapping files.
 

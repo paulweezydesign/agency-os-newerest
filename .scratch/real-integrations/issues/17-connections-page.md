@@ -4,7 +4,7 @@
 
 **Blocked by:** every adapter (01–08, 12)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/app/dashboard/connections/`, `src/app/api/integrations/`, `src/lib/integrations/connection-checks.ts` and its test, the dashboard navigation link to the new page, and `src/lib/design-reviews/design-reviews-api.ts` with its test (one change, below).
 

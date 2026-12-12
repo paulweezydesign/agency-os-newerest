@@ -33,12 +33,18 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run build` — lint, typecheck, tests, then the production build
 - `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
 
+## Checks on GitHub
+
+- **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
+- **CodeQL** (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
+
 ## Docs
 
 - `CONTEXT.md` — domain glossary
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
 - `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
+- `docs/real-integrations-status.md` — the real-services work: what is done, what is left, what waits on the owner
 - `docs/v1-release-readiness.md` — release evidence and the remaining gates
 - `docs/operator-pilot.md` — the opt-in, no-send operator pilot
 - `.scratch/agencyos-v1/issues/` — tickets

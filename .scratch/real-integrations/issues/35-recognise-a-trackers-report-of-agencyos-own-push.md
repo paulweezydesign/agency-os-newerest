@@ -2,9 +2,9 @@
 
 **What to build:** Stop a tracker's webhook event for a change AgencyOS itself pushed from being applied to the Task as if someone had made that change in the tracker. Found while building ticket 30, by its implementer and reviewer.
 
-**Blocked by:** 30
+**Blocked by:** 30, and 31 (same push and apply functions)
 
-**Status:** needs-triage
+**Status:** ready-for-agent (option 2 chosen by the owner, December 11; build after ticket 31 lands, which changes the same files)
 
 **The defect.** Every push to Linear or Monday.com comes back as a webhook event. The inbound path applies each field that changed in the tracker and differs from the Task, so it cannot tell its own echo from a real change. Usually the echo matches the Task and changes nothing. It does not when the Task has moved on:
 1. **Lost save (narrow).** A save S is stored while a push N is running, and S's push gives way to N (ticket 30). If N's echo is applied after S was stored but before the next push reads the Task, the echo writes N's values over S. The next push then sends N's values again, and the Task and the tracker both keep the older value. The window runs from the tracker applying N until the next push reads the Task: the time the tracker's answer takes to arrive plus two storage round trips (finish, then the next claim). The echo has to be sent, delivered, verified, recorded and applied in that time, so it is unlikely, but nothing detects it. The ticket 30 stress check proved it with a deterministic test (`/tmp/claude-0/s/001571369537/scratchpad/s30/src/echo-window.test.ts` while the session's scratch directory lasts).
@@ -20,3 +20,20 @@
 **Recommendation:** 1 if the owner can give AgencyOS its own accounts, otherwise 2. Either is a change to both inbound apply functions, the verify functions and the stored Task, with live checks against both providers.
 
 **Also to check live (from ticket 30):** the function's maximum duration on the deployment, since a push stopped part-way holds the Task's pushes to that tracker back for 5 minutes, and a push to Linear can take about three minutes while Linear is failing.
+
+**Decided: option 2, by version.** The owner chose it on December 11: recognise the tracker's echo by the record's `updatedAt` from each push, and hold events while a push of that Task is live. No dedicated AgencyOS accounts.
+
+**Design.**
+1. **Stored per tracker, out of the Task type**, like ticket 31's revisions: the tracker's own `updatedAt` for the newest state of the record AgencyOS knows (`linearSeenAt`, `mondaySeenAt`, stored as dates so they compare by time). A push writes it from the provider's answer to its create or update, in the same storage write that finishes or links the push, only as the claim holder and only after the tracker carried out the call. An applied event writes it from the event's own version in the same write that applies the change. It only ever moves forward. Absent means unknown: events are applied as today.
+2. **Hold while a push is live.** When an event arrives while the Task's claim for that tracker is live (ticket 30's claim, not expired), the route does not apply it: it releases the ledger claim and answers 503, as it already does when Linear cannot be asked about the assignee or Monday.com's item read fails, so the tracker resends it once the push is done. Check each provider's resend schedule in its documentation and say what happens to an event whose resends all fall inside live pushes.
+3. **Ignore what is not newer.** An event whose version is not newer than the stored one describes a state AgencyOS already pushed or applied, or an older one: it changes nothing, writes nothing, and answers 200 as an ignored event. Decide whether it gets a sync-log entry and say why. The check and the write are one compare-and-set, so an event that loses a race to a newer push or event is ignored too.
+4. **Versions per provider, from the documentation.** Linear: the issue's `updatedAt` in the `issueCreate` and `issueUpdate` answers (add it to the selections), and the webhook payload's `data.updatedAt`. Monday.com: the item's `updated_at` in the `create_item` and `change_multiple_column_values` answers, and in the items query the webhook path already makes (its body is not signed, so its `changedAt` is not used). Confirm that a column change moves the item's `updated_at` and its precision; if Monday.com cannot give a comparable version, stop and report rather than guess.
+5. **With ticket 31:** a tracker-only status in an event that is not newer is not kept (the event is ignored as a whole). Keep 31's rule that a mapped report keeps no revision, and say whether the version check makes it safe to change.
+
+**Also for ticket 31's kept statuses:** 31c's stress check found two narrow races where a kept tracker-only report hides an older push that landed while the report was handled (ticket 31, "Left open"). Compare versions for holds too: keep such a report only while its version is newer than the stored one. A push whose answer was lost stores no version, so say whether that variant remains.
+
+**What it closes:** defects 1, 2 and 3 above. Defect 4 stays (an event for a record whose link is not saved yet finds no Task, so nothing knows a push is live).
+
+**Tests.** Both push suites: the answer's version is stored by the claim holder only, never after a failed or unknown call. Both apply suites: an echo of AgencyOS's own push is ignored; a newer change is applied and moves the stored version; an older retry is ignored; an event during a live push answers 503 and releases the ledger claim, and its resend after the push is ignored or applied by version. The repository contract on both repositories (MongoDB through the wrapper). The ticket 30 stress check's echo-window test (lost save) now keeps the save. Ticket 30's, 31's and 32's seeded interleaving tests keep passing, with versions modelled per tracker; add a guarantee that no echo of an AgencyOS push is ever applied over a later save.
+
+**Docs (coordinator):** the first known gap in `docs/webhook-safety.md` (no version watermark), the Linear and Monday.com sections of `docs/integrations.md`, the 503 answers in `docs/webhook-safety.md`, and new live checks: Linear's `data.updatedAt` in a real delivery equals the `issueUpdate` answer for AgencyOS's own push; Monday.com's `updated_at` moves on a column change, at what precision.

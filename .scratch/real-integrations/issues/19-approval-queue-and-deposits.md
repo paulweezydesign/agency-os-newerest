@@ -4,7 +4,7 @@
 
 **Blocked by:** 13 — Policy gate effects
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/app/dashboard/policy-gates/` (all files), and the Deposit display on the Project pages (`src/app/dashboard/projects/[projectId]/` and, if the Client should see it, `src/app/(portal)/portal/projects/[projectId]/`).
 

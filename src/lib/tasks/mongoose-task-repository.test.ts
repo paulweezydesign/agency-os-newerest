@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMongooseTaskRepository } from "./mongoose-task-repository";
 import { getTaskModel } from "./task-model";
 import { registerTaskRepositoryContract } from "./testing/task-repository-contract";
@@ -21,6 +21,22 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     await getTaskModel().deleteMany({ tenantId: { $regex: `^${tenantPrefix}` } });
     await mongoose.disconnect();
   });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Linked to a record in each tracker, as a Task is when a tracker reports its status.
+  const newTask = (tasks: ReturnType<typeof createMongooseTaskRepository>) =>
+    tasks.create({
+      tenantId: `${tenantPrefix}${randomUUID()}`,
+      projectId: "project-synthetic",
+      title: "Draft homepage",
+      description: "Agency scope",
+      status: "todo",
+      assignee: null,
+      mondayItemId: `item-${randomUUID()}`,
+      linearIssueId: `issue-${randomUUID()}`,
+    });
 
   registerTaskRepositoryContract(createMongooseTaskRepository, {
     tenantPrefix,
@@ -87,5 +103,190 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     expect(stored?.updatedAt).toEqual(new Date(task.updatedAt));
     expect(withoutUser).toBeNull();
     expect(withoutName).toBeNull();
+  });
+
+  it("stores the status revisions beside the Task, reads a Task stored without them as revision 0, and keeps updatedAt", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    const raw = () => getTaskModel().collection.findOne({ _id });
+    const before = await raw();
+
+    const first = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now: new Date() });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "a", undefined, first!.statusRevision);
+    const kept = await raw();
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo", title: "Ship homepage" });
+    const sameStatus = await raw();
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" });
+    const changed = await raw();
+
+    expect(before).not.toHaveProperty("statusRevision");
+    expect(first).toMatchObject({ statusRevision: 0, statusMirrored: false });
+    expect(kept).toMatchObject({ mondayStatusRevision: 0, updatedAt: new Date(task.updatedAt) });
+    expect(kept).not.toHaveProperty("linearStatusRevision");
+    expect(sameStatus).not.toHaveProperty("statusRevision");
+    expect(changed).toMatchObject({ statusRevision: 1, status: "done", mondayStatusRevision: 0 });
+  });
+
+  it("saves a status in one write that keeps no tracker's revision, leaves an absent revision absent when the status stays, and stores values as given", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    const raw = () => getTaskModel().collection.findOne({ _id });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Values an update pipeline would otherwise read as a field path or a variable.
+    const unchanged = await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo", assignee: "$status" });
+    const afterUnchanged = await raw();
+    const changed = await tasks.updateByTenantAndId(task.tenantId, task.id, {
+      status: "done",
+      assignee: "$$REMOVE",
+      title: undefined,
+    });
+    const afterChanged = await raw();
+
+    expect(unchanged).toMatchObject({ status: "todo", assignee: "$status" });
+    expect(afterUnchanged).toMatchObject({ status: "todo", assignee: "$status", title: "Draft homepage" });
+    expect(afterUnchanged).not.toHaveProperty("statusRevision");
+    expect(afterUnchanged?.updatedAt.getTime()).toBeGreaterThan(new Date(task.updatedAt).getTime());
+    expect(changed).toMatchObject({ status: "done", assignee: "$$REMOVE", title: "Draft homepage" });
+    expect(afterChanged).toMatchObject({ status: "done", statusRevision: 1 });
+    expect(afterChanged).not.toHaveProperty("linearStatusRevision");
+    expect(afterChanged).not.toHaveProperty("mondayStatusRevision");
+  });
+
+  it("holds in one write that sets only the tracker's kept revision, with updatedAt as it was, for a Task stored without a revision", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    const raw = () => getTaskModel().collection.findOne({ _id });
+    const before = await raw();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const updateOne = vi.spyOn(getTaskModel(), "updateOne");
+
+    const seen = await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId");
+    const held = await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", task.mondayItemId!, seen!);
+    const afterHold = await raw();
+    const refused = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, {
+      status: "done",
+      statusRevision: 0,
+      keptRevision: null,
+    });
+    const afterRefused = await raw();
+
+    expect(before).not.toHaveProperty("statusRevision");
+    expect(seen).toEqual({ status: "todo", statusRevision: 0, keptRevision: null });
+    expect(held).toBe(true);
+    expect(refused).toBe(false);
+    expect(updateOne).toHaveBeenCalledTimes(2);
+    expect(afterHold).toEqual({ ...before, mondayStatusRevision: 0 });
+    expect(afterRefused).toEqual(afterHold);
+  });
+
+  it("keeps a revision a hold stored when the next status save lands, and holds again at the new revision", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    const raw = () => getTaskModel().collection.findOne({ _id });
+
+    const first = { status: "todo", statusRevision: 0, keptRevision: null } as const;
+    await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, first);
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "in_progress" });
+    const afterSave = await raw();
+    const stale = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, { ...first, keptRevision: 0 });
+    const current = (await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId"))!;
+    const again = await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", task.linearIssueId!, current);
+
+    expect(afterSave).toMatchObject({ statusRevision: 1, linearStatusRevision: 0 });
+    expect(stale).toBe(false);
+    expect(current).toEqual({ status: "in_progress", statusRevision: 1, keptRevision: 0 });
+    expect(again).toBe(true);
+    expect(await raw()).toMatchObject({ statusRevision: 1, linearStatusRevision: 1 });
+  });
+
+  /**
+   * Runs `before[n]` just before the n-th findOneAndUpdate the repository
+   * sends from now on reaches MongoDB, and counts them.
+   */
+  const interleave = (before: Record<number, () => Promise<unknown>>) => {
+    const model = getTaskModel();
+    const original = model.findOneAndUpdate.bind(model);
+    const counted = { calls: 0 };
+    vi.spyOn(model, "findOneAndUpdate").mockImplementation(((...args: Parameters<typeof original>) => {
+      counted.calls += 1;
+      const run = before[counted.calls];
+      if (run === undefined) return original(...args);
+      return {
+        exec: async () => {
+          await run();
+          return original(...args).exec();
+        },
+      };
+    }) as unknown as typeof model.findOneAndUpdate);
+    return counted;
+  };
+
+  it("saves a status the Task already has in one write that moves no revision, while Monday.com reports a change and its reversal, then Stuck", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    // Monday.com reports done, then todo again, each keeping nothing, then
+    // Stuck, which is held: just before the save's write, and once more
+    // around its second and third writes, if it makes more than one.
+    const report = (status: string) => () =>
+      getTaskModel().collection.updateOne({ _id }, [
+        { $set: { status, statusRevision: { $add: [{ $ifNull: ["$statusRevision", 0] }, 1] } } },
+      ]);
+    const stuck = async () => {
+      const seen = (await tasks.getStatusRevision(task.tenantId, task.id, "mondayItemId"))!;
+      await tasks.holdTrackerStatus(task.tenantId, task.id, "mondayItemId", task.mondayItemId!, seen);
+    };
+    const counted = interleave({
+      1: async () => {
+        await report("done")();
+        await report("todo")();
+        await stuck();
+      },
+      2: report("done"),
+      3: async () => {
+        await report("todo")();
+        await stuck();
+      },
+    });
+
+    // An AgencyOS save of the title that sends the status the form shows.
+    const saved = await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo", title: "Ship homepage" });
+    vi.restoreAllMocks();
+    const raw = await getTaskModel().collection.findOne({ _id });
+    const claimed = (await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "b", now: new Date() }))!;
+
+    expect(saved).toMatchObject({ status: "todo", title: "Ship homepage" });
+    expect(raw).toMatchObject({ statusRevision: 2, mondayStatusRevision: 2 });
+    // The next push leaves Monday.com's label (Stuck) as it is.
+    expect(claimed).toMatchObject({ statusMirrored: true, task: { status: "todo", title: "Ship homepage" } });
+    expect(counted.calls).toBe(1);
+  });
+
+  it("moves the status revision on when another save changes the status just before a save's write", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const _id = new mongoose.Types.ObjectId(task.id);
+    // Just before the save's write, another save moves the status to done,
+    // and a push to Monday.com sends it and keeps its revision.
+    const counted = interleave({
+      1: () =>
+        getTaskModel().collection.updateOne(
+          { _id },
+          { $set: { status: "done", mondayStatusRevision: 1 }, $inc: { statusRevision: 1 } },
+        ),
+    });
+
+    const saved = await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "todo", title: "Ship homepage" });
+    vi.restoreAllMocks();
+    const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "a", now: new Date() });
+
+    expect(counted.calls).toBe(1);
+    expect(saved).toMatchObject({ status: "todo", title: "Ship homepage" });
+    expect(claimed).toMatchObject({ statusRevision: 2, statusMirrored: false, task: { status: "todo" } });
   });
 });

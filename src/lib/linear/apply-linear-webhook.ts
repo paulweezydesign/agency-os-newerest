@@ -102,8 +102,23 @@ const dropAssigneeEcho = async (
 const list = (items: string[]): string => items.join(" and ");
 
 /**
+ * The event moved the issue to a state AgencyOS has no status for: that
+ * change, mapped on its own, is a conflict.
+ */
+const movedToUnmappedState = (event: LinearIssueUpdateEvent, task: Task): boolean =>
+  Object.hasOwn(event.updatedFrom, "stateId") &&
+  mapLinearIssueUpdate({ ...event, updatedFrom: { stateId: event.updatedFrom.stateId } }, task).conflicts.length > 0;
+
+/**
  * Applies a Linear issue update to its Task through the repository, never the
- * Task service, so the change is not mirrored back to Linear. Throws
+ * Task service, so the change is not mirrored back to Linear. A status it
+ * applies keeps nothing for Linear: the report can be older than what Linear
+ * holds, so the next push to Linear sends the Task's status again. A state
+ * AgencyOS has no status for (canceled, backlog, triage, duplicate) is logged
+ * as a conflict and held for Linear while the Task is still linked to the
+ * issue that reported it, its status is still the one read before Linear was
+ * asked anything, and no push to Linear has finished since, so later pushes
+ * to Linear leave that state as it is until the Task's status changes. Throws
  * LinearAssigneeCheckDeferredError when Linear could not be asked for now.
  * Once the Task holds a change, the result is returned even when its sync log
  * entry could not be written; a non-empty `patch` says the Task was changed.
@@ -112,9 +127,20 @@ export const applyLinearIssueUpdate = async (
   deps: ApplyLinearWebhookDeps,
 ): Promise<ApplyLinearWebhookResult> => {
   const { event, task, tasks, syncLogs } = deps;
+  // Read before Linear is asked about the assignee, so the hold below is
+  // refused when the Task's status changes meanwhile, even to and back, or a
+  // push to Linear finishes meanwhile.
+  const seen = movedToUnmappedState(event, task)
+    ? await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId")
+    : null;
   const change = await dropAssigneeEcho(mapLinearIssueUpdate(event, task), deps);
   const conflicts = [...change.conflicts];
   let applied = Object.keys(change.patch);
+
+  // Held before anything is applied or logged, so a hold that cannot be
+  // written fails the event with nothing to undo, and Linear's resend holds
+  // the state and logs the conflict once.
+  if (seen !== null) await tasks.holdTrackerStatus(task.tenantId, task.id, "linearIssueId", event.data.id, seen);
 
   // The patch holds only the fields that changed in Linear, so an update
   // racing with this one on another field keeps its value.

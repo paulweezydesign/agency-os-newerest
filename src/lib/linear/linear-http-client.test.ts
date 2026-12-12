@@ -85,6 +85,11 @@ const updated = (overrides: Record<string, unknown> = {}) => ({
   data: { issueUpdate: { success: true, issue: issue(overrides) } },
 });
 
+// The read every update makes before it writes.
+const read = (overrides: Record<string, unknown> = {}): ScriptedStep => ({
+  json: { data: { issue: issue(overrides) } },
+});
+
 const draft = {
   title: "Draft homepage",
   description: "Scope",
@@ -498,33 +503,35 @@ describe("Linear HTTP client updateIssue", () => {
     expect(scripted.requests).toHaveLength(1);
   });
 
-  it("sends the title and description without reading statuses or users", async () => {
-    const { scripted, linear } = setup([{ json: updated({ title: "New", description: "" }) }]);
+  it("sends the title and description after reading the issue, without reading statuses or users", async () => {
+    const { scripted, linear } = setup([read(), { json: updated({ title: "New", description: "" }) }]);
 
     await linear.updateIssue("ENG-123", { title: "New", description: "" });
 
-    expect(scripted.requests).toHaveLength(1);
-    expect(scripted.requests[0]?.json).toMatchObject({
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "IssueUpdate"]);
+    expect(scripted.requests[0]?.json).toMatchObject({ variables: { id: "ENG-123" } });
+    expect(scripted.requests[1]?.json).toMatchObject({
       variables: { id: "ENG-123", input: { title: "New", description: "" } },
     });
     expect(
-      Object.keys((scripted.requests[0]?.json as { variables: { input: object } }).variables.input),
+      Object.keys((scripted.requests[1]?.json as { variables: { input: object } }).variables.input),
     ).toEqual(["title", "description"]);
   });
 
   it("unassigns for a null assignee", async () => {
-    const { scripted, linear } = setup([{ json: updated({ assignee: null }) }]);
+    const { scripted, linear } = setup([read(), { json: updated({ assignee: null }) }]);
 
     await expect(linear.updateIssue(ISSUE_ID, { assignee: null })).resolves.toMatchObject({
       assignee: null,
     });
-    expect(scripted.requests[0]?.json).toMatchObject({
+    expect(scripted.requests[1]?.json).toMatchObject({
       variables: { input: { assigneeId: null } },
     });
   });
 
   it("assigns the one matching user", async () => {
     const { scripted, linear } = setup([
+      read(),
       { json: usersBody(bob) },
       { json: updated({ assignee: bob }) },
     ]);
@@ -532,7 +539,7 @@ describe("Linear HTTP client updateIssue", () => {
     await expect(
       linear.updateIssue(ISSUE_ID, { assignee: "Bob Roe" }),
     ).resolves.toMatchObject({ assignee: "Bob Roe" });
-    expect(scripted.requests[1]?.json).toMatchObject({
+    expect(scripted.requests[2]?.json).toMatchObject({
       variables: { input: { assigneeId: BOB_ID } },
     });
   });
@@ -565,7 +572,7 @@ describe("Linear HTTP client updateIssue", () => {
   });
 
   it("maps a null description to an empty one", async () => {
-    const { linear } = setup([{ json: updated({ description: null }) }]);
+    const { linear } = setup([read(), { json: updated({ description: null }) }]);
 
     await expect(linear.updateIssue(ISSUE_ID, { title: "Draft homepage" })).resolves.toMatchObject({
       description: "",
@@ -593,15 +600,63 @@ describe("Linear HTTP client updateIssue", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
-  it("reports a saved issue whose status AgencyOS does not mirror as unknown", async () => {
-    const { linear } = setup([{ json: updated({ state: { type: "canceled" } }) }]);
+  it("leaves a state AgencyOS does not map as it is when no status is given, and answers it as null", async () => {
+    const { scripted, linear } = setup([
+      read({ state: { type: "canceled" } }),
+      { json: updated({ title: "New", state: { type: "canceled" } }) },
+    ]);
 
-    const error = await capture(linear.updateIssue(ISSUE_ID, { title: "New" }));
+    await expect(linear.updateIssue(ISSUE_ID, { title: "New", assignee: null })).resolves.toEqual({
+      id: ISSUE_ID,
+      title: "New",
+      description: "Scope",
+      status: null,
+      assignee: "alice@agency.test",
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "IssueUpdate"]);
+    expect(
+      (scripted.requests[1]?.json as { variables: { input: object } }).variables.input,
+    ).toEqual({ title: "New", assigneeId: null });
+  });
+
+  it.each(["backlog", "triage", "duplicate", "a type AgencyOS cannot read"])(
+    "answers a %s state as null when nothing is given to change",
+    async (type) => {
+      const { scripted, linear } = setup([read({ state: { type } })]);
+
+      await expect(linear.updateIssue(ISSUE_ID, {})).resolves.toMatchObject({ status: null });
+      expect(scripted.requests).toHaveLength(1);
+    },
+  );
+
+  it("reports a saved issue whose status AgencyOS does not mirror as unknown when a status was sent", async () => {
+    const { linear } = setup([
+      read(),
+      { json: statesBody() },
+      { json: updated({ state: { type: "canceled" } }) },
+    ]);
+
+    const error = await capture(linear.updateIssue(ISSUE_ID, { status: "started", title: "New" }));
 
     expect(error.message).toBe(
       'Linear saved issue ENG-123, but its status is of type "canceled", which AgencyOS does not mirror.',
     );
     expect(error.outcome).toBe("unknown");
+  });
+
+  it("moves a canceled issue to the status it was given", async () => {
+    const { scripted, linear } = setup([
+      read({ state: { type: "canceled" } }),
+      { json: statesBody() },
+      { json: updated({ state: { type: "completed" } }) },
+    ]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { status: "completed" })).resolves.toMatchObject({
+      status: "completed",
+    });
+    expect(
+      (scripted.requests[2]?.json as { variables: { input: object } }).variables.input,
+    ).toEqual({ stateId: STATE.done });
   });
 });
 
@@ -652,7 +707,7 @@ describe("Linear HTTP client assignee match", () => {
 
   it("answers no match for a cleared assignee, and looks no one up", async () => {
     const create = setup([{ json: statesBody() }, { json: created({ assignee: null }) }]);
-    const update = setup([{ json: updated({ assignee: null }) }]);
+    const update = setup([read(), { json: updated({ assignee: null }) }]);
 
     const createdIssue = await create.linear.createIssue({ ...draft, assignee: null });
     const updatedIssue = await update.linear.updateIssue(ISSUE_ID, { assignee: null });
@@ -663,11 +718,11 @@ describe("Linear HTTP client assignee match", () => {
       "TeamWorkflowStates",
       "IssueCreate",
     ]);
-    expect(update.scripted.requests.map((request) => operationOf(request.json))).toEqual(["IssueUpdate"]);
+    expect(update.scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "IssueUpdate"]);
   });
 
   it("answers no match for an update that names no assignee", async () => {
-    const { linear } = setup([{ json: updated() }]);
+    const { linear } = setup([read(), { json: updated() }]);
 
     await expect(linear.updateIssue(ISSUE_ID, { title: "Draft homepage" })).resolves.not.toHaveProperty(
       "matchedAssigneeId",
@@ -687,13 +742,13 @@ describe("Linear HTTP client assignee match", () => {
   });
 
   it("answers null when a name that matches no one leaves nothing to update", async () => {
-    const { scripted, linear } = setup([{ json: usersBody() }, { json: { data: { issue: issue() } } }]);
+    const { scripted, linear } = setup([read(), { json: usersBody() }]);
 
     await expect(linear.updateIssue(ISSUE_ID, { assignee: "carol" })).resolves.toMatchObject({
       assignee: "alice@agency.test",
       matchedAssigneeId: null,
     });
-    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["UsersByName", "Issue"]);
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "UsersByName"]);
   });
 });
 
@@ -765,8 +820,26 @@ describe("Linear HTTP client deleted issues", () => {
     expect(error).not.toBeInstanceOf(LinearIssueNotFoundError);
   });
 
+  it.each([
+    { label: "in the trash", step: read({ trashed: true }), error: "Linear issue ENG-123 is in the trash." },
+    {
+      label: "no longer found",
+      step: { json: issueGone },
+      error: "Linear has no issue with that id: Could not find referenced Issue.",
+    },
+  ])("reports an issue $label as gone before writing, when the update gives no status", async ({ step, error }) => {
+    const { scripted, linear } = setup([step]);
+
+    const failure = await capture(linear.updateIssue(ISSUE_ID, { title: "New", assignee: null }));
+
+    expect(failure).toBeInstanceOf(LinearIssueNotFoundError);
+    expect(failure.message).toBe(error);
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue"]);
+  });
+
   it("does not read a failed write as a deleted issue", async () => {
     const { linear } = setup([
+      read(),
       { json: { ...issueGone, errors: [{ ...issueGone.errors[0], path: ["issueUpdate"] }] } },
     ]);
 
@@ -893,13 +966,13 @@ describe("Linear HTTP client failures", () => {
   });
 
   it("sends a write once when the connection drops and reports the outcome as unknown", async () => {
-    const { scripted, waits, linear } = setup([new TypeError("fetch failed")]);
+    const { scripted, waits, linear } = setup([read(), new TypeError("fetch failed")]);
 
     const error = await capture(linear.updateIssue(ISSUE_ID, { title: "New" }));
 
     expect(error.message).toBe("Tracker mirror (Linear) could not be reached");
     expect(error.outcome).toBe("unknown");
-    expect(scripted.requests).toHaveLength(1);
+    expect(scripted.requests).toHaveLength(2);
     expect(waits).toEqual([]);
   });
 
@@ -934,6 +1007,7 @@ describe("Linear HTTP client failures", () => {
 
   it("turns GraphQL errors inside a 200 with no data into a refusal", async () => {
     const { scripted, linear } = setup([
+      read({ identifier: "ENG-999" }),
       {
         json: graphqlError("Entity not found: Issue", {
           code: "INVALID_INPUT",
@@ -953,11 +1027,12 @@ describe("Linear HTTP client failures", () => {
       outcome: "not_performed",
       retryable: false,
     });
-    expect(scripted.requests).toHaveLength(1);
+    expect(scripted.requests).toHaveLength(2);
   });
 
   it("reports GraphQL errors beside a returned payload as unknown", async () => {
     const { linear } = setup([
+      read(),
       {
         json: {
           errors: [{ message: "Cannot return null for non-nullable field", path: ["issueUpdate", "issue", "state"] }],
@@ -976,6 +1051,7 @@ describe("Linear HTTP client failures", () => {
 
   it("marks RATELIMITED inside a 200 as worth trying later", async () => {
     const { linear } = setup([
+      read(),
       { json: graphqlError("Rate limit exceeded", { code: "RATELIMITED" }) },
     ]);
 
@@ -986,6 +1062,7 @@ describe("Linear HTTP client failures", () => {
 
   it("reports success: false as not carried out", async () => {
     const { linear } = setup([
+      read(),
       { json: { data: { issueUpdate: { success: false, issue: null } } } },
     ]);
 
@@ -1000,7 +1077,7 @@ describe("Linear HTTP client failures", () => {
     ["no data", { json: {} }],
     ["no payload", { json: { data: { issueUpdate: null } } }],
   ])("reports a write answered with %s as unknown", async (_label, step) => {
-    const { linear } = setup([step]);
+    const { linear } = setup([read(), step]);
 
     const error = await capture(linear.updateIssue(ISSUE_ID, { title: "New" }));
 
@@ -1016,6 +1093,7 @@ describe("Linear HTTP client failures", () => {
     ["an unreadable assignee", { issue: issue({ assignee: { id: ALICE_ID } }) }],
   ])("reports a successful write that returned %s as unknown", async (_label, payload) => {
     const { linear } = setup([
+      read(),
       { json: { data: { issueUpdate: { success: true, ...payload } } } },
     ]);
 
@@ -1033,11 +1111,11 @@ describe("Linear HTTP client failures", () => {
         (linear) => linear.createIssue(draft),
       ],
       [
-        [{ json: { errors: [{ message: leaky }], data: null } }],
+        [read(), { json: { errors: [{ message: leaky }], data: null } }],
         (linear) => linear.updateIssue(ISSUE_ID, { title: "New" }),
       ],
       [
-        [{ status: 401, json: { errors: [{ message: leaky, extensions: { userPresentableMessage: leaky } }] } }],
+        [read(), { status: 401, json: { errors: [{ message: leaky, extensions: { userPresentableMessage: leaky } }] } }],
         (linear) => linear.updateIssue(ISSUE_ID, { title: "New" }),
       ],
     ];
@@ -1049,7 +1127,7 @@ describe("Linear HTTP client failures", () => {
       expect(error.message).toContain("[redacted]");
     }
 
-    const lost = setup([new Error(leaky)]);
+    const lost = setup([read(), new Error(leaky)]);
     const transport = await capture(lost.linear.updateIssue(ISSUE_ID, { title: "New" }));
     expect(transport.message).not.toContain(API_KEY);
 
@@ -1160,7 +1238,7 @@ describe("getLinearClient", () => {
   });
 
   it("returns the HTTP adapter once both variables are set", async () => {
-    const scripted = createScriptedFetch([{ json: updated({ title: "New" }) }]);
+    const scripted = createScriptedFetch([read(), { json: updated({ title: "New" }) }]);
     vi.stubGlobal("fetch", scripted.fetch);
     vi.stubEnv("LINEAR_API_KEY", API_KEY);
     vi.stubEnv("LINEAR_TEAM_ID", TEAM_ID);
@@ -1168,7 +1246,7 @@ describe("getLinearClient", () => {
     await expect(
       getLinearClient().updateIssue(ISSUE_ID, { title: "New" }),
     ).resolves.toMatchObject({ id: ISSUE_ID, title: "New" });
-    expect(scripted.requests).toHaveLength(1);
+    expect(scripted.requests).toHaveLength(2);
     expect(scripted.requests[0]).toMatchObject({
       url: "https://api.linear.app/graphql",
       method: "POST",

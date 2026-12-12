@@ -45,6 +45,17 @@ const taskSchema = new Schema(
     mondayLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
     linearLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
     linearAssignee: { type: linearAssigneeMatchSchema, default: undefined },
+    // Moves on with every write that changes `status`, the repository's and
+    // any other; absent reads as 0.
+    statusRevision: { type: Number },
+    // The status revision whose status each tracker holds as far as AgencyOS
+    // knows: the last push to it sent that status and the tracker carried it
+    // out (written with that push's finish or link), or the tracker reported a
+    // status AgencyOS has no equivalent for while the Task's status stood at
+    // that revision (written by a hold). Like the revision itself, never part
+    // of a Task.
+    mondayStatusRevision: { type: Number },
+    linearStatusRevision: { type: Number },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

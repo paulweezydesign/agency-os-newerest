@@ -402,6 +402,29 @@ describe("handleLinearWebhook", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  it("gives the event up when a canceled state cannot be held, so Linear's next delivery holds it and logs the conflict once", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, task, deliver } = await setup();
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(tasks, "holdTrackerStatus").mockRejectedValueOnce(failure);
+    const delivery = signedDelivery(issueUpdatePayload(canceled));
+
+    await expect(deliver(delivery)).rejects.toBe(failure);
+    expect(await events.get(keyOf(canceled))).toBeNull();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+
+    const resent = await deliver(delivery);
+    const next = await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "next", now: new Date() });
+
+    expect(resent).toMatchObject({ status: 200, body: { outcome: "conflict", patch: {} } });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([
+      expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
+    ]);
+    expect(await events.get(keyOf(canceled))).toMatchObject({ status: "finished" });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(next).toMatchObject({ statusMirrored: true });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
   it("mirrors the Task read under the claim, with the change on top, when the read after finishing fails", async () => {
     const { tasks, syncLogs, events, mirrorElsewhere, task, deliver } = await setup();
     const start = events.start;

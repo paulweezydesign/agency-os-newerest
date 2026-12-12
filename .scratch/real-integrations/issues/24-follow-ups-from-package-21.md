@@ -4,7 +4,7 @@
 
 **Blocked by:** 21 (committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/app/dashboard/projects/[projectId]/actions.ts` (only `sendSowAction`), `src/app/dashboard/projects/[projectId]/send-sow-button.tsx`, a new test beside them; `src/lib/agent-runs/mongoose-agent-run-repository.ts` and `src/lib/client-pipeline/workflow-service.ts` (only where they await `model.init()`) and their tests. Do not edit docs: list any doc change under `outside_ownership`.
 

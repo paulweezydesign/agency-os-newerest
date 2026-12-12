@@ -2,10 +2,16 @@ import {
   IntegrationError,
   type IntegrationErrorDetails,
 } from "@/lib/integrations/errors";
-import type { LinearOutboundIssue } from "./map-task";
+import type { LinearIssueStatus, LinearOutboundIssue } from "./map-task";
 
-export type LinearIssue = LinearOutboundIssue & {
+export type LinearIssue = Omit<LinearOutboundIssue, "status"> & {
   id: string;
+  /**
+   * Null only from updateIssue when it was not given a status and the issue
+   * is at a state AgencyOS does not map, such as canceled, backlog or triage:
+   * the update left that state as it is.
+   */
+  status: LinearIssueStatus | null;
   /**
    * From createIssue and updateIssue when they were asked to assign a name:
    * the id of the one Linear user that name matched, as findUserId would
@@ -24,7 +30,12 @@ export type LinearClient = {
   findUserId: (name: string) => Promise<string | null>;
   /** Answers the issue with `matchedAssigneeId` when `input.assignee` is a name. */
   createIssue: (input: LinearOutboundIssue) => Promise<LinearIssue>;
-  /** Answers the issue with `matchedAssigneeId` when `input.assignee` is a name. */
+  /**
+   * Changes only the fields given; a status left out keeps the issue's state,
+   * whatever its type. Fails with LinearIssueNotFoundError, having written
+   * nothing, when the issue is in Linear's trash or gone. Answers the issue
+   * with `matchedAssigneeId` when `input.assignee` is a name.
+   */
   updateIssue: (
     id: string,
     input: Partial<LinearOutboundIssue>,

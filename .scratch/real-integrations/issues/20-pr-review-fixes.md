@@ -4,7 +4,7 @@
 
 **Blocked by:** 18 (commits first)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/monday-sync/monday-webhook-api.ts`, `apply-monday-webhook.ts` and their tests; `src/app/(portal)/portal/projects/[projectId]/portal-deposits.tsx` and its test; `src/app/dashboard/projects/[projectId]/deposit-display.ts`, `deposit-requests.tsx` and their tests; `src/lib/stripe/` (http client, client port, fake, deposit request schemas, model, repositories, contract tests); `src/lib/policy-gates/effects.ts` and its test (only to store the new Deposit request field); `src/lib/github/` (client port, http client, fake, `open-pr-from-task.ts`) and their tests; in `docs/webhook-safety.md` and `docs/integrations.md`, only the lines that describe behaviour this ticket changes (package 18 wrote those docs and is committed first).
 

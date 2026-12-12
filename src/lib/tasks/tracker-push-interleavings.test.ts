@@ -1,37 +1,61 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyLinearIssueUpdate } from "@/lib/linear/apply-linear-webhook";
 import {
   LinearClientError,
   LinearIssueNotFoundError,
   type LinearClient,
   type LinearIssue,
 } from "@/lib/linear/linear-client";
+import { linearIssueUpdateEventSchema } from "@/lib/linear/linear-webhook-schemas";
 import { mapAgencyTaskToLinear } from "@/lib/linear/map-task";
 import { syncTaskToLinear } from "@/lib/linear/push-task-to-linear";
 import { createInMemorySyncLogRepository as createLinearLogs } from "@/lib/linear/sync-log-repository";
-import { mapAgencyTaskToMonday } from "@/lib/monday-sync/map-task";
+import { issueUpdatePayload, LINEAR_STATES, LINEAR_USERS } from "@/lib/linear/testing/linear-webhook-fixtures";
+import { applyMondayWebhook } from "@/lib/monday-sync/apply-monday-webhook";
+import { mapAgencyTaskToMonday, mondayFieldChange, type MondayItemStatus } from "@/lib/monday-sync/map-task";
 import {
   MondayClientError,
   type MondayClient,
   type MondayItem,
+  type MondayItemSnapshot,
 } from "@/lib/monday-sync/monday-client";
+import { mondayItemEventSchema } from "@/lib/monday-sync/monday-webhook-schemas";
 import { syncTaskToMonday } from "@/lib/monday-sync/push-task-to-monday";
 import { createInMemorySyncLogRepository as createMondayLogs } from "@/lib/monday-sync/sync-log-repository";
+import { BOARD, columnChangeEvent, statusChangeEvent } from "@/lib/monday-sync/testing/monday-webhook-fixtures";
 import type { Task, TaskStatus } from "./schemas";
 import {
   createInMemoryTaskRepository,
   TRACKER_LINK_CLAIM_TTL_MS,
   type TaskRepository,
+  type TaskUpdateRecord,
   type TrackerLinkField,
 } from "./task-repository";
 
 // Pushes of one Task to both trackers through seeded interleavings. Every
 // claim, mark, finish and link, every tracker call and every tracker answer
 // waits until the seed's schedule releases it, among saves, tracker failures,
-// records deleted in a tracker, changes made in a tracker and the tracker's
-// reports of every change. Once everything has settled, each run checks what
-// the pushes promise. A failure names its seed and lists its steps; set
-// TRACKER_PUSH_SEED to run that seed alone.
+// records deleted in a tracker, changes made in a tracker (to a status
+// AgencyOS has no equivalent for too) and the tracker's reports of every
+// change. The inbound handlers apply the reports in the order each tracker
+// sent them, but a report's Linear lookup, Monday.com item read and storage
+// writes wait on the schedule too, so a report can land after the echo of a
+// later push. Each run checks what the pushes promise: one push in flight per
+// tracker (G1), copies in order and, without reports, each tracker on the
+// Task once its last push succeeded (G2) and that push sending the Task (G3),
+// that everything settles (G4), one record per tracker (G5), no push throwing
+// (G6), a status left out only while the tracker holds it (G7), and that an
+// update sends the status exactly when the tracker has not taken or held the
+// Task's status as claimed, by the rule (G8). A report of a status AgencyOS
+// has no equivalent for asks for a hold, which is made exactly when the Task
+// is still linked to the record that reported it and neither the Task's
+// status nor the revision kept for that tracker has moved since the report
+// arrived (G10). Then one more save of another field goes to both
+// trackers with nothing failing, and every tracker must hold the Task's
+// status, unless it holds a status AgencyOS has no equivalent for that
+// AgencyOS held after the Task's last status change (G9). A failure names its
+// seed and lists its steps; set TRACKER_PUSH_SEED to run that seed alone.
 
 type Fields = { title: string; description: string; status: string; assignee: string | null };
 
@@ -41,12 +65,15 @@ type Scenario = {
   deletions: boolean;
   /** Changes made in the trackers, and each tracker's report of every change to it. */
   reports: boolean;
+  /** Changes made in a tracker may set a status AgencyOS has no equivalent for. */
+  trackerOnly?: boolean;
   /** Pushes stopped mid-flight, claims outliving their lifetime, failed storage calls. */
   outages: boolean;
 };
 
 type Step = { push: number; label: string; outcomes: readonly string[]; run: (outcome: string) => void };
 
+/** A change the tracker reports: Linear sends one per change, Monday.com one per column. */
 type Report = { id: string; fields: Array<"status" | "assignee">; values: Fields };
 
 type Tracker = {
@@ -56,7 +83,26 @@ type Tracker = {
   inFlight: number;
   creates: number;
   deletions: number;
-  attempts: Array<{ revision: number; sent: Partial<Fields>; ok?: boolean }>;
+  /** `status` is the tracker status of the Task the push claimed, which an update leaves out once the tracker holds it. */
+  attempts: Array<{
+    push: number;
+    revision: number;
+    statusRevision: number;
+    sent: Partial<Fields>;
+    status: string;
+    ok?: boolean;
+  }>;
+  /**
+   * The status revision of the Task whose status this tracker holds as far as
+   * AgencyOS can know, by the rule the pushes follow: the last push to it
+   * that sent the status, that the tracker carried out and said so, and that
+   * dropped its claim or linked its record afterwards; or the last hold of a
+   * status the tracker reported that AgencyOS has no equivalent for, at the
+   * status revision the Task had when that report arrived, whichever was
+   * stored last. A status the tracker reported that AgencyOS maps sets
+   * nothing. Undefined before the first.
+   */
+  keptAt?: number;
   /** The revision of the Task each applied push was claimed at, in the order the tracker applied them. */
   applied: number[];
   lastWrite: number;
@@ -68,10 +114,17 @@ const TENANT = "tenant-a";
 const NO_FIELDS: Fields = { title: "", description: "", status: "", assignee: null };
 const SEEDS = 200;
 const STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "done"];
-const ASSIGNEES = [null, "alice@agency.test", "bob@agency.test"];
+const ASSIGNEES = [null, LINEAR_USERS.alice.email, LINEAR_USERS.bob.email];
 const TRACKER_STATUS: Record<TrackerLinkField, Record<TaskStatus, string>> = {
   linearIssueId: { todo: "unstarted", in_progress: "started", done: "completed" },
   mondayItemId: { todo: "not_started", in_progress: "working_on_it", done: "done" },
+};
+const TRACKER_ONLY_STATUS: Record<TrackerLinkField, string> = { linearIssueId: "canceled", mondayItemId: "stuck" };
+const MONDAY_LABELS: Record<string, string> = {
+  not_started: "Not started",
+  working_on_it: "Working on it",
+  done: "Done",
+  stuck: "Stuck",
 };
 
 const seeded = (seed: number) => {
@@ -92,8 +145,24 @@ const sameFields = (left: Partial<Fields> | undefined, right: Fields): boolean =
   left.status === right.status &&
   left.assignee === right.assignee;
 
-/** The push a call belongs to, and the revision of the Task its last claim answered. */
-const pushContext = new AsyncLocalStorage<{ push: number; revision: number }>();
+/** The Linear user a name or email finds, as Linear's users query answers it. */
+const linearUserId = (name: string): string | null =>
+  Object.values(LINEAR_USERS).find((user) => user.email === name || user.name === name)?.id ?? null;
+
+/**
+ * The push a call belongs to, the revision of the Task its last claim
+ * answered, the status revision and status of that Task, and the revision
+ * the tracker held then by the rule (Tracker.keptAt).
+ */
+type PushContext = {
+  push: number;
+  revision: number;
+  statusRevision: number;
+  status: TaskStatus;
+  keptAtClaim?: number;
+};
+
+const pushContext = new AsyncLocalStorage<PushContext>();
 
 const settle = async () => {
   for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -104,31 +173,49 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
   const steps: string[] = [];
   const problems: string[] = [];
+  // G7 and G8 problems, which a push that outlived its claim can cause (checked at the end).
+  const leftOut: string[] = [];
+  const misjudged: string[] = [];
   const waiting: Step[] = [];
   const stopped = new Set<number>();
   const exempt = { stopped: false, expired: false, unknownCreate: false, storage: false };
+  // Set for the last round: one more save, with no failures, outages or changes in the trackers.
+  let finalRound = false;
 
-  // Every stored version of the Task gets the next revision.
+  // Every stored version of the Task gets the next revision, and the next
+  // status revision when its status changed.
   const revisions = new WeakMap<Task, number>();
+  const statusRevisions = new WeakMap<Task, number>();
   let revision = 0;
+  let statusRevision = 0;
+  let lastStatus: TaskStatus | null = null;
   const numbered = <T extends Task | null>(task: T): T => {
-    if (task !== null) revisions.set(task, (revision += 1));
+    if (task === null) return task;
+    revisions.set(task, (revision += 1));
+    if (lastStatus !== null && task.status !== lastStatus) statusRevision += 1;
+    lastStatus = task.status;
+    statusRevisions.set(task, statusRevision);
     return task;
   };
   const stored = createInMemoryTaskRepository();
   const holders = new Map<TrackerLinkField, string>();
+  // The record each tracker's link names, as stored.
+  const linkedTo = new Map<TrackerLinkField, string | null>();
 
   const gated = <T,>(
     label: string,
     call: () => Promise<T>,
-    done: (result: T, push: { push: number; revision: number } | undefined) => void,
+    done: (result: T, push: PushContext | undefined) => void,
+    outcomes: readonly string[] = scenario.outages && !finalRound
+      ? ["done", "done", "done", "done", "done", "refused", "reply lost"]
+      : ["done"],
   ) =>
     new Promise<T>((resolve, reject) => {
       const push = pushContext.getStore();
       waiting.push({
         push: push?.push ?? 0,
         label,
-        outcomes: scenario.outages ? ["done", "done", "done", "done", "done", "refused", "reply lost"] : ["done"],
+        outcomes,
         run: (outcome) => {
           if (outcome === "refused") {
             exempt.storage = true;
@@ -146,32 +233,6 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       });
     });
 
-  const tasks: TaskRepository = {
-    ...stored,
-    create: async (input) => numbered(await stored.create(input)),
-    updateByTenantAndId: async (tenantId, id, patch) =>
-      numbered(await stored.updateByTenantAndId(tenantId, id, patch)),
-    claimTrackerPush: (tenantId, id, field, claim) =>
-      gated(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim), (task, push) => {
-        if (task === null) return;
-        if (holders.has(field)) exempt.expired = true;
-        holders.set(field, claim.token);
-        if (push) push.revision = revisions.get(task)!;
-      }),
-    markTrackerPushPending: (tenantId, id, field, now) =>
-      gated(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now), () => undefined),
-    finishTrackerPush: (tenantId, id, field, token) =>
-      gated(`finish ${field}`, () => stored.finishTrackerPush(tenantId, id, field, token), (finished) => {
-        if (finished !== null) holders.delete(field);
-      }),
-    completeTrackerLink: (tenantId, id, field, token, link) =>
-      gated(`link ${field}`, () => stored.completeTrackerLink(tenantId, id, field, token, link), (task) => {
-        if (task === null) return;
-        numbered(task);
-        holders.delete(field);
-      }),
-  };
-
   const tracker = (field: TrackerLinkField): Tracker => ({
     field,
     records: new Map(),
@@ -187,6 +248,58 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   });
   const trackers = [tracker("linearIssueId"), tracker("mondayItemId")] as const;
   const [linearTracker, mondayTracker] = trackers;
+  const trackerOf = (field: TrackerLinkField) => (field === "linearIssueId" ? linearTracker : mondayTracker);
+
+  // Called once a push's finish or link is stored: the tracker took the status
+  // this push sent, if its last attempt sent one and was answered as carried out.
+  const accept = (field: TrackerLinkField, push: PushContext | undefined) => {
+    const target = trackerOf(field);
+    const attempt = target.attempts.findLast((candidate) => candidate.push === push?.push);
+    if (attempt?.ok && attempt.sent.status !== undefined) target.keptAt = attempt.statusRevision;
+  };
+
+  const tasks: TaskRepository = {
+    ...stored,
+    create: async (input) => numbered(await stored.create(input)),
+    updateByTenantAndId: async (tenantId, id, patch) => numbered(await stored.updateByTenantAndId(tenantId, id, patch)),
+    claimTrackerPush: (tenantId, id, field, claim) =>
+      gated(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim), (claimed, push) => {
+        if (claimed === null) return;
+        if (holders.has(field)) exempt.expired = true;
+        holders.set(field, claim.token);
+        if (push) {
+          push.revision = revisions.get(claimed.task)!;
+          push.statusRevision = statusRevisions.get(claimed.task)!;
+          push.status = claimed.task.status;
+          push.keptAtClaim = trackerOf(field).keptAt;
+        }
+      }),
+    markTrackerPushPending: (tenantId, id, field, now) =>
+      gated(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now), () => undefined),
+    finishTrackerPush: (tenantId, id, field, token, linearAssignee, sentStatus) =>
+      gated(
+        `finish ${field}`,
+        () => stored.finishTrackerPush(tenantId, id, field, token, linearAssignee, sentStatus),
+        (finished, push) => {
+          if (finished === null) return;
+          holders.delete(field);
+          accept(field, push);
+        },
+      ),
+    completeTrackerLink: (tenantId, id, field, token, link, linearAssignee, sentStatus) =>
+      gated(
+        `link ${field}`,
+        () => stored.completeTrackerLink(tenantId, id, field, token, link, linearAssignee, sentStatus),
+        (task, push) => {
+          if (task === null) return;
+          numbered(task);
+          linkedTo.set(field, task[field]);
+          holders.delete(field);
+          accept(field, push);
+        },
+      ),
+  };
+
   let clock = 0;
   const newId = (target: Tracker) => {
     target.ids += 1;
@@ -209,7 +322,9 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const report = (target: Tracker, id: string, before: Fields, after: Fields) => {
     if (!scenario.reports) return;
     const fields = (["status", "assignee"] as const).filter((name) => before[name] !== after[name]);
-    if (fields.length > 0) target.reports.push({ id, fields: [...fields], values: after });
+    if (fields.length === 0) return;
+    if (target === linearTracker) target.reports.push({ id, fields: [...fields], values: after });
+    else for (const name of fields) target.reports.push({ id, fields: [name], values: after });
   };
 
   const send = (target: Tracker, kind: "create" | "update", id: string | null, sent: Partial<Fields>) =>
@@ -219,14 +334,36 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         problems.push(`G1: two pushes in flight to ${target.field}`);
       }
       target.inFlight += 1;
-      const attempt: Tracker["attempts"][number] = { revision: push.revision, sent };
+      const status = TRACKER_STATUS[target.field][push.status];
+      const attempt: Tracker["attempts"][number] = {
+        push: push.push,
+        revision: push.revision,
+        statusRevision: push.statusRevision,
+        sent,
+        status,
+      };
       target.attempts.push(attempt);
+      if (kind === "update") {
+        // G8: the tracker holds the Task's status as claimed, by the rule, exactly when the update leaves it out.
+        const held = push.keptAtClaim === push.statusRevision;
+        if (held !== (sent.status === undefined)) {
+          misjudged.push(
+            `G8: push ${push.push} ${held ? "sent" : "left out"} the status to ${target.field}, which ${held ? "held" : "did not hold"} it at status revision ${push.statusRevision} (kept ${String(push.keptAtClaim)})`,
+          );
+        }
+        // G7: without reports, the tracker holds the status a push leaves out.
+        const holding = target.records.get(id!)?.status;
+        if (!scenario.reports && sent.status === undefined && holding !== undefined && holding !== status) {
+          leftOut.push(`G7: a push to ${target.field} left out the status ${status} while the tracker held ${holding}`);
+        }
+      }
       waiting.push({
         push: push.push,
         label: `${kind} reaches ${target.field}`,
-        outcomes: scenario.trackerFailures
-          ? ["ok", "ok", "ok", "refused", "unknown, applied", "unknown, not applied"]
-          : ["ok"],
+        outcomes:
+          scenario.trackerFailures && !finalRound
+            ? ["ok", "ok", "ok", "refused", "unknown, applied", "unknown, not applied"]
+            : ["ok"],
         run: (outcome) => {
           target.lastWrite = clock += 1;
           let error: Error | null = null;
@@ -276,8 +413,10 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     createItem: (input) => send(mondayTracker, "create", null, input) as Promise<MondayItem>,
     updateItem: (id, input) => send(mondayTracker, "update", id, input) as Promise<MondayItem>,
   };
-  const toLinear = syncTaskToLinear({ tasks, syncLogs: createLinearLogs(), getLinear: () => linear });
-  const toMonday = syncTaskToMonday({ tasks, syncLogs: createMondayLogs(), getMonday: () => monday });
+  const linearLogs = createLinearLogs();
+  const mondayLogs = createMondayLogs();
+  const toLinear = syncTaskToLinear({ tasks, syncLogs: linearLogs, getLinear: () => linear });
+  const toMonday = syncTaskToMonday({ tasks, syncLogs: mondayLogs, getMonday: () => monday });
 
   vi.setSystemTime(new Date("2026-12-10T12:00:00.000Z"));
   const created = await tasks.create({
@@ -299,6 +438,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       links[target.field] = id;
     }
     await tasks.updateByTenantAndId(TENANT, created.id, links);
+    for (const target of trackers) linkedTo.set(target.field, links[target.field] ?? null);
   }
   const current = async () => (await stored.getByTenantAndId(TENANT, created.id))!;
 
@@ -307,26 +447,29 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const start = (field: TrackerLinkField, copy: Task) => {
     pushes += 1;
     const sync = field === "linearIssueId" ? toLinear : toMonday;
-    const result = pushContext.run({ push: pushes, revision: 0 }, () => sync(copy));
+    const result = pushContext.run({ push: pushes, revision: 0, statusRevision: 0, status: "todo" }, () =>
+      sync(copy),
+    );
     results.push(result.catch((error: unknown) => problems.push(`G6: push ${pushes} threw ${String(error)}`)));
     steps.push(`push ${pushes} to ${field}`);
   };
 
   let saves = 0;
-  const save = async () => {
+  const save = async (patch?: TaskUpdateRecord) => {
     saves += 1;
-    const patch =
-      random() < 0.15
+    const change =
+      patch ??
+      (random() < 0.15
         ? {}
         : {
             status: pick(STATUSES),
             assignee: pick(ASSIGNEES),
             ...(random() < 0.6 ? { title: `T${saves}` } : {}),
-          };
-    const saved = (await tasks.updateByTenantAndId(TENANT, created.id, patch))!;
-    steps.push(`save ${saves} ${JSON.stringify(patch)}`);
+          });
+    const saved = (await tasks.updateByTenantAndId(TENANT, created.id, change))!;
+    steps.push(`save ${saves} ${JSON.stringify(change)}`);
     // A push may be given a copy older than the Task its claim answers.
-    const copy = random() < 0.2 ? created : saved;
+    const copy = patch === undefined && random() < 0.2 ? created : saved;
     start("linearIssueId", copy);
     start("mondayItemId", copy);
   };
@@ -335,9 +478,10 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const link = (await current())[target.field];
     const before = link ? target.records.get(link) : undefined;
     if (!link || !before) return;
+    const trackerOnly = scenario.trackerOnly === true && random() < 0.5;
     const after = {
       ...before,
-      status: TRACKER_STATUS[target.field][pick(STATUSES)],
+      status: trackerOnly ? TRACKER_ONLY_STATUS[target.field] : TRACKER_STATUS[target.field][pick(STATUSES)],
       assignee: pick(ASSIGNEES),
     };
     target.records.set(link, after);
@@ -346,30 +490,122 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     steps.push(`changed in ${target.field}: ${JSON.stringify(after)}`);
   };
 
-  // As the inbound handlers do: Linear's report carries the new values, the
-  // Monday.com handler reads the item when the report arrives. Only changed
-  // fields are written, through the repository, and the Task goes on to the
-  // other tracker only.
+  // As the webhook routes do: the Task is read when the report arrives and
+  // given to the inbound handler with the repository, and a Task the handler
+  // changed goes on to the other tracker only. Its Linear lookup, Monday.com
+  // item read (read when asked, answered later) and storage writes wait on
+  // the schedule. A hold that is made is taken as the rule says: at the
+  // status revision the Task had when the report arrived.
+  let deliveries = 0;
+  const delivered: Array<Promise<unknown>> = [];
   const deliver = async (target: Tracker) => {
     const { id, fields, values } = target.reports.shift()!;
+    const delivery = (deliveries += 1);
     const task = await current();
-    if (task[target.field] !== id) return;
-    const record = target.records.get(id);
-    const patch: { status?: TaskStatus; assignee?: string | null } = {};
-    for (const name of fields) {
-      const value = target.field === "linearIssueId" ? values[name] : record?.[name];
-      if (value === undefined) continue;
-      if (name === "assignee") {
-        if (value !== task.assignee) patch.assignee = value;
-      } else {
-        const status = STATUSES.find((candidate) => TRACKER_STATUS[target.field][candidate] === value)!;
-        if (status !== task.status) patch.status = status;
-      }
+    if (task[target.field] !== id) {
+      steps.push(`delivery ${delivery}: ${target.field} reports ${JSON.stringify(values)} for an unlinked record`);
+      return;
     }
-    steps.push(`${target.field} reports ${JSON.stringify(values)}, applied ${JSON.stringify(patch)}`);
-    if (Object.keys(patch).length === 0) return;
-    const changed = (await tasks.updateByTenantAndId(TENANT, created.id, patch))!;
-    start(target.field === "linearIssueId" ? "mondayItemId" : "linearIssueId", changed);
+    const arrivedAt = statusRevision;
+    const keptOnArrival = target.keptAt;
+    // Linear's report carries the state; Monday.com's handler reads the item.
+    let trackerOnly =
+      target === linearTracker && fields.includes("status") && values.status === TRACKER_ONLY_STATUS.linearIssueId;
+    let asked = false;
+    const wait = (label: string) => gated(`delivery ${delivery} ${label}`, async () => undefined, () => undefined, ["done"]);
+    const inbound: TaskRepository = {
+      ...tasks,
+      holdTrackerStatus: (tenantId, taskId, field, record, seen) => {
+        asked = true;
+        if (record !== id) problems.push(`G10: delivery ${delivery} held ${field} for ${record}, reported by ${id}`);
+        return gated(
+          `delivery ${delivery} holds ${field} at ${JSON.stringify(seen)}`,
+          () => stored.holdTrackerStatus(tenantId, taskId, field, record, seen),
+          (made) => {
+            steps.push(`delivery ${delivery} ${made ? "held" : "could not hold"} ${field}`);
+            // G10: a push that finished since may have landed after the
+            // tracker was read, and a push that replaced the record links
+            // another, so only a hold with nothing moved is made.
+            const due =
+              statusRevision === arrivedAt && trackerOf(field).keptAt === keptOnArrival && linkedTo.get(field) === id;
+            if (made !== due) {
+              problems.push(
+                `G10: delivery ${delivery} ${made ? "held" : "did not hold"} ${field} for ${id} (linked ${String(linkedTo.get(field))}), with status revision ${statusRevision} (${arrivedAt} on arrival) and kept ${String(trackerOf(field).keptAt)} (${String(keptOnArrival)} on arrival)`,
+              );
+            }
+            if (made) trackerOf(field).keptAt = arrivedAt;
+          },
+          ["done"],
+        );
+      },
+      updateByTenantAndId: (tenantId, taskId, patch) =>
+        gated(
+          `delivery ${delivery} applies ${JSON.stringify(patch)}`,
+          () => tasks.updateByTenantAndId(tenantId, taskId, patch),
+          () => undefined,
+          ["done"],
+        ),
+    };
+    steps.push(`delivery ${delivery}: ${target.field} reports ${JSON.stringify(fields)} of ${JSON.stringify(values)}`);
+    const fromLinear = () =>
+      applyLinearIssueUpdate({
+        event: linearIssueUpdateEventSchema.parse(
+          issueUpdatePayload({
+            issueId: id,
+            state: Object.values(LINEAR_STATES).find((state) => state.type === values.status)!,
+            assignee: Object.values(LINEAR_USERS).find((user) => user.email === values.assignee) ?? null,
+            updatedFrom: {
+              ...(fields.includes("status") ? { stateId: "the previous state" } : {}),
+              ...(fields.includes("assignee") ? { assigneeId: null } : {}),
+            },
+            createdAt: new Date().toISOString(),
+          }),
+        ),
+        task,
+        tasks: inbound,
+        syncLogs: linearLogs,
+        findUserId: async (name) => {
+          const userId = linearUserId(name);
+          await wait(`asks Linear who ${name} is`);
+          return userId;
+        },
+      });
+    const fromMonday = () => {
+      const { event } = mondayItemEventSchema.parse(
+        fields[0] === "status"
+          ? statusChangeEvent({ itemId: id, label: MONDAY_LABELS[values.status], triggerUuid: `${delivery}` })
+          : columnChangeEvent({ itemId: id, columnId: "text", columnType: "text", triggerUuid: `${delivery}` }),
+      );
+      return applyMondayWebhook({
+        event,
+        change: mondayFieldChange(event, BOARD)!,
+        task,
+        tasks: inbound,
+        syncLogs: mondayLogs,
+        readItem: async (itemId) => {
+          const record = mondayTracker.records.get(itemId);
+          if (fields[0] === "status" && record?.status === TRACKER_ONLY_STATUS.mondayItemId) trackerOnly = true;
+          await wait(`reads item ${itemId}${record ? "" : ", which is gone"}`);
+          if (record === undefined) throw gone(mondayTracker);
+          const snapshot: MondayItemSnapshot = {
+            id: itemId,
+            title: record.title,
+            description: record.description,
+            status: record.status === TRACKER_ONLY_STATUS.mondayItemId ? null : (record.status as MondayItemStatus),
+            statusLabel: MONDAY_LABELS[record.status]!,
+            assignee: record.assignee,
+          };
+          return snapshot;
+        },
+      });
+    };
+    const result = await (target === linearTracker ? fromLinear() : fromMonday());
+    steps.push(`delivery ${delivery}: ${result.outcome}, applied ${JSON.stringify(result.patch)}`);
+    // G10: a status AgencyOS has no equivalent for asks for a hold.
+    if (trackerOnly && !asked) {
+      problems.push(`G10: delivery ${delivery} reported ${values.status} and asked for no hold`);
+    }
+    if (Object.keys(result.patch).length > 0) start(target === linearTracker ? "mondayItemId" : "linearIssueId", await current());
   };
 
   const deleteRecord = async (target: Tracker) => {
@@ -383,81 +619,88 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   let savesLeft = 6;
   let changesLeft = 4;
   let expiries = 0;
-  for (let turn = 0; ; turn += 1) {
-    if (turn === 5_000) {
-      problems.push("G4: the pushes did not settle");
-      break;
-    }
-    await settle();
-    const ready = waiting.filter((step) => !stopped.has(step.push));
-    const moves: Array<() => Promise<void> | void> = ready.map((step) => () => {
-      waiting.splice(waiting.indexOf(step), 1);
-      const outcome = pick(step.outcomes);
-      steps.push(`push ${step.push}: ${step.label} (${outcome})`);
-      step.run(outcome);
-    });
-    if (savesLeft > 0) {
-      for (let weight = 0; weight < Math.max(1, ready.length >> 1); weight += 1) {
-        moves.push(async () => {
-          savesLeft -= 1;
-          await save();
-        });
+  const run = async () => {
+    for (let turn = 0; ; turn += 1) {
+      if (turn === 5_000) {
+        problems.push("G4: the pushes did not settle");
+        return;
       }
-    }
-    for (const target of trackers) {
-      if (target.reports.length > 0) moves.push(() => deliver(target));
-      if (scenario.reports && changesLeft > 0 && random() < 0.3) {
-        moves.push(async () => {
-          changesLeft -= 1;
-          await changeInTracker(target);
-        });
+      await settle();
+      const ready = waiting.filter((step) => !stopped.has(step.push));
+      const moves: Array<() => Promise<void> | void> = ready.map((step) => () => {
+        waiting.splice(waiting.indexOf(step), 1);
+        const outcome = pick(step.outcomes);
+        steps.push(`${step.push ? `push ${step.push}` : "webhook"}: ${step.label} (${outcome})`);
+        step.run(outcome);
+      });
+      if (savesLeft > 0) {
+        for (let weight = 0; weight < Math.max(1, ready.length >> 1); weight += 1) {
+          moves.push(async () => {
+            savesLeft -= 1;
+            await save();
+          });
+        }
       }
-      if (scenario.deletions && random() < 0.03) moves.push(() => deleteRecord(target));
-    }
-    if (scenario.outages && ready.length > 0) {
-      if (expiries < 2 && random() < 0.05) {
-        moves.push(() => {
-          expiries += 1;
-          vi.setSystemTime(Date.now() + TRACKER_LINK_CLAIM_TTL_MS);
-          steps.push("a claim lifetime passes");
-        });
+      for (const target of trackers) {
+        // A delivery waits on its gated steps, so it runs beside the schedule.
+        if (target.reports.length > 0) {
+          moves.push(() => {
+            delivered.push(deliver(target).catch((error: unknown) => problems.push(`a delivery threw ${String(error)}`)));
+          });
+        }
+        if (scenario.reports && changesLeft > 0 && random() < 0.3) {
+          moves.push(async () => {
+            changesLeft -= 1;
+            await changeInTracker(target);
+          });
+        }
+        if (scenario.deletions && !finalRound && random() < 0.03) moves.push(() => deleteRecord(target));
       }
-      if (!exempt.stopped && random() < 0.03) {
-        moves.push(() => {
-          const victim = pick(ready).push;
-          stopped.add(victim);
-          exempt.stopped = true;
-          steps.push(`push ${victim} stops`);
-        });
+      if (scenario.outages && !finalRound && ready.length > 0) {
+        if (expiries < 2 && random() < 0.05) {
+          moves.push(() => {
+            expiries += 1;
+            vi.setSystemTime(Date.now() + TRACKER_LINK_CLAIM_TTL_MS);
+            steps.push("a claim lifetime passes");
+          });
+        }
+        if (!exempt.stopped && random() < 0.03) {
+          moves.push(() => {
+            const victim = pick(ready).push;
+            stopped.add(victim);
+            exempt.stopped = true;
+            steps.push(`push ${victim} stops`);
+          });
+        }
       }
+      if (moves.length === 0) return;
+      vi.setSystemTime(Date.now() + 100);
+      await pick(moves)();
     }
-    if (moves.length === 0) break;
-    vi.setSystemTime(Date.now() + 100);
-    await pick(moves)();
-  }
+  };
 
+  await run();
   await settle();
   if (!exempt.stopped) {
     if (waiting.length > 0) problems.push(`G4: still waiting: ${waiting.map((step) => step.label).join(", ")}`);
-    await Promise.all(results);
+    await Promise.all([...results, ...delivered]);
   }
   if (!scenario.outages && (exempt.stopped || exempt.expired || exempt.storage)) {
     problems.push("an outage happened in a scenario without outages");
   }
+  // A push that outlived its claim can reach a tracker after the push that
+  // took the claim over, and the pushes after that leave its status out.
+  if (!exempt.expired) problems.push(...leftOut, ...misjudged);
 
-  const final = await current();
+  const exempted = exempt.stopped || exempt.expired || exempt.unknownCreate || exempt.storage;
+  const settled = await current();
   for (const target of trackers) {
     const expected =
-      target.field === "linearIssueId" ? mapAgencyTaskToLinear(final) : mapAgencyTaskToMonday(final);
-    if (
-      !exempt.expired &&
-      !exempt.unknownCreate &&
-      !exempt.storage &&
-      target.creates > 1 + target.deletions
-    ) {
+      target.field === "linearIssueId" ? mapAgencyTaskToLinear(settled) : mapAgencyTaskToMonday(settled);
+    if (!exempt.expired && !exempt.unknownCreate && !exempt.storage && target.creates > 1 + target.deletions) {
       problems.push(`G5: ${target.creates} records created in ${target.field}`);
     }
-    if (exempt.stopped || exempt.expired || exempt.unknownCreate || exempt.storage) continue;
+    if (exempted) continue;
     if (target.applied.some((applied, index) => index > 0 && applied < target.applied[index - 1]!)) {
       problems.push(`G2: an older copy reached ${target.field} after a newer one`);
     }
@@ -466,14 +709,51 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       problems.push(`G3: nothing was sent to ${target.field}`);
       continue;
     }
-    const link = final[target.field];
+    // With reports, a tracker's report can land after a later push, so only
+    // the next push brings the tracker and the Task together (G9).
+    if (scenario.reports) continue;
+    const link = settled[target.field];
     const record = link ? target.records.get(link) : undefined;
     if (last.ok && target.lastDeletion < target.lastWrite && !sameFields(record, expected)) {
       problems.push(`G2: ${target.field} holds ${JSON.stringify(record)}, the Task maps to ${JSON.stringify(expected)}`);
     }
-    // With reports, the tracker's own report may write the Task after a failed last push.
-    if (!scenario.reports && !sameFields(last.sent, expected)) {
+    const sent = { ...last.sent, status: last.sent.status ?? last.status };
+    if (!sameFields(sent, expected)) {
       problems.push(`G3: the last push to ${target.field} sent ${JSON.stringify(last.sent)}, the Task maps to ${JSON.stringify(expected)}`);
+    }
+  }
+  // A stopped push never finishes, and one that outlived its claim can land
+  // after the push that took the claim over (both are known gaps).
+  if (exempt.stopped || exempt.expired || problems.length > 0) return { problems, steps };
+
+  // G9: once one more save of another field has reached both trackers with
+  // nothing failing, every tracker holds the Task as mapped, except a status
+  // AgencyOS has no equivalent for that the tracker holds at the Task's last
+  // status revision by the rule. Every push has returned by now, so a claim
+  // one of them could not drop belongs to no push, and is let expire.
+  finalRound = true;
+  savesLeft = 0;
+  changesLeft = 0;
+  const judged = misjudged.length;
+  vi.setSystemTime(Date.now() + TRACKER_LINK_CLAIM_TTL_MS);
+  holders.clear();
+  steps.push("a claim lifetime passes; one more save, with nothing failing");
+  await save({ title: "T-final" });
+  await run();
+  await settle();
+  if (waiting.length > 0) problems.push(`G4: still waiting: ${waiting.map((step) => step.label).join(", ")}`);
+  await Promise.all([...results, ...delivered]);
+  problems.push(...misjudged.slice(judged));
+  const final = await current();
+  for (const target of trackers) {
+    const expected = target.field === "linearIssueId" ? mapAgencyTaskToLinear(final) : mapAgencyTaskToMonday(final);
+    const link = final[target.field];
+    const record = link ? target.records.get(link) : undefined;
+    const held = record?.status === TRACKER_ONLY_STATUS[target.field] && target.keptAt === statusRevision;
+    if (!sameFields(record, held ? { ...expected, status: record.status } : expected)) {
+      problems.push(
+        `G9: ${target.field} holds ${JSON.stringify(record)}, the Task maps to ${JSON.stringify(expected)} (status revision ${statusRevision}, kept ${String(target.keptAt)})`,
+      );
     }
   }
   return { problems, steps };
@@ -484,7 +764,9 @@ const SCENARIOS: Array<[string, Scenario]> = [
   ["saves of a Task with no records yet", { linked: false, trackerFailures: false, deletions: false, reports: false, outages: false }],
   ["tracker failures and deleted records", { linked: false, trackerFailures: true, deletions: true, reports: false, outages: false }],
   ["changes made in the trackers, and the trackers' reports", { linked: true, trackerFailures: false, deletions: false, reports: true, outages: false }],
+  ["tracker-only statuses set in the trackers, with tracker failures", { linked: true, trackerFailures: true, deletions: false, reports: true, trackerOnly: true, outages: false }],
   ["stopped pushes, expired claims and storage failures", { linked: false, trackerFailures: true, deletions: true, reports: false, outages: true }],
+  ["tracker-only statuses through outages and deleted records", { linked: true, trackerFailures: true, deletions: true, reports: true, trackerOnly: true, outages: true }],
 ];
 
 describe("tracker pushes through seeded interleavings", () => {

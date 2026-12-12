@@ -4,7 +4,7 @@
 
 **Blocked by:** nothing (20 is committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/github/github-http-client.ts`, `github-client.ts`, `github-client.fake.ts`, `open-pr-from-task.ts` and their tests (only for item 1); `src/mastra/tools/search-tools.ts`, `src/mastra/agents/teammates.ts` and their tests (item 2); `src/lib/slack/get-slack-client.ts` and `src/lib/figma/get-figma-client.ts` (item 3); `.github/workflows/verify.yml` (item 4). Do not edit docs: list every doc line that must change under `outside_ownership`, with the file and the new wording.
 

@@ -350,6 +350,30 @@ describe("handleMondayWebhook", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  it("gives the claim up when Stuck cannot be held, so Monday.com's retry holds it and logs the conflict once", async () => {
+    const { deliver, tasks, task, mirrorElsewhere, holds, stored, logs, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(tasks, "holdTrackerStatus").mockRejectedValueOnce(failure);
+    holds({ status: null, statusLabel: "Stuck" });
+    const payload = statusChangeEvent({ label: "Stuck" });
+
+    await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
+    expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await logs()).toEqual([]);
+
+    const retry = await deliver(signedDelivery(payload));
+    const next = await tasks.claimTrackerPush("tenant-a", task.id, "mondayItemId", { token: "next", now: new Date() });
+
+    expect(retry).toMatchObject({ status: 200, body: { outcome: "conflict", patch: {} } });
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
+    ]);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(await stored()).toEqual(task);
+    expect(next).toMatchObject({ statusMirrored: true });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
   it("mirrors the Task read under the claim, with the change on top, when the read after finishing fails", async () => {
     const { deliver, tasks, mirrorElsewhere, task, stored, logs, events } = await setup();
     const start = events.start;
