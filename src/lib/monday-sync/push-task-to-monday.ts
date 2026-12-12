@@ -1,9 +1,11 @@
-import {
-  findIntegrationError,
-  IntegrationNotConfiguredError,
-} from "@/lib/integrations/errors";
+import { randomUUID } from "node:crypto";
+import { findIntegrationError } from "@/lib/integrations/errors";
 import type { Task } from "@/lib/tasks/schemas";
-import type { TaskRepository } from "@/lib/tasks/task-repository";
+import {
+  TRACKER_LINK_CLAIM_TTL_MS,
+  TRACKER_PUSH_STALLED_AFTER_MS,
+  type TaskRepository,
+} from "@/lib/tasks/task-repository";
 import { mapAgencyTaskToMonday, type MondayOutboundItem } from "./map-task";
 import {
   MondayClientError,
@@ -16,14 +18,33 @@ import type { SyncLogCreateInput } from "./sync-log-schemas";
 export type SyncTaskToMondayDeps = {
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
-  /** Called once per Task save, so a change to the configuration applies to the next save. */
-  getMonday: () => MondayClient;
+  /**
+   * Null while Monday.com is not connected. Called once per push, a push made
+   * again for a save that gave way included, so a change to the
+   * configuration applies to the next push.
+   */
+  getMonday: () => MondayClient | null;
 };
 
+/**
+ * `task` is the Task a push sent: as stored when it took the claim, or as
+ * linked to a new item. When this call claimed nothing, it is the copy the
+ * call was given. A push that went again for a save that gave way to it
+ * answers with the last round's result.
+ */
 export type MondaySyncResult =
-  /** Monday.com is not connected: nothing was mirrored and nothing was logged. */
+  /** Monday.com is not connected: nothing was claimed, mirrored or logged. */
   | { status: "skipped"; task: Task }
   | { status: "synced"; task: Task; mondayItemId: string }
+  /**
+   * Another push of this Task to Monday.com holds the claim, and this one sent
+   * nothing. That push took the claim after this change was saved, so it
+   * sends it; or this one marked the claim, so when that push finishes it
+   * pushes the Task again as stored then. A claim that is never finished (its
+   * push stopped, or Monday.com may have created the item) holds for
+   * TRACKER_LINK_CLAIM_TTL_MS, and the first save after that sends the Task.
+   */
+  | { status: "superseded"; task: Task }
   /** The failure is in the sync log. */
   | { status: "failed"; task: Task };
 
@@ -85,126 +106,237 @@ const isDeletedItem = (error: unknown): boolean => {
   );
 };
 
-type Attempt =
-  | { kind: "updated"; item: MondayItem }
-  | { kind: "created"; item: MondayItem; replaced?: string }
-  | { kind: "skipped" }
-  | { kind: "failed"; entry: Omit<SyncLogCreateInput, "tenantId" | "taskId" | "direction"> };
+/** Only a failure Monday.com reports as not carried out leaves no item behind. */
+const mayHaveCreated = (error: unknown): boolean =>
+  findIntegrationError(error)?.outcome !== "not_performed";
 
-const sendToMonday = async (
-  deps: SyncTaskToMondayDeps,
-  itemId: string | null,
-  mapped: MondayOutboundItem,
-): Promise<Attempt> => {
-  try {
-    const monday = deps.getMonday();
-    if (itemId === null) {
-      return { kind: "created", item: await monday.createItem(mapped) };
-    }
-    try {
-      return { kind: "updated", item: await monday.updateItem(itemId, mapped) };
-    } catch (error) {
-      if (!isDeletedItem(error)) throw error;
-    }
-
-    // The linked item was deleted in Monday.com: mirror the Task to a new item.
-    try {
-      return { kind: "created", item: await monday.createItem(mapped), replaced: itemId };
-    } catch (error) {
-      return {
-        kind: "failed",
-        entry: {
-          mondayItemId: itemId,
-          outcome: "error",
-          message: `Monday.com item ${itemId} no longer exists, and a new item could not be created: ${failureMessage(error)}`,
-          details: { ...failureDetails(error), mapped },
-        },
-      };
-    }
-  } catch (error) {
-    if (findIntegrationError(error) instanceof IntegrationNotConfiguredError) {
-      return { kind: "skipped" };
-    }
-    return {
-      kind: "failed",
-      entry: {
-        ...(itemId ? { mondayItemId: itemId } : {}),
-        outcome: "error",
-        message: `Could not ${itemId ? "update" : "create"} the Monday.com item: ${failureMessage(error)}`,
-        details: { ...failureDetails(error), mapped },
-      },
-    };
-  }
+/**
+ * Why a create failed, for the sync log. When the item may exist anyway, the
+ * claim on the Task is kept until it expires, and the first save after that
+ * creates another item, so the entry says so.
+ */
+const createFailureMessage = (prefix: string, error: unknown): string => {
+  const reason = failureMessage(error);
+  if (!mayHaveCreated(error)) return `${prefix}: ${reason}`;
+  const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  const minutes = TRACKER_LINK_CLAIM_TTL_MS / 60_000;
+  return `${prefix}: ${sentence} The item may already exist in Monday.com. If it does, delete it there, because AgencyOS creates another item on the first save of this Task more than ${minutes} minutes after this attempt.`;
 };
+
+const sameItem = (left: MondayOutboundItem, right: MondayOutboundItem): boolean =>
+  left.title === right.title &&
+  left.description === right.description &&
+  left.status === right.status &&
+  left.assignee === right.assignee;
+
+type Entry = Omit<SyncLogCreateInput, "tenantId" | "taskId" | "direction">;
+
+const logFor =
+  (syncLogs: SyncLogRepository, task: Task) =>
+  (entry: Entry): Promise<void> =>
+    record(syncLogs, { tenantId: task.tenantId, taskId: task.id, direction: "outbound", ...entry });
+
+/**
+ * This push holds the claim on `task`, or gave way to the push that holds it:
+ * one taken at `heldSince` and now marked, or (null) one taken after this
+ * change was saved.
+ */
+type Turn = { held: true; task: Task } | { held: false; heldSince: Date | null };
 
 /**
  * Mirrors a saved Task's status and assignee (and its AgencyOS-owned title and
  * description, shortened to Monday.com's limits) to Monday.com. Never throws:
- * a Monday.com failure is written to the sync log with outcome `error` and the
- * Task comes back as it was saved. The adapter sends each write once, so
- * nothing here retries.
+ * a Monday.com failure is written to the sync log with outcome `error`. The
+ * adapter sends each write once, so nothing here retries one.
+ *
+ * One push at a time reaches Monday.com for a Task. A push holds the Task's
+ * Monday.com claim and sends the Task as stored when it took it, so an older
+ * copy cannot land after a newer one. A push that finds the claim held marks
+ * it and gives way; the holder finds the mark when it finishes and pushes the
+ * Task again as stored then, even when that matches what it sent, because the
+ * item may have changed in Monday.com meanwhile. A push that creates the item
+ * sends on a change saved meanwhile once it has linked it. Monday.com's
+ * webhook sets no mark and finds no Task before its item is linked, so a
+ * change Monday.com reported never by itself makes a push to Monday.com. An
+ * item is created only under the claim, so two pushes cannot both create one.
  */
-export const syncTaskToMonday =
-  (deps: SyncTaskToMondayDeps) =>
-  async (task: Task): Promise<MondaySyncResult> => {
+export const syncTaskToMonday = (deps: SyncTaskToMondayDeps) => {
+  const sync = async (task: Task): Promise<MondaySyncResult> => {
+    const log = logFor(deps.syncLogs, task);
+    const itemId = linkedItemId(task);
+
+    let monday: MondayClient | null;
+    try {
+      monday = deps.getMonday();
+    } catch (error) {
+      await log({
+        outcome: "error",
+        message: `Could not ${itemId ? "update" : "create"} the Monday.com item: ${failureMessage(error)}`,
+        details: { ...failureDetails(error), mapped: mapAgencyTaskToMonday(task) },
+      });
+      return { status: "failed", task };
+    }
+    if (monday === null) return { status: "skipped", task };
+
+    const token = randomUUID();
+    let turn: Turn;
+    try {
+      turn = await takeTurn(task, token);
+    } catch (error) {
+      await log({
+        ...(itemId ? { mondayItemId: itemId } : {}),
+        outcome: "error",
+        message: itemId
+          ? "Could not reserve the Task to update its Monday.com item, so the item was not updated."
+          : "Could not reserve the Task for a new Monday.com item, so none was created.",
+        details: { ...failureDetails(error), mapped: mapAgencyTaskToMonday(task) },
+      });
+      return { status: "failed", task };
+    }
+    if (turn.held) return push(monday, turn.task, token);
+
+    const { heldSince } = turn;
+    if (heldSince !== null && Date.now() - heldSince.getTime() > TRACKER_PUSH_STALLED_AFTER_MS) {
+      const expires = new Date(heldSince.getTime() + TRACKER_LINK_CLAIM_TTL_MS);
+      await log({
+        ...(itemId ? { mondayItemId: itemId } : {}),
+        outcome: "error",
+        message: `This change is waiting on a push of this Task to Monday.com that started at ${heldSince.toISOString()} and may have stopped. The first save of this Task after ${expires.toISOString()} sends it.`,
+        details: { mapped: mapAgencyTaskToMonday(task), claimedAt: heldSince.toISOString() },
+      });
+    }
+    return { status: "superseded", task };
+  };
+
+  /**
+   * Takes the Task's Monday.com claim, or marks the claim another push holds.
+   * When that push finished in between, takes the claim again; another push
+   * that has taken it by then read the Task after this change was saved.
+   */
+  const takeTurn = async (task: Task, token: string): Promise<Turn> => {
+    const now = new Date();
+    const claimed = await deps.tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
+      token,
+      now,
+    });
+    if (claimed !== null) return { held: true, task: claimed };
+    const heldSince = await deps.tasks.markTrackerPushPending(task.tenantId, task.id, "mondayItemId", now);
+    if (heldSince !== null) return { held: false, heldSince };
+    const retaken = await deps.tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", {
+      token,
+      now: new Date(),
+    });
+    return retaken !== null ? { held: true, task: retaken } : { held: false, heldSince: null };
+  };
+
+  /** Drops this push's claim. Null when another push took it over, or it could not be dropped and expires. */
+  const finish = (task: Task, token: string) =>
+    deps.tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", token).catch(() => null);
+
+  /**
+   * Sends the Task as this push claimed it: an update when it is linked,
+   * otherwise a new item. A push that goes again starts before this one's
+   * entry is written, which can post to Slack: the sooner it reads the Task,
+   * the less time Monday.com's report of this push has to set the Task back
+   * first.
+   */
+  const push = async (monday: MondayClient, task: Task, token: string): Promise<MondaySyncResult> => {
+    const log = logFor(deps.syncLogs, task);
     const mapped = mapAgencyTaskToMonday(task);
     const itemId = linkedItemId(task);
-    const base = { tenantId: task.tenantId, taskId: task.id, direction: "outbound" as const };
+    if (itemId === null) return createAndLink(monday, task, mapped, token, null);
 
-    const attempt = await sendToMonday(deps, itemId, mapped);
-    switch (attempt.kind) {
-      case "skipped":
-        return { status: "skipped", task };
-      case "failed":
-        await record(deps.syncLogs, { ...base, ...attempt.entry });
-        return { status: "failed", task };
-      case "updated":
-        await record(deps.syncLogs, {
-          ...base,
-          mondayItemId: attempt.item.id,
-          outcome: "success",
-          message: "Updated Monday item status/assignee from AgencyOS task",
-          details: { mapped },
-        });
-        return { status: "synced", task, mondayItemId: attempt.item.id };
-      case "created":
-        break;
-      default: {
-        const _exhaustive: never = attempt;
-        return _exhaustive;
-      }
-    }
-
-    const mondayItemId = attempt.item.id;
-    let linked: Task | null;
+    let item: MondayItem;
     try {
-      linked = await deps.tasks.updateByTenantAndId(task.tenantId, task.id, {
-        mondayItemId,
+      item = await monday.updateItem(itemId, mapped);
+    } catch (error) {
+      if (isDeletedItem(error)) {
+        // The linked item was deleted in Monday.com: mirror the Task to a new item.
+        return createAndLink(monday, task, mapped, token, itemId);
+      }
+      const finished = await finish(task, token);
+      // A save that gave way to this push still gets its own attempt.
+      const next = finished?.pending ? sync(finished.task) : null;
+      await log({
+        mondayItemId: itemId,
+        outcome: "error",
+        message: `Could not update the Monday.com item: ${failureMessage(error)}`,
+        details: { ...failureDetails(error), mapped },
       });
-    } catch {
-      linked = null;
+      return next ?? { status: "failed", task };
     }
+
+    const finished = await finish(task, token);
+    // A save that gave way to this push is sent on even when the Task now
+    // matches what this push sent: the item may have changed in Monday.com since.
+    const next = finished?.pending ? sync(finished.task) : null;
+    await log({
+      mondayItemId: item.id,
+      outcome: "success",
+      message: "Updated Monday item status/assignee from AgencyOS task",
+      details: { mapped },
+    });
+    return next ?? { status: "synced", task, mondayItemId: item.id };
+  };
+
+  const createAndLink = async (
+    monday: MondayClient,
+    task: Task,
+    mapped: MondayOutboundItem,
+    token: string,
+    replaced: string | null,
+  ): Promise<MondaySyncResult> => {
+    const log = logFor(deps.syncLogs, task);
+
+    let item: MondayItem;
+    try {
+      item = await monday.createItem(mapped);
+    } catch (error) {
+      // Monday.com refused, so there is no item: let the claim go. Otherwise
+      // keep it until it expires, so the next pushes do not create a second item.
+      const finished = mayHaveCreated(error) ? null : await finish(task, token);
+      const next = finished?.pending ? sync(finished.task) : null;
+      await log({
+        ...(replaced ? { mondayItemId: replaced } : {}),
+        outcome: "error",
+        message: createFailureMessage(
+          replaced
+            ? `Monday.com item ${replaced} no longer exists, and a new item could not be created`
+            : "Could not create the Monday.com item",
+          error,
+        ),
+        details: { ...failureDetails(error), mapped },
+      });
+      return next ?? { status: "failed", task };
+    }
+
+    const mondayItemId = item.id;
+    const linked = await deps.tasks
+      .completeTrackerLink(task.tenantId, task.id, "mondayItemId", token, mondayItemId)
+      .catch(() => null);
     if (linked === null) {
-      await record(deps.syncLogs, {
-        ...base,
+      await log({
         mondayItemId,
         outcome: "error",
-        message: `Created Monday.com item ${mondayItemId} but could not save its link on the Task, so the next save of this Task creates another item.`,
+        message: `Created Monday.com item ${mondayItemId} but could not save its link on the Task. Delete it in Monday.com, because AgencyOS creates another item on the first save of this Task more than ${TRACKER_LINK_CLAIM_TTL_MS / 60_000} minutes after this attempt.`,
         details: { mapped },
       });
       return { status: "failed", task };
     }
 
-    await record(deps.syncLogs, {
-      ...base,
+    // A save made while the item was being created gave way to this push;
+    // `linked` holds it, so send it on now.
+    const next = sameItem(mapAgencyTaskToMonday(linked), mapped) ? null : sync(linked);
+    await log({
       mondayItemId,
       outcome: "success",
-      message: attempt.replaced
-        ? `Monday.com item ${attempt.replaced} no longer exists, so the Task was mirrored to a new item and linked to it`
+      message: replaced
+        ? `Monday.com item ${replaced} no longer exists, so the Task was mirrored to a new item and linked to it`
         : "Created Monday item from AgencyOS task",
-      details: attempt.replaced
-        ? { mapped, replacedMondayItemId: attempt.replaced }
-        : { mapped },
+      details: replaced ? { mapped, replacedMondayItemId: replaced } : { mapped },
     });
-    return { status: "synced", task: linked, mondayItemId };
+    return next ?? { status: "synced", task: linked, mondayItemId };
   };
+
+  return sync;
+};

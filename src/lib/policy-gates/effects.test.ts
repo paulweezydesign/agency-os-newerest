@@ -12,11 +12,11 @@ import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifa
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import { createStripeHttpClient } from "@/lib/stripe/stripe-http-client";
-import { createPolicyGateEffects } from "./effects";
+import { createPolicyGateEffects, policyGateExpireIdempotencyKey, policyGateIdempotencyKey } from "./effects";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
-import { createPolicyGateService } from "./policy-gate-service";
-import { handleDecidePolicyGate } from "./policy-gates-api";
-import type { PolicyGateActionType } from "./schemas";
+import { createPolicyGateService, InvalidPolicyGateRequestError } from "./policy-gate-service";
+import { handleDecidePolicyGate, handleRequestPolicyGate } from "./policy-gates-api";
+import { hasSowSnapshot, type PolicyGateActionType } from "./schemas";
 
 const TENANT = "tenant-a";
 const RESEND_ENV = {
@@ -27,7 +27,8 @@ const STRIPE_ENV = {
   STRIPE_SECRET_KEY: "test-token",
   AGENCYOS_APP_URL: "https://agencyos.example.test",
 };
-const CONNECTED: EnvSource = { ...RESEND_ENV, ...STRIPE_ENV };
+const WEBHOOK_ENV = { STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" };
+const CONNECTED: EnvSource = { ...RESEND_ENV, ...STRIPE_ENV, ...WEBHOOK_ENV };
 
 const operator: AuthSession = {
   user: { id: "operator-1", role: "agent-operator", tenantId: TENANT },
@@ -47,6 +48,8 @@ const SESSION_URL = `https://checkout.stripe.com/c/pay/${SESSION_ID}`;
 
 // Trimmed from the "Response" example of Create a Checkout Session:
 // https://docs.stripe.com/api/checkout/sessions/create
+const EXPIRES_AT = 1679686615;
+
 const checkoutSession = (amountTotal: number) => ({
   status: 200,
   json: {
@@ -54,6 +57,7 @@ const checkoutSession = (amountTotal: number) => ({
     object: "checkout.session",
     amount_total: amountTotal,
     currency: "usd",
+    expires_at: EXPIRES_AT,
     mode: "payment",
     payment_status: "unpaid",
     status: "open",
@@ -75,7 +79,8 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
   const effects = createPolicyGateEffects({
     resend, stripe, artifacts, projects, clients, depositRequests, env,
   });
-  const service = createPolicyGateService(gates, actionLogs, effects.run, undefined, effects.prepare);
+  const service = createPolicyGateService(gates, actionLogs, effects.run, undefined, effects.prepare,
+    effects.resolveRequest);
 
   const request = (actionType: PolicyGateActionType, payload: Record<string, unknown>, projectId?: string) =>
     service.request({ tenantId: TENANT, actionType, payload, projectId,
@@ -92,8 +97,8 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
       budget: 5000, timelineStart: "2026-01-01", timelineEnd: "2026-06-01" });
   };
 
-  return { scripted, resend, stripe, gates, clients, artifacts, depositRequests, request, approve,
-    decisionLogs, createProject };
+  return { scripted, resend, stripe, gates, actionLogs, clients, artifacts, depositRequests, effects, service,
+    request, approve, decisionLogs, createProject };
 };
 
 const email = { to: "lead@client.test", subject: "Kickoff", body: "Hello from the studio." };
@@ -252,6 +257,27 @@ describe("client_email effect", () => {
     expect(scripted.requests).toHaveLength(1);
   });
 
+  it("returns the sent gate when only the success log entry cannot be written", async () => {
+    const { scripted, gates, actionLogs, request, approve } = setup({ steps: [RESEND_SENT] });
+    const gate = await request("client_email", email);
+    const append = actionLogs.append.bind(actionLogs);
+    vi.spyOn(actionLogs, "append").mockImplementation((entry) =>
+      entry.toolName === "policyGates.approve" && entry.status === "success"
+        ? Promise.reject(new Error("Database unavailable"))
+        : append(entry));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await approve(gate.id);
+
+    expect(result).toMatchObject({ status: 200, body: { effectStatus: "succeeded",
+      effectReference: { provider: "resend", id: RESEND_SENT.json.id } } });
+    expect(scripted.requests).toHaveLength(1);
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "succeeded" });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining(`gate ${gate.id} is recorded`));
+    expect(logged.mock.calls.flat().join(" ")).not.toContain("Database unavailable");
+    logged.mockRestore();
+  });
+
   it("approves a dry-run gate without checking or contacting a provider", async () => {
     const { resend, gates, approve } = setup({ env: {} });
     const gate = await gates.create({ tenantId: TENANT, actionType: "client_email",
@@ -265,80 +291,180 @@ describe("client_email effect", () => {
 });
 
 describe("sow_send effect", () => {
-  it("emails the SOW to the Client's contact email", async () => {
-    const { scripted, artifacts, request, approve, createProject } = setup({ steps: [RESEND_SENT] });
-    const project = await createProject("owner@client.test");
-    const sow = await artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
+  const createSow = async (
+    world: ReturnType<typeof setup>,
+    contactEmail: string | undefined = "owner@client.test",
+  ) => {
+    const project = await world.createProject(contactEmail);
+    const sow = await world.artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
       title: "Website rebuild", body: "Scope, timeline and price." });
-    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id, title: sow.title }, project.id);
+    return { project, sow };
+  };
 
-    const result = await approve(gate.id);
+  it("stores the recipient, subject and body when the send is requested", async () => {
+    const world = setup();
+    const { project, sow } = await createSow(world);
+
+    const gate = await world.request("sow_send",
+      { artifactId: sow.id, projectId: project.id, title: sow.title }, project.id);
+
+    expect(gate.payload).toEqual({ artifactId: sow.id, projectId: project.id, title: sow.title,
+      to: "owner@client.test", subject: "Statement of work: Website rebuild",
+      body: "Scope, timeline and price.", clientId: project.clientId, sowSnapshot: 1 });
+    expect(hasSowSnapshot(gate.payload)).toBe(true);
+    expect(world.scripted.requests).toHaveLength(0);
+  });
+
+  it("emails exactly what was stored, even after the Client's contact email changes", async () => {
+    const world = setup({ steps: [RESEND_SENT] });
+    const { project, sow } = await createSow(world);
+    const gate = await world.request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id);
+    const client = (await world.clients.getByTenantAndId(TENANT, project.clientId))!;
+    vi.spyOn(world.clients, "getByTenantAndId").mockResolvedValue({ ...client, contactEmail: "new@client.test" });
+
+    const result = await world.approve(gate.id);
 
     expect(result).toMatchObject({ status: 200, body: { effectStatus: "succeeded",
       effectReference: { provider: "resend", id: RESEND_SENT.json.id } } });
-    expect(scripted.requests).toHaveLength(1);
-    expect(scripted.requests[0]).toMatchObject({
+    expect(world.scripted.requests).toHaveLength(1);
+    expect(world.scripted.requests[0]).toMatchObject({
       headers: { "idempotency-key": `policy-gate/${gate.id}` },
       json: { to: ["owner@client.test"], subject: "Statement of work: Website rebuild",
         text: "Scope, timeline and price." },
     });
   });
 
+  it("records its own recipient, whatever the request carried", async () => {
+    const world = setup();
+    const { project, sow } = await createSow(world);
+
+    const gate = await world.request("sow_send",
+      { artifactId: sow.id, projectId: project.id, to: "someone@else.test", body: "Other" }, project.id);
+
+    expect(gate.payload).toMatchObject({ to: "owner@client.test", body: "Scope, timeline and price." });
+  });
+
+  it("stores its own snapshot marker and recipient when the request carried both", async () => {
+    const world = setup({ steps: [RESEND_SENT] });
+    const { project, sow } = await createSow(world);
+
+    const created = await handleRequestPolicyGate({ session: operator, service: world.service, body: {
+      actionType: "sow_send", projectId: project.id,
+      payload: { artifactId: sow.id, projectId: project.id, sowSnapshot: "from the request",
+        to: "someone@else.test", subject: "Not the SOW", body: "Other text" } } });
+
+    expect(created).toMatchObject({ status: 201, body: { payload: {
+      to: "owner@client.test", subject: "Statement of work: Website rebuild",
+      body: "Scope, timeline and price.", sowSnapshot: 1 } } });
+    const gateId = created.status === 201 ? created.body.id : "";
+    expect(await world.approve(gateId)).toMatchObject({ status: 200 });
+    expect(world.scripted.requests[0]?.json).toMatchObject({ to: ["owner@client.test"],
+      subject: "Statement of work: Website rebuild", text: "Scope, timeline and price." });
+  });
+
+  it("writes the marker over one the resolver is handed", async () => {
+    const world = setup();
+    const { project, sow } = await createSow(world);
+
+    const payload = await world.effects.resolveRequest({ tenantId: TENANT, actionType: "sow_send",
+      payload: { artifactId: sow.id, sowSnapshot: "from the request" }, projectId: project.id });
+
+    expect(payload.sowSnapshot).toBe(1);
+  });
+
+  it("stores nothing when a refused request carried the marker and its own recipient", async () => {
+    const world = setup();
+    const project = await world.createProject();
+
+    const result = await handleRequestPolicyGate({ session: operator, service: world.service, body: {
+      actionType: "sow_send", projectId: project.id,
+      payload: { artifactId: "no-such-artifact", projectId: project.id, sowSnapshot: 1,
+        to: "someone@else.test", subject: "Not the SOW", body: "Other text" } } });
+
+    expect(result).toEqual({ status: 400, body: { error: "The SOW artifact no longer exists on this Project." } });
+    expect(await world.gates.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it("stores a request for another action without the marker it carried", async () => {
+    const world = setup();
+
+    const created = await handleRequestPolicyGate({ session: operator, service: world.service,
+      body: { actionType: "client_email", payload: { ...email, sowSnapshot: 1 } } });
+
+    expect(created).toMatchObject({ status: 201 });
+    const [gate] = await world.gates.listByTenant(TENANT);
+    expect(gate?.payload).toEqual(email);
+  });
+
   it.each([
-    { label: "the artifact is missing", contactEmail: "owner@client.test", artifact: "missing" },
-    { label: "the artifact is not a SOW", contactEmail: "owner@client.test", artifact: "brief" },
-    { label: "the Client has no contact email", contactEmail: undefined, artifact: "sow" },
-  ] as const)("refuses with 400 before the claim when $label", async ({ contactEmail, artifact }) => {
-    const { scripted, resend, gates, artifacts, request, approve, createProject } = setup();
+    { label: "the artifact is missing", contactEmail: "owner@client.test", artifact: "missing",
+      reason: "The SOW artifact no longer exists on this Project." },
+    { label: "the artifact is not a SOW", contactEmail: "owner@client.test", artifact: "brief",
+      reason: "The SOW artifact no longer exists on this Project." },
+    { label: "the Client has no contact email", contactEmail: undefined, artifact: "sow",
+      reason: "The Project's Client has no contact email." },
+    { label: "the contact email has a display name", contactEmail: "Owner <owner@client.test>", artifact: "sow",
+      reason: "The Client's contact email must be one email address such as name@example.com, without a display name." },
+  ] as const)("refuses the request with 400 and queues nothing when $label", async ({ contactEmail, artifact, reason }) => {
+    const { gates, artifacts, service, createProject } = setup();
     const project = await createProject(contactEmail);
     const artifactId = artifact === "missing" ? "no-such-artifact" : (await artifacts.create({
       tenantId: TENANT, projectId: project.id, kind: artifact, title: "Doc", body: "Body" })).id;
-    const gate = await request("sow_send", { artifactId, projectId: project.id }, project.id);
 
-    const result = await approve(gate.id);
+    const result = await handleRequestPolicyGate({ session: operator, service,
+      body: { actionType: "sow_send", payload: { artifactId, projectId: project.id }, projectId: project.id } });
 
-    expect(result.status).toBe(400);
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
-    expect(resend).not.toHaveBeenCalled();
-    expect(scripted.requests).toHaveLength(0);
+    expect(result).toEqual({ status: 400, body: { error: reason } });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
   });
 
-  it("refuses with 400 before the claim when the SOW belongs to another Project", async () => {
-    const { scripted, resend, gates, artifacts, request, approve, createProject } = setup();
-    const project = await createProject("owner@client.test");
-    const other = await createProject("other@client.test");
-    const sow = await artifacts.create({ tenantId: TENANT, projectId: other.id, kind: "sow",
+  it("refuses the request when the SOW belongs to another Project", async () => {
+    const world = setup();
+    const project = await world.createProject("owner@client.test");
+    const other = await world.createProject("other@client.test");
+    const sow = await world.artifacts.create({ tenantId: TENANT, projectId: other.id, kind: "sow",
       title: "Other rebuild", body: "Another Project's scope." });
-    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id);
 
-    const result = await approve(gate.id);
-
-    expect(result).toMatchObject({ status: 400,
-      body: { error: expect.stringContaining("The SOW artifact no longer exists on this Project.") } });
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
-    expect(resend).not.toHaveBeenCalled();
-    expect(scripted.requests).toHaveLength(0);
+    await expect(world.request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id))
+      .rejects.toEqual(new InvalidPolicyGateRequestError("The SOW artifact no longer exists on this Project."));
+    expect(await world.gates.listByTenant(TENANT)).toEqual([]);
   });
 
-  it("records failed, with nothing sent, when the contact email is removed after the check", async () => {
-    const { scripted, resend, gates, clients, artifacts, request, approve, createProject } = setup();
+  it.each([
+    { label: "names only the artifact", extra: {} },
+    { label: "carries its own recipient, subject and body",
+      extra: { to: "someone@else.test", subject: "Not the SOW", body: "Other text" } },
+    { label: "carries them with a marker AgencyOS never wrote",
+      extra: { to: "someone@else.test", subject: "Not the SOW", body: "Other text", sowSnapshot: "1" } },
+  ])("refuses with 400 a gate stored before the snapshot that $label, and leaves it deniable", async ({ extra }) => {
+    const { scripted, resend, gates, service, approve, createProject, artifacts } = setup({ steps: [RESEND_SENT] });
     const project = await createProject("owner@client.test");
     const sow = await artifacts.create({ tenantId: TENANT, projectId: project.id, kind: "sow",
       title: "Website rebuild", body: "Scope, timeline and price." });
-    const gate = await request("sow_send", { artifactId: sow.id, projectId: project.id }, project.id);
-    const client = (await clients.getByTenantAndId(TENANT, project.clientId))!;
-    // The check before the claim still sees the address; the send after it no longer does.
-    vi.spyOn(clients, "getByTenantAndId")
-      .mockResolvedValueOnce(client)
-      .mockResolvedValueOnce({ ...client, contactEmail: undefined });
+    const legacy = await gates.create({ tenantId: TENANT, actionType: "sow_send",
+      payload: { artifactId: sow.id, projectId: project.id, title: sow.title, ...extra }, projectId: project.id,
+      requestedBy: "operator", correlationId: "legacy" });
 
-    const result = await approve(gate.id);
+    const result = await approve(legacy.id);
 
-    expect(result).toEqual({ status: 502, body: { error:
-      "Nothing left AgencyOS. The Project's Client has no contact email. The action can be requested again." } });
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "approved", effectRan: false,
-      effectStatus: "failed", effectError: "The Project's Client has no contact email." });
+    expect(result).toEqual({ status: 400, body: { error:
+      "Approval not recorded. The saved action is invalid: It was requested before AgencyOS stored the recipient and content of a SOW send, so what it would send cannot be shown. Deny it and request a corrected action." } });
+    expect(await gates.getByTenantAndId(TENANT, legacy.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
     expect(resend).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+    expect(await service.deny({ tenantId: TENANT, gateId: legacy.id, decidedBy: "operator", correlationId: "deny" }))
+      .toMatchObject({ status: "denied", effectRan: false });
+  });
+
+  it("refuses with 400 a stored recipient that is not one address", async () => {
+    const { scripted, gates, approve } = setup({ steps: [RESEND_SENT] });
+    const gate = await gates.create({ tenantId: TENANT, actionType: "sow_send",
+      payload: { artifactId: "sow-1", to: "a@client.test, b@client.test", subject: "SOW", body: "Body",
+        sowSnapshot: 1 },
+      requestedBy: "operator", correlationId: "tampered" });
+
+    expect(await approve(gate.id)).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("The recipient must be one email address") } });
     expect(scripted.requests).toHaveLength(0);
   });
 });
@@ -367,7 +493,8 @@ describe("invoice_or_deposit effect", () => {
     expect(form.get("metadata[tenantId]")).toBe(TENANT);
     expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([
       expect.objectContaining({ tenantId: TENANT, projectId: project.id, gateId: gate.id,
-        sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open" }),
+        sessionId: SESSION_ID, url: SESSION_URL, amount: 1250.5, currency: "usd", status: "open",
+        expiresAt: new Date(EXPIRES_AT * 1000).toISOString() }),
     ]);
   });
 
@@ -403,18 +530,74 @@ describe("invoice_or_deposit effect", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
+  it("refuses with 409 while the Stripe webhook is not configured, naming its variable", async () => {
+    const { scripted, stripe, gates, depositRequests, request, approve, createProject } = setup({
+      env: { ...RESEND_ENV, ...STRIPE_ENV },
+    });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await approve(gate.id);
+
+    expect(result).toEqual({ status: 409, body: { error:
+      "Approval not recorded. Stripe payment webhook is not connected. Set STRIPE_WEBHOOK_SECRET in the server environment." } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("refuses with 503 before the claim when the Deposit request store is not ready", async () => {
+    const { scripted, stripe, gates, depositRequests, request, approve, decisionLogs, createProject } = setup({
+      steps: [checkoutSession(125050)],
+    });
+    const ready = vi.spyOn(depositRequests, "ready")
+      .mockRejectedValueOnce(Object.assign(new Error("index build failed on db-host:27017"), { name: "MongoServerError" }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const refused = await approve(gate.id);
+
+    expect(refused).toEqual({ status: 503, body: { error:
+      "Approval not recorded. AgencyOS cannot store the Deposit request right now, so nothing was sent and the gate stays pending. Try again in a minute." } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
+    expect(await decisionLogs(gate.correlationId)).toEqual([]);
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+    expect(logged.mock.calls.flat().join(" ")).not.toContain("db-host");
+    logged.mockRestore();
+
+    // Once the store is ready again the same gate goes through.
+    expect(await approve(gate.id)).toMatchObject({ status: 200, body: { effectStatus: "succeeded" } });
+    expect(ready).toHaveBeenCalledTimes(2);
+    expect(scripted.requests).toHaveLength(1);
+  });
+
   it.each([
     { label: "no amount", payload: {} },
     { label: "a fraction of a cent", payload: { amount: 10.005 } },
     { label: "another currency", payload: { amount: 100, currency: "eur" } },
+    { label: "more than Stripe can charge", payload: { amount: 10_000_000_000 } },
   ])("refuses a Deposit with $label with 400 before the claim", async ({ payload }) => {
-    const { stripe, gates, request, approve, createProject } = setup();
+    const { scripted, stripe, gates, request, approve, createProject } = setup();
     const project = await createProject();
     const gate = await request("invoice_or_deposit", { ...payload, projectId: project.id }, project.id);
 
     expect((await approve(gate.id)).status).toBe(400);
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending" });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
     expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("says why a Deposit above Stripe's maximum is refused", async () => {
+    const { request, approve, createProject } = setup();
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit",
+      { ...depositPayload(project.id), amount: 10_000_000_000 }, project.id);
+
+    expect(await approve(gate.id)).toMatchObject({ status: 400,
+      body: { error: expect.stringContaining("Deposit amount is more than Stripe can charge ($9,999,999,999.99).") } });
   });
 
   it("refuses a Deposit for a Project that does not exist with 400 before the claim", async () => {
@@ -444,20 +627,197 @@ describe("invoice_or_deposit effect", () => {
     expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "failed", effectRan: false });
     expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
   });
+});
 
-  it("leaves the gate unknown, with the session id, when the Deposit request cannot be stored", async () => {
-    const { gates, depositRequests, request, approve, createProject } = setup({
-      steps: [checkoutSession(125050)],
+describe("invoice_or_deposit effect when the Deposit request cannot be stored", () => {
+  // The "Response" example of Expire a Checkout Session, trimmed, for this session:
+  // https://docs.stripe.com/api/checkout/sessions/expire
+  const EXPIRED = { status: 200, json: { id: SESSION_ID, object: "checkout.session", amount_total: 125050,
+    currency: "usd", mode: "payment", payment_status: "unpaid", status: "expired", url: null } };
+  // Stripe documents only that it "Returns an error if the Checkout Session has
+  // already expired or isn't in an expireable state", so the session is read back.
+  const NOT_EXPIRABLE = { status: 400,
+    json: { error: { type: "invalid_request_error", message: "This Checkout Session is not in an expirable state." } } };
+  // https://docs.stripe.com/api/checkout/sessions/retrieve
+  const retrieved = (status: "open" | "complete" | "expired", paymentStatus = "unpaid") => ({ status: 200,
+    json: { id: SESSION_ID, object: "checkout.session", amount_total: 125050, currency: "usd", mode: "payment",
+      payment_status: paymentStatus, status, url: status === "open" ? SESSION_URL : null } });
+  const TODAY = { status: "approved", effectStatus: "unknown", effectRan: false,
+    effectError: "effect_completion_unconfirmed" };
+
+  const depositPayload = (projectId: string) => ({ kind: "deposit", amount: 1250.5, projectId, currency: "usd" });
+
+  const unrecorded = async (steps: ScriptedStep[]) => {
+    const world = setup({ steps: [checkoutSession(125050), ...steps] });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+    const result = await world.approve(gate.id);
+    const stored = await world.gates.getByTenantAndId(TENANT, gate.id);
+    const log = logged.mock.calls.flat().join(" ");
+    logged.mockRestore();
+    return { ...world, project, gate, result, stored, log };
+  };
+
+  it("keys the expiry by gate", () => {
+    expect(policyGateExpireIdempotencyKey("gate-1")).toBe("policy-gate/gate-1/expire");
+    expect(policyGateExpireIdempotencyKey("gate-1")).toBe(`${policyGateIdempotencyKey("gate-1")}/expire`);
+  });
+
+  it("expires the session it could not record and leaves the gate unknown, marked expired", async () => {
+    const { scripted, stripe, depositRequests, project, gate, result, stored, log, decisionLogs } =
+      await unrecorded([EXPIRED]);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(scripted.requests.map((sent) => [sent.method, sent.url, sent.headers["idempotency-key"], sent.body]))
+      .toEqual([
+        ["POST", "https://api.stripe.com/v1/checkout/sessions", `policy-gate/${gate.id}`, expect.any(String)],
+        ["POST", `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}/expire`, `policy-gate/${gate.id}/expire`,
+          undefined],
+      ]);
+    expect(scripted.remaining()).toBe(0);
+    expect(stripe).toHaveBeenCalledTimes(1);
+    expect(stored).toMatchObject({ ...TODAY,
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+    expect(await decisionLogs(gate.correlationId)).toEqual([
+      expect.objectContaining({ status: "error", output: { completionUnconfirmed: true, recoverable: false,
+        effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } } }),
+    ]);
+    expect(log).toBe("");
+  });
+
+  it("marks a session Stripe had already expired as expired", async () => {
+    const { scripted, stored } = await unrecorded([NOT_EXPIRABLE, retrieved("expired")]);
+
+    expect(stored?.effectReference).toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL,
+      sessionStatus: "expired" });
+    expect(scripted.requests.map((sent) => sent.method)).toEqual(["POST", "POST", "GET"]);
+  });
+
+  it.each(["paid", "unpaid"])("marks a session already completed (%s) as complete, never expired", async (paymentStatus) => {
+    const { result, stored } = await unrecorded([NOT_EXPIRABLE, retrieved("complete", paymentStatus)]);
+
+    expect(result.status).toBe(503);
+    expect(stored).toMatchObject({ ...TODAY,
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "complete" } });
+  });
+
+  it.each([
+    { label: "a server error", steps: [{ status: 500 }, { status: 500 }, { status: 500 }] },
+    { label: "no answer", steps: [new TypeError("socket hang up"), new TypeError("socket hang up"),
+      new TypeError("socket hang up")] },
+    { label: "a refusal for a session still open", steps: [NOT_EXPIRABLE, retrieved("open")] },
+    { label: "a refusal for a session that cannot be read back", steps: [NOT_EXPIRABLE, { status: 500 },
+      { status: 500 }, { status: 500 }] },
+    { label: "an answer it cannot read", steps: [{ status: 200, json: { object: "checkout.session" } }] },
+  ])("leaves the gate exactly as before when the expiry meets $label", async ({ steps }) => {
+    const { scripted, result, stored, gate, log } = await unrecorded(steps);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(scripted.remaining()).toBe(0);
+    expect(stored).toMatchObject(TODAY);
+    expect(stored?.effectReference).toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(log).toContain(`[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired:`);
+  });
+
+  it("keeps the key out of the gate and the log when the expiry is refused", async () => {
+    const refusal = { status: 401,
+      json: { error: { type: "invalid_request_error", message: `Invalid API Key provided: ${STRIPE_ENV.STRIPE_SECRET_KEY}` } } };
+    const { stored, log } = await unrecorded([refusal, refusal]);
+
+    expect(log).toContain("[redacted]");
+    expect(log).not.toContain(STRIPE_ENV.STRIPE_SECRET_KEY);
+    expect(JSON.stringify(stored)).not.toContain(STRIPE_ENV.STRIPE_SECRET_KEY);
+    expect(stored?.effectReference).not.toHaveProperty("sessionStatus");
+  });
+
+  it("logs only the class of an error that is not an integration failure", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    const client = createStripeHttpClient(STRIPE_ENV, { fetch: world.scripted.fetch });
+    world.stripe.mockReturnValue({ ...client, expireCheckoutSession: () => {
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoServerError" });
+    } });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    expect((await world.approve(gate.id)).status).toBe(503);
+
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: MongoServerError`);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    logged.mockRestore();
+  });
+
+  it("expires at most once for two concurrent approvals, and never again on a later one", async () => {
+    const { scripted, depositRequests, request, approve, createProject } = setup({
+      steps: [checkoutSession(125050), EXPIRED],
     });
     vi.spyOn(depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
     const project = await createProject();
     const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
 
-    const result = await approve(gate.id);
+    const results = await Promise.all([approve(gate.id), approve(gate.id)]);
+    const again = await approve(gate.id);
 
-    expect(result.status).toBe(503);
-    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({
-      effectStatus: "unknown", effectRan: false, effectError: "effect_completion_unconfirmed",
-      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL } });
+    expect(results.map((result) => result.status).sort()).toEqual([409, 503]);
+    expect(again.status).toBe(409);
+    expect(scripted.requests.map((sent) => sent.url)).toEqual([
+      "https://api.stripe.com/v1/checkout/sessions",
+      `https://api.stripe.com/v1/checkout/sessions/${SESSION_ID}/expire`,
+    ]);
+  });
+
+  it("never expires a session whose Deposit request was stored although storing it reported a failure", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    // The insert is carried out, but its answer is lost on the way back.
+    const store = world.depositRequests.create;
+    vi.spyOn(world.depositRequests, "create").mockImplementationOnce(async (input) => {
+      await store(input);
+      throw new Error("Connection reset after the write");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(world.scripted.requests.map((sent) => sent.url)).toEqual(["https://api.stripe.com/v1/checkout/sessions"]);
+    expect(world.scripted.remaining()).toBe(0);
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject(TODAY);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(await world.depositRequests.listByProject(TENANT, project.id)).toEqual([
+      expect.objectContaining({ gateId: gate.id, sessionId: SESSION_ID, url: SESSION_URL, status: "open" }),
+    ]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: a Deposit request is stored for it.`);
+    logged.mockRestore();
+  });
+
+  it("does not expire the session when it cannot read whether a Deposit request is stored for it", async () => {
+    const world = setup({ steps: [checkoutSession(125050)] });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    vi.spyOn(world.depositRequests, "getBySessionId").mockRejectedValueOnce(
+      Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoServerSelectionError" }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(world.scripted.requests.map((sent) => sent.url)).toEqual(["https://api.stripe.com/v1/checkout/sessions"]);
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject(TODAY);
+    expect((await world.gates.getByTenantAndId(TENANT, gate.id))?.effectReference)
+      .toEqual({ provider: "stripe", id: SESSION_ID, url: SESSION_URL });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: AgencyOS could not read whether a Deposit request is stored for it (MongoServerSelectionError).`);
+    logged.mockRestore();
   });
 });

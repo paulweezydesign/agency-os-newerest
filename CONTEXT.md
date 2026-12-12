@@ -65,7 +65,7 @@ A client payment recorded via Stripe Checkout to start or continue work; e-sign 
 _Avoid_: DocuSign, Adobe Sign (deferred)
 
 **Deposit request**:
-The stored Stripe Checkout link and amount for an approved Deposit policy gate. It stays open until the Stripe webhook confirms payment, which credits the Project exactly once with the amount recorded here.
+The stored Stripe Checkout link and amount for an approved Deposit policy gate. It is open until the Client completes Checkout, processing while a delayed payment settles, and then paid (credited to the Project exactly once with the amount recorded here) or failed. A failed request still becomes paid if Stripe later confirms the payment. Only the Stripe webhook moves it.
 _Avoid_: Calling it paid before the webhook confirms it (the Client's return from Checkout is not proof of payment)
 
 **Connections page**:

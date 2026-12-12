@@ -10,6 +10,12 @@ import { createMongooseAgentRunRepository } from "./mongoose-agent-run-repositor
 import { createAgentRunService } from "./agent-run-service";
 import { FIXTURE, type AgentRun } from "./schemas";
 
+// Passes through to the real model unless a unit test below hands out a stub.
+vi.mock("./agent-run-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-run-model")>();
+  return { getAgentRunModel: vi.fn(actual.getAgentRunModel) };
+});
+
 const uri = process.env.MONGODB_TEST_URI;
 // Explicit opt-in; never connect to a production or remote database from this suite.
 const enabled = !!uri && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/[^?]*test[^?]*(\?|$)/.test(uri);
@@ -139,5 +145,43 @@ describe.skipIf(!enabled)("AgentRun Mongo transactions (opt-in replica set)", ()
     await getProjectModel().updateOne({ _id: run.projectId }, { $set: { githubRepo: "fictional/repo" } });
     await expect(repository.admit(run)).rejects.toThrow("unavailable");
     expect(await repository.inspect(run)).toBeNull();
+  });
+});
+
+describe("AgentRun admission waits for the unique indexes", () => {
+  const admitted: AgentRun = { tenantId: "tenant-stub", projectId: "project-stub", runId: "run-stub",
+    actorId: "test-operator", fixtureId: FIXTURE.id, modelId: "injected-test-model", state: "claimed",
+    taskId: null, taskTitle: null, taskDescription: null, artifactId: null };
+
+  // Only what admit touches before its transaction: an existing run answers without one.
+  const stubRepository = (init: () => Promise<unknown>, createIndexes: () => Promise<void>) => {
+    const findOne = vi.fn(() => ({ read: () => ({ readConcern: () => ({ exec: async () => admitted }) }) }));
+    const model = { init: vi.fn(init), createIndexes: vi.fn(createIndexes), findOne };
+    vi.mocked(getAgentRunModel).mockReturnValueOnce(model as unknown as ReturnType<typeof getAgentRunModel>);
+    return { model, repository: createMongooseAgentRunRepository() };
+  };
+
+  it("admits as before once init has built the indexes", async () => {
+    const { model, repository: stubbed } = stubRepository(async () => undefined, async () => undefined);
+
+    expect(await stubbed.admit(admitted)).toEqual({ run: admitted, admitted: false });
+    expect(model.init).toHaveBeenCalledTimes(1);
+    expect(model.findOne).toHaveBeenCalledWith({ tenantId: "tenant-stub", projectId: "project-stub", runId: "run-stub" });
+  });
+
+  it("builds the indexes again on the next admission after a failed build, instead of refusing for good", async () => {
+    // Mongoose keeps the first init() promise, a rejected one included.
+    const cached = Promise.reject(new Error("index build failed"));
+    cached.catch(() => undefined);
+    const build = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("index build failed again"))
+      .mockResolvedValue(undefined);
+    const { model, repository: stubbed } = stubRepository(() => cached, build);
+
+    await expect(stubbed.admit(admitted)).rejects.toThrow("index build failed again");
+    expect(model.findOne).not.toHaveBeenCalled();
+
+    expect(await stubbed.admit(admitted)).toEqual({ run: admitted, admitted: false });
+    expect(model.findOne).toHaveBeenCalledTimes(1);
   });
 });

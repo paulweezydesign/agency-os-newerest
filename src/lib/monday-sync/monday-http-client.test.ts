@@ -6,7 +6,7 @@ import {
   type RecordedRequest,
   type ScriptedStep,
 } from "@/lib/integrations/testing/scripted-fetch";
-import { getMondayClient } from "./get-monday-client";
+import { getConnectedMondayClient, getMondayClient } from "./get-monday-client";
 import { MondayClientError } from "./monday-client";
 import {
   createMondayHttpClient,
@@ -411,6 +411,109 @@ describe("Monday HTTP client updateItem", () => {
       "That is not a Monday.com item id. Item ids are numbers, such as 1234567890.",
     );
     expect(scripted.requests).toHaveLength(0);
+  });
+});
+
+describe("Monday HTTP client readItem", () => {
+  const itemsBody = (columnValues: unknown[]) => ({
+    data: {
+      items: [{ id: ITEM_ID, name: "Draft homepage", column_values: columnValues }],
+    },
+    account_id: 18888528,
+  });
+
+  it("reads the item with one items query and changes nothing", async () => {
+    const { scripted, monday } = setup([
+      {
+        json: itemsBody([
+          { id: "status", text: "Done" },
+          { id: "long_text", text: "Scope" },
+          { id: "text", text: " bob@agency.test " },
+        ]),
+      },
+    ]);
+
+    const item = await monday.readItem(ITEM_ID);
+
+    expect(scripted.requests).toHaveLength(1);
+    expect(queryOf(scripted.requests[0])).toMatch(/^query Item\(/);
+    expect(variablesOf(scripted.requests[0])).toEqual({
+      itemId: ITEM_ID,
+      columnIds: ["status", "long_text", "text"],
+    });
+    expect(item).toEqual({
+      id: ITEM_ID,
+      title: "Draft homepage",
+      description: "Scope",
+      status: "done",
+      statusLabel: "Done",
+      assignee: "bob@agency.test",
+    });
+  });
+
+  it.each([
+    { label: "Stuck", text: "Stuck" },
+    { label: "an empty status", text: null },
+  ])("reads an item whose status is $label, with no AgencyOS status and the assignee intact", async ({ text }) => {
+    const { monday } = setup([
+      {
+        json: itemsBody([
+          { id: "status", text },
+          { id: "long_text", text: "" },
+          { id: "text", text: "New Person" },
+        ]),
+      },
+    ]);
+
+    await expect(monday.readItem(ITEM_ID)).resolves.toEqual({
+      id: ITEM_ID,
+      title: "Draft homepage",
+      description: "",
+      status: null,
+      statusLabel: text,
+      assignee: "New Person",
+    });
+  });
+
+  it("retries the read when Monday.com is briefly unavailable", async () => {
+    const { scripted, monday } = setup([
+      { status: 503 },
+      { json: itemsBody([{ id: "status", text: "Working on it" }]) },
+    ], minimalConfig);
+
+    await expect(monday.readItem(ITEM_ID)).resolves.toMatchObject({ status: "working_on_it" });
+    expect(scripted.requests).toHaveLength(2);
+  });
+
+  it("reports an item Monday.com does not have as not performed", async () => {
+    const { monday } = setup([{ json: { data: { items: [] }, account_id: 18888528 } }]);
+
+    const error = await capture(monday.readItem(ITEM_ID));
+
+    expect(error.message).toBe(
+      `Monday.com has no item ${ITEM_ID} that the user of MONDAY_API_TOKEN can see.`,
+    );
+    expect(error.outcome).toBe("not_performed");
+  });
+
+  it("refuses an id that is not a Monday.com item id before sending anything", async () => {
+    const { scripted, monday } = setup([]);
+
+    await expect(monday.readItem("mon-3")).rejects.toThrow(
+      "That is not a Monday.com item id. Item ids are numbers, such as 1234567890.",
+    );
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("still refuses to read an unmapped status as one when nothing is given to update", async () => {
+    const { monday } = setup([{ json: itemsBody([{ id: "status", text: "Stuck" }]) }], minimalConfig);
+
+    const error = await capture(monday.updateItem(ITEM_ID, {}));
+
+    expect(error.message).toBe(
+      `Monday.com holds item ${ITEM_ID}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
+    );
+    expect(error.outcome).toBe("not_performed");
   });
 });
 
@@ -861,10 +964,12 @@ describe("getMondayClient", () => {
     vi.stubEnv("MONDAY_BOARD_ID", "");
 
     const client = getMondayClient();
+    const read = client.readItem(ITEM_ID);
     const created = client.createItem(input);
     const updated = client.updateItem(ITEM_ID, { status: "done" });
 
-    for (const attempt of [created, updated]) {
+    expect(getConnectedMondayClient()).toBeNull();
+    for (const attempt of [read, created, updated]) {
       await expect(attempt).rejects.toBeInstanceOf(IntegrationNotConfiguredError);
       await expect(attempt).rejects.toMatchObject({
         service: "monday",

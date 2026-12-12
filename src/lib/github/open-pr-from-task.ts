@@ -59,18 +59,42 @@ export const openPullRequestFromTask = async ({
   // The whole id: a Mongo id's first eight characters are its creation second,
   // and a re-run reuses the branch and pull request found under this name.
   const branch = `agencyos/task-${task.id}`;
+  const githubRepo = project.githubRepo;
+  const resultWith = (
+    pullRequest: GitHubPullRequest,
+  ): OpenPullRequestFromTaskResult => ({
+    branch,
+    pullRequest,
+    repo: githubRepo,
+    taskId: task.id,
+    projectId: project.id,
+  });
 
   try {
+    // New work starts from and targets whatever branch the repository names as its default.
+    const base = await github.getDefaultBranch(githubRepo);
+
+    // One pull request per Task, found by the Task's own branch whatever it
+    // targets now: an open one is reused, and a closed or merged one refuses
+    // before the branch, which GitHub may have deleted, is made again.
+    const existing = await github.findPullRequest({
+      repo: githubRepo,
+      head: branch,
+    });
+    if (existing) {
+      return resultWith(existing);
+    }
+
     // The empty commit gives the branch a commit beyond its base for the pull request.
     await github.createBranch({
-      repo: project.githubRepo,
+      repo: githubRepo,
       branch,
-      fromRef: "main",
+      fromRef: base,
       initialCommitMessage: `Start work on task ${task.id}\n\nThis commit changes no files; it lets the pull request open before any work lands.`,
     });
 
     const pullRequest = await github.openPullRequest({
-      repo: project.githubRepo,
+      repo: githubRepo,
       title: task.title,
       body: [
         `Opened from AgencyOS task ${task.id}.`,
@@ -78,16 +102,10 @@ export const openPullRequestFromTask = async ({
         "\n\nMerging remains human-owned (ADR-0004).",
       ].join(""),
       head: branch,
-      base: "main",
+      base,
     });
 
-    return {
-      branch,
-      pullRequest,
-      repo: project.githubRepo,
-      taskId: task.id,
-      projectId: project.id,
-    };
+    return resultWith(pullRequest);
   } catch (error) {
     if (
       error instanceof IntegrationError ||

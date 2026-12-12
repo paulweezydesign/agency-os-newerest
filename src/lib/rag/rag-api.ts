@@ -7,6 +7,7 @@ import {
 } from "@/lib/integrations/errors";
 import type { KnowledgeBase, KnowledgeDocument } from "./knowledge-base";
 import {
+  RESEARCH_SOURCE_PREFIX,
   ingestDocumentInputSchema,
   queryKnowledgeInputSchema,
   type KnowledgeQueryResult,
@@ -70,6 +71,14 @@ export const handleIngestDocument = async (input: {
 
   try {
     const parsed = ingestDocumentInputSchema.parse(input.body);
+    if (parsed.sourceId.startsWith(RESEARCH_SOURCE_PREFIX)) {
+      return {
+        status: 400,
+        body: {
+          error: `Source ids starting with "${RESEARCH_SOURCE_PREFIX}" belong to the Research agent. Choose another sourceId.`,
+        },
+      };
+    }
     const doc = await input.knowledgeBase.ingest(
       access.context.tenantId,
       parsed,

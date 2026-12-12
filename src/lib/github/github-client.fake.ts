@@ -4,8 +4,18 @@ import {
   type GitHubPullRequest,
 } from "./github-client";
 
+const requireRepo = (repo: string): void => {
+  if (!repo.includes("/")) {
+    throw new GitHubClientError(
+      `Invalid GitHub repo binding "${repo}". Expected owner/name.`,
+    );
+  }
+};
+
 /** Test-only. Runtime code must never import this file. */
-export const createInMemoryGitHubClient = (): GitHubClient & {
+export const createInMemoryGitHubClient = ({
+  defaultBranch = "main",
+}: { defaultBranch?: string } = {}): GitHubClient & {
   branches: Set<string>;
   pullRequests: GitHubPullRequest[];
 } => {
@@ -16,12 +26,12 @@ export const createInMemoryGitHubClient = (): GitHubClient & {
   return {
     branches,
     pullRequests,
-    createBranch: async ({ repo, branch, fromRef = "main" }) => {
-      if (!repo.includes("/")) {
-        throw new GitHubClientError(
-          `Invalid GitHub repo binding "${repo}". Expected owner/name.`,
-        );
-      }
+    getDefaultBranch: async (repo) => {
+      requireRepo(repo);
+      return defaultBranch;
+    },
+    createBranch: async ({ repo, branch, fromRef }) => {
+      requireRepo(repo);
 
       const key = `${repo}:${branch}`;
       if (branches.has(key)) {
@@ -33,18 +43,18 @@ export const createInMemoryGitHubClient = (): GitHubClient & {
       branches.add(key);
       return { repo, branch };
     },
-    openPullRequest: async ({
-      repo,
-      title,
-      body,
-      head,
-      base = "main",
-    }) => {
-      if (!repo.includes("/")) {
-        throw new GitHubClientError(
-          `Invalid GitHub repo binding "${repo}". Expected owner/name.`,
-        );
-      }
+    // The fake closes and merges nothing, so a pull request it opened is still open.
+    findPullRequest: async ({ repo, head }) => {
+      requireRepo(repo);
+      const pullRequest = pullRequests.findLast(
+        (entry) =>
+          entry.url.startsWith(`https://github.com/${repo}/pull/`) &&
+          entry.head === head,
+      );
+      return pullRequest ? { ...pullRequest } : null;
+    },
+    openPullRequest: async ({ repo, title, body, head, base }) => {
+      requireRepo(repo);
 
       const branchKey = `${repo}:${head}`;
       if (!branches.has(branchKey)) {

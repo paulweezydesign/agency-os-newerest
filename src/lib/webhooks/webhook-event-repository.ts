@@ -41,7 +41,16 @@ export type WebhookEventRepositoryOptions = {
   claimTimeoutMs?: number;
 };
 
-// Longer than any single delivery runs: Linear waits 5 seconds for an answer.
+// Longer than a delivery runs. The longest waits on a tracker: Linear's
+// assignee lookup, like Monday.com's item read, is a query sent up to three
+// times with a 10-second deadline each plus the waits between them, about
+// 40 seconds in all (src/lib/integrations/http.ts). A change logged as
+// anything but a success then posts one Slack notice, sent once with the same
+// deadline: about 50 seconds. That is past the 5 seconds Linear waits for an
+// answer, but under this lease and under the first resend, which both trackers
+// send after 1 minute:
+// https://linear.app/developers/webhooks
+// https://developer.monday.com/api-reference/reference/webhooks#retry-policy
 export const WEBHOOK_EVENT_CLAIM_TIMEOUT_MS = 60_000;
 
 /** The key when it is well formed, otherwise null. */

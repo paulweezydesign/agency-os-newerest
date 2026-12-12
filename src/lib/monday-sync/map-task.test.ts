@@ -5,7 +5,6 @@ import {
   mirroredDescription,
   mirroredTitle,
   mondayFieldChange,
-  mondayLabelToStatus,
   readMondayBoardMapping,
 } from "./map-task";
 import { BOARD } from "./testing/monday-webhook-fixtures";
@@ -106,27 +105,6 @@ describe("readMondayBoardMapping", () => {
   });
 });
 
-describe("mondayLabelToStatus", () => {
-  it.each([
-    ["Not started", "todo"],
-    ["working on it", "in_progress"],
-    [" DONE ", "done"],
-  ])("maps the label %j to %s", (label, status) => {
-    expect(mondayLabelToStatus(label, BOARD)).toBe(status);
-  });
-
-  it.each([["Stuck"], [""], [null]])("has no AgencyOS status for %j", (label) => {
-    expect(mondayLabelToStatus(label, BOARD)).toBeUndefined();
-  });
-
-  it("matches the configured labels", () => {
-    const board = { ...BOARD, labels: { not_started: "Backlog", working_on_it: "Doing", done: "Shipped" } };
-
-    expect(mondayLabelToStatus("Shipped", board)).toBe("done");
-    expect(mondayLabelToStatus("Done", board)).toBeUndefined();
-  });
-});
-
 describe("mondayFieldChange", () => {
   const columnChange = (columnId: string, value?: unknown) => ({
     type: "update_column_value",
@@ -134,19 +112,10 @@ describe("mondayFieldChange", () => {
     value,
   });
 
-  it("reads the label of a status change", () => {
-    expect(
-      mondayFieldChange(columnChange("status", { label: { index: 1, text: "Done" }, post_id: null }), BOARD),
-    ).toEqual({ field: "status", label: "Done" });
-  });
-
-  it.each([null, {}, { label: null }, { label: { index: 1 } }])(
-    "reads a status change without a label text (%j) as no label",
+  it.each([{ label: { index: 1, text: "Done" }, post_id: null }, null, {}])(
+    "recognises a status change without taking its unsigned value (%j)",
     (value) => {
-      expect(mondayFieldChange(columnChange("status", value), BOARD)).toEqual({
-        field: "status",
-        label: null,
-      });
+      expect(mondayFieldChange(columnChange("status", value), BOARD)).toEqual({ field: "status" });
     },
   );
 

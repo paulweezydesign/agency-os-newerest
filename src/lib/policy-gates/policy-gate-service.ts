@@ -15,6 +15,7 @@ import {
   decidePolicyGateInputSchema,
   policyGateEffectReferenceSchema,
   requestPolicyGateInputSchema,
+  SOW_SNAPSHOT_KEY,
   type PolicyGate,
   type PolicyGateActionType,
   type PolicyGateEffectReference,
@@ -60,8 +61,18 @@ export class InvalidPolicyGateEffectError extends Error {
   }
 }
 
-/** The action's provider has no credentials here. Found before the claim, it leaves the gate pending. */
-/** The provider is not connected, or its settings are set but unusable. */
+/** The requested action cannot be performed as asked, so nothing is queued. */
+export class InvalidPolicyGateRequestError extends Error {
+  constructor(readonly reason: string) {
+    super(sentence(reason));
+    this.name = "InvalidPolicyGateRequestError";
+  }
+}
+
+/**
+ * The provider is not connected, or its settings are set but unusable. Found
+ * before the claim, it leaves the gate pending.
+ */
 export class PolicyGateNotConnectedError extends Error {
   readonly service: IntegrationId;
   readonly missing: readonly string[];
@@ -71,6 +82,20 @@ export class PolicyGateNotConnectedError extends Error {
     this.name = "PolicyGateNotConnectedError";
     this.service = cause.service;
     this.missing = cause instanceof IntegrationNotConfiguredError ? cause.missing : [];
+  }
+}
+
+/**
+ * A store the effect must write to after the provider acts cannot be written
+ * to now. Found before the claim, it leaves the gate pending and nothing is sent.
+ */
+export class PolicyGateStoreUnavailableError extends Error {
+  constructor(what: string, cause: unknown) {
+    super(
+      `Approval not recorded. AgencyOS cannot store ${what} right now, so nothing was sent and the gate stays pending. Try again in a minute.`,
+      { cause },
+    );
+    this.name = "PolicyGateStoreUnavailableError";
   }
 }
 
@@ -84,7 +109,9 @@ export class PolicyGateEffectFailedError extends Error {
 
 /**
  * A runner throws this when the provider acted but AgencyOS could not record
- * the result. The gate is left unknown and keeps the reference for reconciliation.
+ * the result. The gate is left unknown and keeps the reference for
+ * reconciliation; for a Checkout Session the reference says, when Stripe
+ * told AgencyOS, whether the session was then expired or had been completed.
  */
 export class PolicyGateEffectUnrecordedError extends Error {
   constructor(readonly effectReference: PolicyGateEffectReference, cause: unknown) {
@@ -120,9 +147,37 @@ export type PolicyGateEffectRunner = (input: PolicyGateEffectInput) => Promise<u
 
 /**
  * Runs before a live gate is claimed and never contacts a provider. Throws
- * InvalidPolicyGateEffectError or PolicyGateNotConnectedError to refuse the approval.
+ * InvalidPolicyGateEffectError, PolicyGateNotConnectedError or
+ * PolicyGateStoreUnavailableError to refuse the approval.
  */
 export type PolicyGateEffectPreparer = (input: PolicyGateEffectInput) => Promise<void>;
+
+/**
+ * Runs when a live gate is requested and returns the payload to store, so
+ * the approver sees what approving will do. Throws
+ * InvalidPolicyGateRequestError to refuse the request.
+ */
+export type PolicyGateRequestResolver = (input: {
+  tenantId: string;
+  actionType: PolicyGateActionType;
+  payload: Record<string, unknown>;
+  projectId?: string;
+}) => Promise<Record<string, unknown>>;
+
+// Once the outcome is recorded, a lost log entry or notice must not turn it
+// into an error. Only the error's class is logged: a database error message
+// can carry a host or connection string.
+const afterRecorded = async (gateId: string, what: string, write: () => Promise<unknown>) => {
+  try {
+    await write();
+  } catch (error) {
+    console.error(
+      `[policy-gates] gate ${gateId} is recorded, but ${what} failed: ${
+        error instanceof Error ? error.name : "unknown error"
+      }`,
+    );
+  }
+};
 
 const UNCONFIRMED = "effect_completion_unconfirmed";
 
@@ -167,6 +222,11 @@ export type PolicyGateService = {
     correlationId: string;
   }) => Promise<PolicyGate>;
 };
+
+// The SOW snapshot marker is AgencyOS's to write: whatever a request carried
+// under that key is dropped, so no stored payload has one a caller chose.
+const withoutSowSnapshot = (payload: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(payload).filter(([key]) => key !== SOW_SNAPSHOT_KEY));
 
 const validateDryRun = (gate: { actionType: PolicyGateActionType; payload: Record<string, unknown> }) => {
   z.literal("client_email").parse(gate.actionType);
@@ -256,6 +316,7 @@ export const createPolicyGateService = (
   runEffect: PolicyGateEffectRunner,
   notifier?: Pick<SlackNotifier, "notifyPolicyGate">,
   prepareEffect?: PolicyGateEffectPreparer,
+  resolveRequest?: PolicyGateRequestResolver,
 ): PolicyGateService => ({
   request: async ({
     tenantId,
@@ -267,22 +328,27 @@ export const createPolicyGateService = (
     dryRun,
     requestKey,
   }) => {
-    const parsed = requestPolicyGateInputSchema.parse({
+    const requested = requestPolicyGateInputSchema.parse({
       actionType,
       payload,
       projectId,
       dryRun,
       requestKey,
     });
+    const parsed = { ...requested, payload: withoutSowSnapshot(requested.payload) };
     if (!parsed.dryRun && parsed.payload.executionMode === "dry-run") {
       throw new HistoricalPolicyGateError("Synthetic requests must use the explicit dryRun receipt protocol.");
     }
     if (parsed.dryRun) validateDryRun(parsed);
+    const stored = parsed.dryRun || !resolveRequest
+      ? parsed.payload
+      : await resolveRequest({ tenantId, actionType: parsed.actionType,
+        payload: parsed.payload, projectId: parsed.projectId });
 
     const gate = await repository.create({
       tenantId,
       actionType: parsed.actionType,
-      payload: parsed.payload,
+      payload: stored,
       projectId: parsed.projectId,
       requestedBy,
       correlationId,
@@ -291,7 +357,7 @@ export const createPolicyGateService = (
     });
     if (parsed.requestKey && (gate.actionType !== parsed.actionType ||
       Boolean(gate.dryRun) !== Boolean(parsed.dryRun) ||
-      gate.projectId !== parsed.projectId || !isDeepStrictEqual(gate.payload, parsed.payload))) {
+      gate.projectId !== parsed.projectId || !isDeepStrictEqual(gate.payload, stored))) {
       throw new PolicyGateRequestConflictError();
     }
 
@@ -302,7 +368,7 @@ export const createPolicyGateService = (
       toolName: "policyGates.request",
       input: {
         actionType: parsed.actionType,
-        payload: parsed.payload,
+        payload: stored,
         projectId: parsed.projectId,
       },
       output: { gate },
@@ -358,7 +424,7 @@ export const createPolicyGateService = (
       ? await completeDryRun(approval)
       : await performEffect(approval, runEffect);
 
-    await actionLogs.append({
+    await afterRecorded(gateId, "the policyGates.approve log entry", () => actionLogs.append({
       tenantId,
       agentName: decidedBy,
       toolName: "policyGates.approve",
@@ -367,14 +433,15 @@ export const createPolicyGateService = (
       status: "success",
       correlationId,
       projectId: gate.projectId,
-    });
+    }));
 
-    if (!gate.dryRun) await notifier?.notifyPolicyGate({
-      tenantId,
-      event: "approved",
-      gate,
-      correlationId,
-    });
+    if (!gate.dryRun) await afterRecorded(gateId, "the approval notice", async () =>
+      notifier?.notifyPolicyGate({
+        tenantId,
+        event: "approved",
+        gate,
+        correlationId,
+      }));
 
     return gate;
   },

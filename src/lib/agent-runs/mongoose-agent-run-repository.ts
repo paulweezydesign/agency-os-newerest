@@ -1,4 +1,5 @@
 import mongoose, { type ClientSession } from "mongoose";
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { getTaskModel } from "@/lib/tasks/task-model";
 import { getProjectModel } from "@/lib/projects/project-model";
 import { getProjectArtifactModel } from "@/lib/project-artifacts/artifact-model";
@@ -49,7 +50,7 @@ export const createMongooseAgentRunRepository = (): AgentRunRepository => {
     inspect,
     admit: async requested => {
       // Ensure unique indexes exist before allowing concurrency. No destructive syncIndexes.
-      await runs.init();
+      await ensureModelIndexes(runs);
       // Explicit creation is required even when global autoIndex is disabled.
       await runs.createIndexes();
       const existing = await inspect(requested);

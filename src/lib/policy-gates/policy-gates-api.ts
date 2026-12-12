@@ -5,12 +5,14 @@ import type { AuthSession } from "@/lib/auth/session-context";
 import {
   HistoricalPolicyGateError,
   InvalidPolicyGateEffectError,
+  InvalidPolicyGateRequestError,
   PolicyGateEffectFailedError,
   PolicyGateNotConnectedError,
   PolicyGateNotFoundError,
   PolicyGateNotPendingError,
   PolicyGateExecutionError,
   PolicyGateRequestConflictError,
+  PolicyGateStoreUnavailableError,
   type PolicyGateService,
 } from "./policy-gate-service";
 import {
@@ -128,6 +130,9 @@ export const handleRequestPolicyGate = async ({
     if (error instanceof HistoricalPolicyGateError) {
       return { status: 409, body: { error: error.message } };
     }
+    if (error instanceof InvalidPolicyGateRequestError) {
+      return { status: 400, body: { error: error.message } };
+    }
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
     }
@@ -200,6 +205,10 @@ export const handleDecidePolicyGate = async ({
     }
     if (error instanceof PolicyGateNotConnectedError) {
       return { status: 409, body: { error: error.message } };
+    }
+    // A dependency that is unavailable for now, as for an unconfirmed outcome below.
+    if (error instanceof PolicyGateStoreUnavailableError) {
+      return { status: 503, body: { error: error.message } };
     }
     if (error instanceof PolicyGateEffectFailedError) {
       return { status: 502, body: { error: error.message } };

@@ -5,6 +5,7 @@ import { notConfiguredError } from "@/lib/integrations/registry";
 import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import {
   createPolicyGateService,
+  InvalidPolicyGateRequestError,
   PolicyGateNotConnectedError,
 } from "./policy-gate-service";
 
@@ -349,6 +350,114 @@ describe("createPolicyGateService", () => {
         output: { completionUnconfirmed: true, effectReference: { provider: "resend", id: "email-1" } } });
       await expect(service.approve(decide(gate.id))).rejects.toThrow(/already approved/);
       expect(runEffect).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the recorded gate when the success log entry and the notice both fail", async () => {
+      const runEffect = vi.fn(async () => ({ provider: "resend", id: "email-1" }));
+      const { repository, actionLogs, notifier, service, request, decide } = liveSetup(runEffect);
+      const gate = await request();
+      vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("Write failed"));
+      notifier.notifyPolicyGate.mockRejectedValue(new Error("Slack unavailable"));
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const approved = await service.approve(decide(gate.id));
+
+      expect(approved).toMatchObject({ status: "approved", effectRan: true, effectStatus: "succeeded",
+        effectReference: { provider: "resend", id: "email-1" } });
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toEqual(approved);
+      expect(logged).toHaveBeenCalledTimes(2);
+      expect(logged.mock.calls.flat().join(" ")).not.toMatch(/Write failed|Slack unavailable/);
+      expect(runEffect).toHaveBeenCalledTimes(1);
+      logged.mockRestore();
+    });
+  });
+
+  describe("request resolution", () => {
+    const resolvingSetup = (resolveRequest: Parameters<typeof createPolicyGateService>[5]) => {
+      const repository = createInMemoryPolicyGateRepository();
+      const actionLogs = createInMemoryAgentActionLogRepository();
+      const service = createPolicyGateService(repository, actionLogs, vi.fn(), undefined, undefined,
+        resolveRequest);
+      return { repository, actionLogs, service };
+    };
+    const sowRequest = { tenantId: "tenant-a", actionType: "sow_send" as const,
+      payload: { artifactId: "sow-1" }, projectId: "project-1", requestedBy: "operator", correlationId: "sow" };
+
+    it("stores and logs the payload the resolver returns", async () => {
+      const resolveRequest = vi.fn(async ({ payload }: { payload: Record<string, unknown> }) =>
+        ({ ...payload, to: "owner@client.test" }));
+      const { actionLogs, service } = resolvingSetup(resolveRequest);
+
+      const gate = await service.request(sowRequest);
+
+      expect(gate.payload).toEqual({ artifactId: "sow-1", to: "owner@client.test" });
+      expect(resolveRequest).toHaveBeenCalledWith({ tenantId: "tenant-a", actionType: "sow_send",
+        payload: { artifactId: "sow-1" }, projectId: "project-1" });
+      expect((await actionLogs.listByCorrelationId("tenant-a", "sow"))[0]).toMatchObject({
+        input: { payload: { artifactId: "sow-1", to: "owner@client.test" } } });
+    });
+
+    it("queues nothing when the resolver refuses", async () => {
+      const { repository, actionLogs, service } = resolvingSetup(async () => {
+        throw new InvalidPolicyGateRequestError("The Project's Client has no contact email");
+      });
+
+      await expect(service.request(sowRequest)).rejects.toThrow("The Project's Client has no contact email.");
+      expect(await repository.listByTenant("tenant-a")).toEqual([]);
+      expect(await actionLogs.listByCorrelationId("tenant-a", "sow")).toEqual([]);
+    });
+
+    it.each([
+      { label: "a SOW send", actionType: "sow_send" as const, dryRun: undefined,
+        payload: { artifactId: "sow-1", to: "someone@else.test", subject: "Not the SOW", body: "Other text" } },
+      { label: "a Client email", actionType: "client_email" as const, dryRun: undefined,
+        payload: { to: "lead@client.test", subject: "Kickoff", body: "Hello" } },
+      { label: "a dry run", actionType: "client_email" as const, dryRun: true,
+        payload: { to: "lead@example.test" } },
+    ])("never stores a SOW snapshot marker that $label carried, with no resolver set", async ({ actionType, dryRun, payload }) => {
+      const { repository, actionLogs, service } = resolvingSetup(undefined);
+
+      const gate = await service.request({ tenantId: "tenant-a", actionType, dryRun,
+        payload: { ...payload, sowSnapshot: 1 }, requestedBy: "operator", correlationId: "marker" });
+
+      expect(gate.payload).toEqual(payload);
+      expect((await repository.getByTenantAndId("tenant-a", gate.id))?.payload).toEqual(payload);
+      expect((await actionLogs.listByCorrelationId("tenant-a", "marker"))[0]).toMatchObject({
+        input: { payload }, output: { gate: { payload } } });
+      expect(JSON.stringify(await actionLogs.listByCorrelationId("tenant-a", "marker"))).not.toContain("sowSnapshot");
+    });
+
+    it("hands the resolver the payload without the marker the request carried", async () => {
+      const resolveRequest = vi.fn(async ({ payload }: { payload: Record<string, unknown> }) => payload);
+      const { service } = resolvingSetup(resolveRequest);
+
+      const gate = await service.request({ ...sowRequest, payload: { artifactId: "sow-1", sowSnapshot: 1 } });
+
+      expect(resolveRequest).toHaveBeenCalledWith({ tenantId: "tenant-a", actionType: "sow_send",
+        payload: { artifactId: "sow-1" }, projectId: "project-1" });
+      expect(gate.payload).toEqual({ artifactId: "sow-1" });
+    });
+
+    it("treats a repeated request key as the same request with or without a carried marker", async () => {
+      const { repository, service } = resolvingSetup(undefined);
+      const keyed = { tenantId: "tenant-a", actionType: "client_email" as const, requestedBy: "operator",
+        correlationId: "keyed", requestKey: "key-1" };
+
+      const first = await service.request({ ...keyed, payload: { to: "lead@client.test" } });
+      const second = await service.request({ ...keyed, payload: { to: "lead@client.test", sowSnapshot: 1 } });
+
+      expect(second.id).toBe(first.id);
+      expect(await repository.listByTenant("tenant-a")).toHaveLength(1);
+    });
+
+    it("does not resolve a dry run", async () => {
+      const resolveRequest = vi.fn(async () => ({}));
+      const { service } = resolvingSetup(resolveRequest);
+
+      await service.request({ tenantId: "tenant-a", actionType: "client_email",
+        payload: { to: "lead@example.test" }, requestedBy: "operator", correlationId: "dry", dryRun: true });
+
+      expect(resolveRequest).not.toHaveBeenCalled();
     });
   });
 });

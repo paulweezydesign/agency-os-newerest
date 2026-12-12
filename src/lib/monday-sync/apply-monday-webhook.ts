@@ -1,15 +1,21 @@
-import { findIntegrationError } from "@/lib/integrations/errors";
+import {
+  findIntegrationError,
+  type IntegrationError,
+} from "@/lib/integrations/errors";
 import { sanitizeProviderText } from "@/lib/integrations/http";
-import type { Task, TaskStatus } from "@/lib/tasks/schemas";
+import {
+  isAcceptedTrackerAssignee,
+  type Task,
+  type TaskStatus,
+} from "@/lib/tasks/schemas";
 import type { TaskRepository } from "@/lib/tasks/task-repository";
 import {
   mirroredDescription,
   mirroredTitle,
-  mondayLabelToStatus,
-  type MondayBoardMapping,
+  mondayStatusToAgency,
   type MondayFieldChange,
 } from "./map-task";
-import type { MondayItem } from "./monday-client";
+import type { MondayItemSnapshot } from "./monday-client";
 import type { MondayItemEvent } from "./monday-webhook-schemas";
 import type { SyncLogRepository } from "./sync-log-repository";
 
@@ -30,12 +36,30 @@ export type ApplyMondayWebhookDeps = {
   event: MondayItemEvent;
   change: MondayFieldChange;
   task: Task;
-  board: MondayBoardMapping;
   tasks: TaskRepository;
   syncLogs: SyncLogRepository;
   /** Reads the item through the Monday.com API. */
-  readItem: (itemId: string) => Promise<MondayItem>;
+  readItem: (itemId: string) => Promise<MondayItemSnapshot>;
 };
+
+/**
+ * The item could not be read for a reason that may pass: Monday.com answered
+ * 5xx or 429, or did not answer. Nothing was applied or logged; answer so
+ * that Monday.com sends the event again, which it does once a minute for 30
+ * minutes: https://developer.monday.com/api-reference/reference/webhooks#retry-policy
+ */
+export class MondayItemReadDeferredError extends Error {
+  constructor(cause: IntegrationError) {
+    super(`AgencyOS could not read the Monday.com item yet: ${cause.message}`, { cause });
+    this.name = "MondayItemReadDeferredError";
+  }
+}
+
+const mayPassOnRetry = (error: IntegrationError): boolean =>
+  error.retryable ||
+  error.status === 408 ||
+  error.status === 429 ||
+  (error.status !== undefined && error.status >= 500);
 
 type InboundChange = {
   patch: MondayInboundPatch;
@@ -51,35 +75,41 @@ const sameText = (left: string | null, right: string | null): boolean =>
 
 /**
  * What the event means for its Task, judged on the one field it is about.
- * A status change carries its label, as documented. Monday.com does not
- * document the webhook value of a text, long text or name change, so those
- * are read from the item itself.
+ * Monday.com does not sign the body, so the new value is read from the item
+ * through the API: a forged or replayed event can only bring the Task in line
+ * with what Monday.com really holds.
  */
 const readChange = async (
-  { event, change, task, board, readItem }: ApplyMondayWebhookDeps,
+  { event, change, task, readItem }: ApplyMondayWebhookDeps,
 ): Promise<InboundChange> => {
   const result: InboundChange = { patch: {}, rejectedFields: [], conflicts: [], details: {} };
 
-  if (change.field === "status") {
-    result.details.mondayStatusLabel =
-      change.label === null ? null : sanitizeProviderText(change.label);
-    const status = mondayLabelToStatus(change.label, board);
-    if (status === undefined) {
-      result.conflicts.push(
-        `Monday.com status "${sanitizeProviderText(change.label ?? "")}" has no AgencyOS equivalent, so the Task status was left as it is`,
-      );
-    } else if (status !== task.status) {
-      result.patch.status = status;
-    }
-    return result;
-  }
-
   const item = await readItem(event.pulseId);
   switch (change.field) {
-    case "assignee":
-      if (!sameText(item.assignee, task.assignee)) {
-        result.patch.assignee = item.assignee;
+    case "status": {
+      const label = item.statusLabel === null ? null : sanitizeProviderText(item.statusLabel);
+      result.details.mondayStatusLabel = label;
+      if (item.status === null) {
+        result.conflicts.push(
+          `Monday.com status "${label ?? ""}" has no AgencyOS equivalent, so the Task status was left as it is`,
+        );
+        break;
       }
+      const status = mondayStatusToAgency(item.status);
+      if (status !== task.status) {
+        result.patch.status = status;
+      }
+      break;
+    }
+    case "assignee":
+      if (sameText(item.assignee, task.assignee)) break;
+      if (item.assignee !== null && !isAcceptedTrackerAssignee(item.assignee)) {
+        result.conflicts.push(
+          "The Monday.com assignee is not a single-line name or email of at most 254 characters, so the Task assignee was left as it is",
+        );
+        break;
+      }
+      result.patch.assignee = item.assignee;
       break;
     case "description":
       // Monday.com holds the description shortened to its limit.
@@ -105,7 +135,10 @@ const readChange = async (
 /**
  * Applies one Monday.com item event to its Task through the repository, never
  * the Task service, so the change is not mirrored back to Monday.com. Safe to
- * repeat: a field AgencyOS already holds is left out of the patch.
+ * repeat: a field AgencyOS already holds is left out of the patch. Throws
+ * MondayItemReadDeferredError when the item could not be read for now. Once
+ * the Task holds a change, the result is returned even when its sync log
+ * entry could not be written; a non-empty `patch` says the Task was changed.
  */
 export const applyMondayWebhook = async (
   deps: ApplyMondayWebhookDeps,
@@ -123,6 +156,10 @@ export const applyMondayWebhook = async (
     inbound = await readChange(deps);
   } catch (error) {
     const integrationError = findIntegrationError(error);
+    if (integrationError !== null && mayPassOnRetry(integrationError)) {
+      // Logged once it fails for good, not on every one of Monday.com's retries.
+      throw new MondayItemReadDeferredError(integrationError);
+    }
     const message = `Monday.com changed the ${change.field} of item ${event.pulseId}, but AgencyOS could not read the item, so the Task was left as it is: ${
       integrationError?.message ?? "an unexpected error stopped the read."
     }`;
@@ -187,19 +224,32 @@ export const applyMondayWebhook = async (
     return result;
   }
 
-  await syncLogs.append({
-    ...entry,
-    outcome,
-    message: result.message,
-    ...(inbound.rejectedFields.length > 0
-      ? { rejectedFields: inbound.rejectedFields }
-      : {}),
-    details: {
-      eventType: event.type,
-      ...(event.columnId ? { columnId: event.columnId } : {}),
-      patch: result.patch,
-      ...inbound.details,
-    },
-  });
+  try {
+    await syncLogs.append({
+      ...entry,
+      outcome,
+      message: result.message,
+      ...(inbound.rejectedFields.length > 0
+        ? { rejectedFields: inbound.rejectedFields }
+        : {}),
+      details: {
+        eventType: event.type,
+        ...(event.columnId ? { columnId: event.columnId } : {}),
+        patch: result.patch,
+        ...inbound.details,
+      },
+    });
+  } catch (error) {
+    // With nothing applied, Monday.com's retry finds the same outcome and logs it.
+    if (applied.length === 0) throw error;
+    // The Task holds the change, so a retry would find nothing to apply, log
+    // or mirror: the lost entry must not fail the event. Only the class is
+    // printed: a database error message can carry a connection string.
+    console.error(
+      `[monday-sync] could not record the ${outcome} sync log entry: ${
+        error instanceof Error ? error.name : "unknown error"
+      }`,
+    );
+  }
   return result;
 };

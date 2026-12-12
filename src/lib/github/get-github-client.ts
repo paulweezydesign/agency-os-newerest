@@ -6,7 +6,13 @@ import type { GitHubClient } from "./github-client";
 import { createGitHubHttpClient } from "./github-http-client";
 
 const disconnectedGitHubClient: GitHubClient = {
+  getDefaultBranch: async () => {
+    throw notConfiguredError("github");
+  },
   createBranch: async () => {
+    throw notConfiguredError("github");
+  },
+  findPullRequest: async () => {
     throw notConfiguredError("github");
   },
   openPullRequest: async () => {

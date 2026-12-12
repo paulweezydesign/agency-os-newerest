@@ -14,11 +14,33 @@ export const policyGateStatusSchema = z.enum([
 
 export const policyGatePayloadSchema = z.record(z.string(), z.unknown());
 
+/**
+ * Marks a `sow_send` payload whose recipient, subject and body AgencyOS read
+ * from its own records when the send was requested. A request cannot carry
+ * it: the service removes the key from every incoming payload and only the
+ * request resolver writes it, so `to`, `subject` and `body` beside it are
+ * never the caller's.
+ */
+export const SOW_SNAPSHOT_KEY = "sowSnapshot";
+export const SOW_SNAPSHOT_VERSION = 1;
+
+export const hasSowSnapshot = (payload: Record<string, unknown>): boolean =>
+  payload[SOW_SNAPSHOT_KEY] === SOW_SNAPSHOT_VERSION;
+
 /** What the provider returned for a performed effect: a Resend email id, or a Stripe Checkout Session id and link. */
 export const policyGateEffectReferenceSchema = z.object({
   provider: z.enum(["resend", "stripe"]),
   id: z.string().min(1),
   url: z.string().min(1).optional(),
+  /**
+   * Set only on a Deposit gate left unknown because AgencyOS could not store
+   * the Deposit request: how the Checkout Session ended when AgencyOS then
+   * asked Stripe to expire it. `expired`: nothing can be paid through it.
+   * `complete`: the Client had already finished Checkout. Absent when AgencyOS
+   * did not ask (a read found the Deposit request stored after all, or could
+   * not tell) or Stripe's answers did not say, so the session may still be open.
+   */
+  sessionStatus: z.enum(["expired", "complete"]).optional(),
 });
 
 export const policyGateSchema = z.object({

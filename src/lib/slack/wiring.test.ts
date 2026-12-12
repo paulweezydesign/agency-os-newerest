@@ -11,6 +11,7 @@ import { createPolicyGateService } from "@/lib/policy-gates/policy-gate-service"
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
+import { createInMemorySyncLogRepository as createLinearSyncLogs } from "@/lib/linear/sync-log-repository";
 import { createInMemorySyncLogRepository } from "@/lib/monday-sync/sync-log-repository";
 import { createSlackNotifier } from "./notify";
 import { createNotifyingSyncLogRepository } from "./notifying-sync-log-repository";
@@ -125,5 +126,24 @@ describe("Slack notification wiring", () => {
     });
 
     expect(slack.messages[0]?.text).toMatch(/conflict/);
+  });
+
+  it("notifies on a Linear sync log conflict through the same wrapper, naming Linear", async () => {
+    const slack = createInMemorySlackClient();
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const notifier = createSlackNotifier({ slack, actionLogs });
+    const syncLogs = createNotifyingSyncLogRepository(createLinearSyncLogs(), notifier, "linear");
+
+    await syncLogs.append({
+      tenantId: "t1",
+      taskId: "task-1",
+      linearIssueId: "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+      direction: "outbound",
+      outcome: "conflict",
+      message: "assignee clash",
+    });
+
+    expect(slack.messages).toHaveLength(1);
+    expect(slack.messages[0]?.text).toMatch(/^linear sync conflict for task task-1: assignee clash/);
   });
 });

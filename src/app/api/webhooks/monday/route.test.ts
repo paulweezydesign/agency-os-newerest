@@ -14,8 +14,12 @@ import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-eve
 const factories = vi.hoisted(() => ({
   unavailable: new Error("Synthetic storage unavailable"),
   runtime: vi.fn(),
+  linearSync: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/monday-sync/get-monday-runtime", () => ({ getMondayRuntime: factories.runtime }));
+vi.mock("@/lib/linear/get-linear-runtime", () => ({
+  getLinearRuntime: async () => ({ syncTask: factories.linearSync }),
+}));
 
 import { POST } from "./route";
 
@@ -27,6 +31,16 @@ const post = (body: BodyInit, headers: Record<string, string> = {}) =>
     headers: { "content-type": "application/json", ...headers },
     body,
   });
+
+// What Monday.com holds after the delivered change.
+const doneItem = {
+  id: ITEM_ID,
+  title: "Draft homepage",
+  description: "Agency scope",
+  status: "done",
+  statusLabel: "Done",
+  assignee: null,
+};
 
 const freshToken = () => {
   const now = Math.floor(Date.now() / 1000);
@@ -159,7 +173,7 @@ describe("POST /api/webhooks/monday", () => {
       tasks,
       syncLogs: createInMemorySyncLogRepository(),
       events: createInMemoryWebhookEventRepository(),
-      readItem: vi.fn(),
+      readItem: vi.fn(async () => doneItem),
     });
 
     const response = await POST(
@@ -168,10 +182,10 @@ describe("POST /api/webhooks/monday", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ outcome: "success", taskId: task.id });
-    expect(await tasks.getByTenantAndId("tenant-synthetic", task.id)).toMatchObject({
-      status: "done",
-      assignee: "synthetic-assignee",
-    });
+    const stored = await tasks.getByTenantAndId("tenant-synthetic", task.id);
+    expect(stored).toMatchObject({ status: "done", assignee: "synthetic-assignee" });
+    // Outside a request scope the mirror to Linear runs before the response.
+    expect(factories.linearSync).toHaveBeenCalledExactlyOnceWith(stored);
   });
 
   it("compares the token with the address Monday.com used, not the one the server listens on", async () => {
@@ -190,7 +204,7 @@ describe("POST /api/webhooks/monday", () => {
       tasks,
       syncLogs: createInMemorySyncLogRepository(),
       events: createInMemoryWebhookEventRepository(),
-      readItem: vi.fn(),
+      readItem: vi.fn(async () => doneItem),
     });
     // Under `next start`, request.url names the server's own host and port.
     const sentVia = (host: string) =>

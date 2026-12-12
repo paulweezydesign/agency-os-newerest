@@ -30,6 +30,10 @@ export const registerDepositRequestRepositoryContract = (
     };
   };
 
+  it("is ready to store requests", async () => {
+    await expect(createRepository().ready()).resolves.toBeUndefined();
+  });
+
   it("stores an open request and finds it by session id", async () => {
     const repository = createRepository();
     const input = record();
@@ -45,6 +49,20 @@ export const registerDepositRequestRepositoryContract = (
     expect(depositRequestSchema.parse(created)).toEqual(created);
     expect(await repository.getBySessionId(input.sessionId)).toEqual(created);
     expect(await repository.getBySessionId(`cs_test_${randomUUID()}`)).toBeNull();
+  });
+
+  it("keeps the expiry Stripe reported, and stores none for a request without one", async () => {
+    const repository = createRepository();
+    const input = record({ expiresAt: "2026-12-11T10:00:00.000Z" });
+    const without = record();
+
+    const created = await repository.create(input);
+    await repository.create(without);
+
+    expect(created.expiresAt).toBe("2026-12-11T10:00:00.000Z");
+    expect(depositRequestSchema.parse(created)).toEqual(created);
+    expect(await repository.getBySessionId(input.sessionId)).toEqual(created);
+    expect(await repository.getBySessionId(without.sessionId)).not.toHaveProperty("expiresAt");
   });
 
   it("returns the stored request when the same gate stores the same session again", async () => {
@@ -80,6 +98,8 @@ export const registerDepositRequestRepositoryContract = (
     { label: "a zero amount", overrides: { amount: 0 } },
     { label: "a fraction of a cent", overrides: { amount: 10.005 } },
     { label: "an empty session id", overrides: { sessionId: "" } },
+    { label: "an amount Stripe cannot charge", overrides: { amount: 10_000_000_000 } },
+    { label: "an expiry that is not a date", overrides: { expiresAt: "tomorrow" } },
   ])("refuses $label", async ({ overrides }) => {
     const repository = createRepository();
     const input = record(overrides);
@@ -116,5 +136,90 @@ export const registerDepositRequestRepositoryContract = (
     expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
     expect(await repository.markPaid(input.sessionId)).toBeNull();
     expect(await repository.markPaid(`cs_test_${randomUUID()}`)).toBeNull();
+  });
+
+  it("moves an open request to processing once, and a processing one to paid", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+
+    const results = await Promise.all([
+      repository.markProcessing(input.sessionId),
+      repository.markProcessing(input.sessionId),
+    ]);
+
+    expect(results.filter((result) => result !== null)).toEqual([
+      expect.objectContaining({ sessionId: input.sessionId, status: "processing" }),
+    ]);
+    expect(depositRequestSchema.parse(results.find(Boolean))).toBeTruthy();
+    expect(await repository.markPaid(input.sessionId)).toMatchObject({ status: "paid" });
+    // A late completed event cannot take a paid request back to processing.
+    expect(await repository.markProcessing(input.sessionId)).toBeNull();
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
+  });
+
+  it("fails a processing request once, and only a payment moves a failed one on", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+    await repository.markProcessing(input.sessionId);
+
+    const results = await Promise.all([
+      repository.markFailed(input.sessionId),
+      repository.markFailed(input.sessionId),
+    ]);
+
+    expect(results.filter((result) => result !== null)).toEqual([
+      expect.objectContaining({ sessionId: input.sessionId, status: "failed" }),
+    ]);
+    expect(await repository.markProcessing(input.sessionId)).toBeNull();
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("failed");
+    expect(await repository.markFailed(`cs_test_${randomUUID()}`)).toBeNull();
+    expect(await repository.markProcessing(`cs_test_${randomUUID()}`)).toBeNull();
+  });
+
+  it("marks a failed request paid once, even when two calls race, and nothing moves it on", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+    await repository.markProcessing(input.sessionId);
+    await repository.markFailed(input.sessionId);
+
+    const results = await Promise.all([
+      repository.markPaid(input.sessionId),
+      repository.markPaid(input.sessionId),
+    ]);
+
+    expect(results.filter((result) => result !== null)).toEqual([
+      expect.objectContaining({ sessionId: input.sessionId, status: "paid" }),
+    ]);
+    expect(depositRequestSchema.parse(results.find(Boolean))).toBeTruthy();
+    expect(await repository.markPaid(input.sessionId)).toBeNull();
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
+    expect(await repository.markProcessing(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
+  });
+
+  it("fails an open request whose completed event has not arrived, and keeps it failed when it does", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+
+    expect(await repository.markFailed(input.sessionId)).toMatchObject({ status: "failed" });
+    expect(await repository.markProcessing(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("failed");
+    expect(await repository.markPaid(input.sessionId)).toMatchObject({ status: "paid" });
+  });
+
+  it("does not fail a paid request", async () => {
+    const repository = createRepository();
+    const input = record();
+    await repository.create(input);
+    await repository.markPaid(input.sessionId);
+
+    expect(await repository.markFailed(input.sessionId)).toBeNull();
+    expect((await repository.getBySessionId(input.sessionId))?.status).toBe("paid");
   });
 };

@@ -10,10 +10,12 @@ const depositRequestSchema = new Schema(
     /** US dollars, as requested; the webhook credits this, not the event's amount. */
     amount: { type: Number, required: true },
     currency: { type: String, required: true, enum: ["usd"] },
+    /** When the Checkout link expires, from Stripe; absent on requests stored before it was kept. */
+    expiresAt: { type: Date },
     status: {
       type: String,
       required: true,
-      enum: ["open", "paid"],
+      enum: ["open", "processing", "failed", "paid"],
       default: "open",
     },
   },

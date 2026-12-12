@@ -2,6 +2,7 @@ import type {
   PolicyGateCreateRecord,
   PolicyGateRepository,
 } from "./policy-gate-repository";
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { getPolicyGateModel } from "./policy-gate-model";
 import { policyGateEffectReferenceSchema, type PolicyGate } from "./schemas";
 
@@ -54,7 +55,7 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
     const model = getPolicyGateModel();
     if (input.requestKey) {
       // Only retryable, keyed writes rely on this uniqueness guarantee.
-      await model.init();
+      await ensureModelIndexes(model);
       try {
         const doc = await model.findOneAndUpdate(
           { tenantId: input.tenantId, requestKey: input.requestKey },

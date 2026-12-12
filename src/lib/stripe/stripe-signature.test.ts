@@ -198,6 +198,20 @@ describe("constructStripeWebhookEvent", () => {
     expect(construct(payload).type).toBe("checkout.session.async_payment_succeeded");
   });
 
+  it("returns a delayed payment that failed, with its unpaid Checkout Session", () => {
+    // Its data.object is a Checkout Session: https://docs.stripe.com/api/events/types
+    const failed = {
+      ...completedEvent,
+      type: "checkout.session.async_payment_failed",
+      data: { object: { ...completedEvent.data.object, payment_status: "unpaid" } },
+    };
+
+    const event = construct(JSON.stringify(failed));
+
+    expect(event.type).toBe("checkout.session.async_payment_failed");
+    expect(event.data.object.payment_status).toBe("unpaid");
+  });
+
   it("refuses a bad signature before reading the payload", () => {
     const error = captureWebhookError(() => construct("not json", header("not json", SIGNED_AT, "whsec_wrong")));
 

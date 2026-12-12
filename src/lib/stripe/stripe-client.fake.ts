@@ -35,11 +35,20 @@ export const createInMemoryStripeClient = (): InMemoryStripeClient => {
         projectId,
         tenantId,
         status: "open",
+        // Stripe's default lifetime: https://docs.stripe.com/api/checkout/sessions/create
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
       sessions.push(session);
       // gateId reserved for metadata parity with real Stripe
       void gateId;
       return session;
+    },
+    expireCheckoutSession: async ({ sessionId }) => {
+      const session = sessions.find((entry) => entry.id === sessionId);
+      if (!session) {
+        throw new StripeClientError("No such Checkout Session", { status: 404 });
+      }
+      return session.status === "complete" ? "complete" : "expired";
     },
   };
 };

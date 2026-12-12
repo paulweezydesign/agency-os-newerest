@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
+import type { Task } from "@/lib/tasks/schemas";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
-import type { MondayItem } from "./monday-client";
+import { MondayClientError, type MondayItemSnapshot } from "./monday-client";
+import { createMondayHttpClient } from "./monday-http-client";
 import {
   handleMondayWebhook,
   MONDAY_WEBHOOK_MAX_BYTES,
@@ -12,6 +15,7 @@ import { mondayItemEventSchema } from "./monday-webhook-schemas";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
   BOARD,
+  BOARD_ID,
   columnChangeEvent,
   createItemEvent,
   encodeBody,
@@ -29,15 +33,18 @@ const setup = async () => {
   const tasks = createInMemoryTaskRepository();
   const syncLogs = createInMemorySyncLogRepository();
   const events = createInMemoryWebhookEventRepository({ now: () => new Date(now) });
-  const item: MondayItem = {
+  // What Monday.com holds; each test sets the change it delivers.
+  let item: MondayItemSnapshot = {
     id: ITEM_ID,
     title: "Draft homepage",
     description: "Agency scope",
-    status: "working_on_it",
+    status: "done",
+    statusLabel: "Done",
     assignee: "bob@agency.test",
   };
   const readItem = vi.fn(async (_itemId: string) => item);
   const syncTask = vi.fn();
+  const mirrorElsewhere = vi.fn(async (_task: Task) => undefined);
   const runtime: MondayWebhookRuntime & { syncTask: typeof syncTask } = {
     tasks,
     syncLogs,
@@ -63,6 +70,7 @@ const setup = async () => {
       board: BOARD,
       now,
       getRuntime,
+      mirrorElsewhere,
     });
   return {
     tasks,
@@ -70,9 +78,13 @@ const setup = async () => {
     events,
     readItem,
     syncTask,
+    mirrorElsewhere,
     getRuntime,
     task,
     deliver,
+    holds: (changes: Partial<MondayItemSnapshot>) => {
+      item = { ...item, ...changes };
+    },
     stored: () => tasks.getByTenantAndId("tenant-a", task.id),
     logs: () => syncLogs.listByTenant("tenant-a"),
     advance: (ms: number) => {
@@ -84,6 +96,10 @@ const setup = async () => {
 };
 
 const keyOf = (payload: unknown) => mondayEventKey(mondayItemEventSchema.parse(payload).event);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("handleMondayWebhook", () => {
   it("applies a signed status-only change and leaves the AgencyOS assignee untouched", async () => {
@@ -125,8 +141,9 @@ describe("handleMondayWebhook", () => {
   });
 
   it("applies a later change to the same column as a change of its own", async () => {
-    const { deliver, stored, logs } = await setup();
+    const { deliver, stored, logs, holds } = await setup();
     await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+    holds({ status: "working_on_it", statusLabel: "Working on it" });
 
     const later = await deliver(
       signedDelivery(
@@ -139,12 +156,73 @@ describe("handleMondayWebhook", () => {
     expect(await logs()).toHaveLength(2);
   });
 
-  it("never pushes an inbound change back to Monday.com", async () => {
-    const { deliver, syncTask } = await setup();
+  it("never pushes an inbound change back to Monday.com, and mirrors it to the other tracker once", async () => {
+    const { deliver, syncTask, mirrorElsewhere, task } = await setup();
 
     await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
 
     expect(syncTask).not.toHaveBeenCalled();
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+  });
+
+  it("marks the event finished before the mirror starts, so the claim is not held for it", async () => {
+    const { deliver, mirrorElsewhere, events } = await setup();
+    const payload = statusChangeEvent({ label: "Done" });
+    let statusAtMirror: string | undefined;
+    mirrorElsewhere.mockImplementationOnce(async () => {
+      statusAtMirror = (await events.get(keyOf(payload)))?.status;
+      return undefined;
+    });
+
+    await deliver(signedDelivery(payload));
+
+    expect(statusAtMirror).toBe("finished");
+  });
+
+  it("mirrors nothing elsewhere when the event changed nothing, was a duplicate or was a conflict", async () => {
+    const { deliver, mirrorElsewhere, holds } = await setup();
+    const payload = statusChangeEvent({ label: "Done" });
+    await deliver(signedDelivery(payload));
+    mirrorElsewhere.mockClear();
+
+    await deliver(signedDelivery(payload));
+    await deliver(
+      signedDelivery(statusChangeEvent({ label: "Done", triggerUuid: "0a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+    holds({ status: null, statusLabel: "Stuck" });
+    const conflict = await deliver(
+      signedDelivery(statusChangeEvent({ label: "Stuck", triggerUuid: "1a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+
+    expect(conflict.body).toMatchObject({ outcome: "conflict" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("answers 200 when mirroring to the other tracker fails, with the change applied", async () => {
+    const { deliver, mirrorElsewhere, stored } = await setup();
+    mirrorElsewhere.mockRejectedValueOnce(new Error("Synthetic mirror failure"));
+
+    const result = await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(await stored()).toMatchObject({ status: "done" });
+  });
+
+  it("takes the status from Monday.com, so a forged or replayed body cannot choose it", async () => {
+    const { deliver, stored, holds } = await setup();
+    holds({ status: "working_on_it", statusLabel: "Working on it" });
+
+    // Two bodies with fresh trigger ids, both naming Done, under one valid token.
+    const first = await deliver(signedDelivery(statusChangeEvent({ label: "Done" })));
+    const second = await deliver(
+      signedDelivery(statusChangeEvent({ label: "Done", triggerUuid: "2a1b2c3d4e5f60718293a4b5c6d7e8f9" })),
+    );
+
+    expect(first.body).toMatchObject({ outcome: "success", patch: { status: "in_progress" } });
+    expect(second.body).toMatchObject({ outcome: "unchanged" });
+    expect(await stored()).toMatchObject({ status: "in_progress" });
   });
 
   it("acknowledges a replayed delivery and changes nothing", async () => {
@@ -201,18 +279,259 @@ describe("handleMondayWebhook", () => {
   });
 
   it("gives the claim up when applying fails, so Monday.com's retry applies the change", async () => {
-    const { deliver, syncLogs, stored, events } = await setup();
+    const { deliver, tasks, mirrorElsewhere, stored, logs, events } = await setup();
     const payload = statusChangeEvent({ label: "Done" });
     const failure = new Error("Synthetic storage unavailable");
-    const append = vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    vi.spyOn(tasks, "updateByTenantAndId").mockRejectedValueOnce(failure);
 
     await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
     expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await logs()).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
 
-    append.mockRestore();
     const retry = await deliver(signedDelivery(payload));
-    expect(retry.body).toMatchObject({ outcome: "unchanged" });
+    expect(retry.body).toMatchObject({ outcome: "success" });
     expect(await stored()).toMatchObject({ status: "done" });
+    expect(await logs()).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("finishes and mirrors an applied change whose sync log entry could not be written", async () => {
+    const { deliver, syncLogs, mirrorElsewhere, task, stored, logs, events } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(
+      new Error("mongodb://test-user:test-password@db.test/agencyos refused the write"),
+    );
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({
+      status: 200,
+      body: { outcome: "success", taskId: task.id, patch: { status: "done" } },
+    });
+    expect(await stored()).toMatchObject({ status: "done" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(consoleError.mock.calls).toEqual([
+      ["[monday-sync] could not record the success sync log entry: Error"],
+    ]);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await logs()).toEqual([]);
+  });
+
+  it("gives the claim up when a conflict cannot be logged, so Monday.com's retry logs it", async () => {
+    const { deliver, syncLogs, mirrorElsewhere, holds, stored, logs, events } = await setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    holds({ status: null, statusLabel: "Stuck" });
+    const payload = statusChangeEvent({ label: "Stuck" });
+
+    await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
+    expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await logs()).toEqual([]);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry).toMatchObject({ status: 200, body: { outcome: "conflict", patch: {} } });
+    expect(await logs()).toEqual([
+      expect.objectContaining({ outcome: "conflict", direction: "inbound" }),
+    ]);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(await stored()).toMatchObject({ status: "todo" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("mirrors the Task read under the claim, with the change on top, when the read after finishing fails", async () => {
+    const { deliver, tasks, mirrorElsewhere, task, stored, logs, events } = await setup();
+    const start = events.start;
+    // A save that lands after the handler found the Task and before it claimed the event.
+    vi.spyOn(events, "start").mockImplementationOnce(async (key) => {
+      await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "dana@agency.test" });
+      return start(key);
+    });
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic storage unavailable"));
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    const saved = await stored();
+    expect(saved).toMatchObject({ status: "done", assignee: "dana@agency.test" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({
+      ...saved,
+      updatedAt: expect.any(String),
+    });
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(await logs()).toHaveLength(1);
+
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors nothing when the Task is gone by the read after finishing", async () => {
+    const { deliver, tasks, mirrorElsewhere, events } = await setup();
+    const read = tasks.getByTenantAndId;
+    const getByTenantAndId = vi
+      .spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockResolvedValueOnce(null);
+    const payload = statusChangeEvent({ label: "Done" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success" } });
+    expect(getByTenantAndId).toHaveBeenCalledTimes(2);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("mirrors an applied change once, then fails the delivery, when the event cannot be marked finished", async () => {
+    const { deliver, mirrorElsewhere, task, stored, logs, events, advance, tokenNow } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const payload = statusChangeEvent({ label: "Done" });
+
+    await expect(deliver(signedDelivery(payload))).rejects.toBe(failure);
+
+    expect(await stored()).toMatchObject({ status: "done" });
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: task.id, status: "done", assignee: "carol@agency.test" }),
+    );
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "started", attempts: 1 });
+
+    // The claim is still held, so a delivery that arrives now applies and mirrors nothing.
+    expect((await deliver(signedDelivery(payload))).status).toBe(409);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+
+    advance(60_000);
+    const retry = await deliver(signedDelivery(payload, tokenNow()));
+
+    expect(retry).toMatchObject({ status: 200, body: { outcome: "unchanged", patch: {} } });
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished", attempts: 2 });
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+    expect(await logs()).toHaveLength(1);
+  });
+
+  it("mirrors nothing when a conflict-only event cannot be marked finished", async () => {
+    const { deliver, mirrorElsewhere, holds, stored, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    holds({ status: null, statusLabel: "Stuck" });
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Stuck" })))).rejects.toBe(failure);
+
+    expect(await stored()).toMatchObject({ status: "todo" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "rejects", mirror: async () => Promise.reject(new Error("Synthetic mirror failure")) },
+    {
+      label: "throws",
+      mirror: () => {
+        throw new Error("Synthetic mirror failure");
+      },
+    },
+  ])("fails the delivery with the ledger's error when the mirror $label as well", async ({ mirror }) => {
+    const { deliver, mirrorElsewhere, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    mirrorElsewhere.mockImplementationOnce(mirror);
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Done" })))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("mirrors the copy in hand when the event cannot be marked finished and the Task cannot be read again", async () => {
+    const { deliver, tasks, mirrorElsewhere, task, events } = await setup();
+    const failure = new Error("Synthetic storage unavailable");
+    vi.spyOn(events, "finish").mockRejectedValueOnce(failure);
+    const read = tasks.getByTenantAndId;
+    vi.spyOn(tasks, "getByTenantAndId")
+      .mockImplementationOnce(read)
+      .mockRejectedValueOnce(new Error("Synthetic read failure"));
+
+    await expect(deliver(signedDelivery(statusChangeEvent({ label: "Done" })))).rejects.toBe(failure);
+
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith({ ...task, status: "done" });
+  });
+
+  it("answers 503 and gives the claim up when Monday.com cannot answer the read, so its retry applies the change", async () => {
+    const { deliver, readItem, mirrorElsewhere, stored, logs, events } = await setup();
+    const scripted = createScriptedFetch([
+      new TypeError("fetch failed"),
+      new TypeError("fetch failed"),
+      new TypeError("fetch failed"),
+    ]);
+    const monday = createMondayHttpClient(
+      { MONDAY_API_TOKEN: "test-token", MONDAY_BOARD_ID: BOARD_ID, MONDAY_ASSIGNEE_COLUMN_ID: "text" },
+      { fetch: scripted.fetch, sleep: async () => {} },
+    );
+    readItem.mockImplementationOnce((itemId) => monday.readItem(itemId));
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+
+    const result = await deliver(signedDelivery(payload));
+
+    expect(result).toEqual({
+      status: 503,
+      body: { error: "Monday.com could not be read just now; send this change again" },
+    });
+    expect(scripted.remaining()).toBe(0);
+    expect(await logs()).toEqual([]);
+    expect(await events.get(keyOf(payload))).toBeNull();
+    expect(await stored()).toMatchObject({ assignee: "carol@agency.test" });
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+
+    const retry = await deliver(signedDelivery(payload));
+    expect(retry.body).toMatchObject({ outcome: "success", patch: { assignee: "bob@agency.test" } });
+    expect(await logs()).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledOnce();
+  });
+
+  it("answers 503 for a 5xx or a rate limit on the read, writing no sync log", async () => {
+    const { deliver, readItem, logs, events } = await setup();
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+    readItem
+      .mockRejectedValueOnce(new MondayClientError("Monday.com request failed (502)", { status: 502, retryable: true }))
+      .mockRejectedValueOnce(new MondayClientError("Monday.com request failed (429)", { status: 429, retryAfterSeconds: 60 }));
+
+    expect((await deliver(signedDelivery(payload))).status).toBe(503);
+    expect((await deliver(signedDelivery(payload))).status).toBe(503);
+    expect(await logs()).toEqual([]);
+    expect(await events.get(keyOf(payload))).toBeNull();
+  });
+
+  it("finishes a change whose item read is refused for good, with one error in the sync log", async () => {
+    const { deliver, readItem, logs, events } = await setup();
+    const payload = columnChangeEvent({ columnId: "text", columnType: "text" });
+    readItem.mockRejectedValueOnce(
+      new MondayClientError("Monday.com request failed (401)", { status: 401 }),
+    );
+
+    const result = await deliver(signedDelivery(payload));
+    const retry = await deliver(signedDelivery(payload));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "error" } });
+    expect(retry.body).toMatchObject({ outcome: "duplicate" });
+    expect(await logs()).toEqual([expect.objectContaining({ outcome: "error" })]);
+    expect(await events.get(keyOf(payload))).toMatchObject({ status: "finished" });
   });
 
   it("applies a change again after an unfinished claim lapses, changing nothing twice", async () => {

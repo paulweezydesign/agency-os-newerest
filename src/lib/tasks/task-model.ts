@@ -1,5 +1,30 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
 
+// A push to a tracker holds one of these until it finishes or links the
+// Task's record. Claims stored before `pending` existed have no mark.
+const trackerLinkClaimSchema = new Schema(
+  {
+    token: { type: String, required: true },
+    at: { type: Date, required: true },
+    // Set when another push gave way to this one, so the holder pushes again.
+    pending: { type: Boolean },
+  },
+  { _id: false },
+);
+
+// The Linear user the last push to Linear matched the assignee to. Written
+// with that push's finish or link and read only by the Linear webhook; never
+// part of a Task. Not `required`: `userId` is null when the name matched no
+// single Linear user, and Mongoose's required check refuses null (and an
+// empty string), so the repository checks what it reads instead.
+const linearAssigneeMatchSchema = new Schema(
+  {
+    name: { type: String },
+    userId: { type: String },
+  },
+  { _id: false },
+);
+
 const taskSchema = new Schema(
   {
     tenantId: { type: String, required: true, index: true },
@@ -17,6 +42,9 @@ const taskSchema = new Schema(
     assignee: { type: String, default: null },
     mondayItemId: { type: String, default: null, index: true },
     linearIssueId: { type: String, default: null, index: true },
+    mondayLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
+    linearLinkClaim: { type: trackerLinkClaimSchema, default: undefined },
+    linearAssignee: { type: linearAssigneeMatchSchema, default: undefined },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

@@ -4,8 +4,8 @@ import {
   createScriptedFetch,
   type ScriptedStep,
 } from "@/lib/integrations/testing/scripted-fetch";
-import { getLinearClient } from "./get-linear-client";
-import { LinearClientError } from "./linear-client";
+import { getConnectedLinearClient, getLinearClient } from "./get-linear-client";
+import { LinearClientError, LinearIssueNotFoundError } from "./linear-client";
 import {
   createLinearHttpClient,
   verifyLinearConnection,
@@ -70,6 +70,7 @@ const issue = (overrides: Record<string, unknown> = {}) => ({
   identifier: "ENG-123",
   title: "Draft homepage",
   description: "Scope",
+  trashed: null,
   state: { type: "unstarted" },
   assignee: alice,
   ...overrides,
@@ -187,7 +188,7 @@ describe("Linear HTTP client createIssue", () => {
     });
   });
 
-  it("returns the created issue with the AgencyOS assignee name", async () => {
+  it("returns the created issue with the AgencyOS assignee name and the user it matched", async () => {
     const { linear } = setup([
       { json: statesBody() },
       { json: usersBody(alice) },
@@ -200,6 +201,7 @@ describe("Linear HTTP client createIssue", () => {
       description: "Scope",
       status: "unstarted",
       assignee: "alice@agency.test",
+      matchedAssigneeId: ALICE_ID,
     });
   });
 
@@ -603,6 +605,201 @@ describe("Linear HTTP client updateIssue", () => {
   });
 });
 
+describe("Linear HTTP client assignee match", () => {
+  it.each([
+    ["one user", [alice], ALICE_ID],
+    ["no user", [], null],
+    ["two users", [alice, { ...bob, name: "alice" }], null],
+  ])("answers a create with the user the name matched (%s), from the lookup it already made", async (_label, nodes, matched) => {
+    const { scripted, linear } = setup([
+      { json: statesBody() },
+      { json: usersBody(...nodes) },
+      { json: created({ assignee: matched === null ? null : alice }) },
+    ]);
+
+    await expect(linear.createIssue({ ...draft, assignee: "alice" })).resolves.toMatchObject({
+      matchedAssigneeId: matched,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "UsersByName",
+      "IssueCreate",
+    ]);
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it.each([
+    ["one user", [bob], BOB_ID],
+    ["no user", [], null],
+    ["two users", [bob, { ...alice, name: "Bob Roe" }], null],
+  ])("answers an update with the user the name matched (%s), from the lookup it already made", async (_label, nodes, matched) => {
+    const { scripted, linear } = setup([
+      { json: { data: { issue: issue() } } },
+      { json: usersBody(...nodes) },
+      { json: updated({ assignee: matched === null ? alice : bob }) },
+    ]);
+
+    await expect(
+      linear.updateIssue(ISSUE_ID, { ...draft, assignee: "Bob Roe" }),
+    ).resolves.toMatchObject({ matchedAssigneeId: matched });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "Issue",
+      "UsersByName",
+      "IssueUpdate",
+    ]);
+    expect(scripted.remaining()).toBe(0);
+  });
+
+  it("answers no match for a cleared assignee, and looks no one up", async () => {
+    const create = setup([{ json: statesBody() }, { json: created({ assignee: null }) }]);
+    const update = setup([{ json: updated({ assignee: null }) }]);
+
+    const createdIssue = await create.linear.createIssue({ ...draft, assignee: null });
+    const updatedIssue = await update.linear.updateIssue(ISSUE_ID, { assignee: null });
+
+    expect(createdIssue).not.toHaveProperty("matchedAssigneeId");
+    expect(updatedIssue).not.toHaveProperty("matchedAssigneeId");
+    expect(create.scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "IssueCreate",
+    ]);
+    expect(update.scripted.requests.map((request) => operationOf(request.json))).toEqual(["IssueUpdate"]);
+  });
+
+  it("answers no match for an update that names no assignee", async () => {
+    const { linear } = setup([{ json: updated() }]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { title: "Draft homepage" })).resolves.not.toHaveProperty(
+      "matchedAssigneeId",
+    );
+  });
+
+  it("answers null for a blank name without looking anyone up", async () => {
+    const { scripted, linear } = setup([{ json: statesBody() }, { json: created({ assignee: null }) }]);
+
+    await expect(linear.createIssue({ ...draft, assignee: "  " })).resolves.toMatchObject({
+      matchedAssigneeId: null,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "IssueCreate",
+    ]);
+  });
+
+  it("answers null when a name that matches no one leaves nothing to update", async () => {
+    const { scripted, linear } = setup([{ json: usersBody() }, { json: { data: { issue: issue() } } }]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { assignee: "carol" })).resolves.toMatchObject({
+      assignee: "alice@agency.test",
+      matchedAssigneeId: null,
+    });
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["UsersByName", "Issue"]);
+  });
+});
+
+describe("Linear HTTP client deleted issues", () => {
+  // The issue query "fails if the issue does not exist or you cannot access it", with the
+  // standard GraphQL error on its own path and the SDK's "invalid input" type.
+  const issueGone = {
+    errors: [
+      {
+        message: "Entity not found: Issue",
+        path: ["issue"],
+        locations: [{ line: 2, column: 3 }],
+        extensions: {
+          type: "invalid input",
+          code: "INPUT_ERROR",
+          userError: true,
+          userPresentableMessage: "Could not find referenced Issue.",
+        },
+      },
+    ],
+    data: null,
+  };
+
+  it("reports an issue in Linear's trash as gone, before writing anything", async () => {
+    const { scripted, linear } = setup([
+      { json: { data: { issue: issue({ trashed: true, state: { type: "started" } }) } } },
+    ]);
+
+    const error = await capture(linear.updateIssue(ISSUE_ID, { status: "completed", title: "New" }));
+
+    expect(error).toBeInstanceOf(LinearIssueNotFoundError);
+    expect(error.message).toBe("Linear issue ENG-123 is in the trash.");
+    expect(error.outcome).toBe("not_performed");
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue"]);
+    expect((scripted.requests[0]?.json as { query: string }).query).toContain("trashed");
+  });
+
+  it.each([
+    { label: "inside a 200", step: { json: issueGone } },
+    { label: "with a 400", step: { status: 400, json: issueGone } },
+  ])("reports an issue the query no longer finds ($label) as gone, without retrying", async ({ step }) => {
+    const { scripted, linear } = setup([step]);
+
+    const error = await capture(linear.updateIssue(ISSUE_ID, { status: "started" }));
+
+    expect(error).toBeInstanceOf(LinearIssueNotFoundError);
+    expect(error.message).toBe("Linear has no issue with that id: Could not find referenced Issue.");
+    expect(error.outcome).toBe("not_performed");
+    expect(scripted.requests).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      label: "another kind of error on the issue",
+      body: { ...issueGone, errors: [{ ...issueGone.errors[0], extensions: { type: "forbidden" } }] },
+    },
+    {
+      label: "an invalid input error on a field inside a returned issue",
+      body: {
+        errors: [{ ...issueGone.errors[0], path: ["issue", "assignee"] }],
+        data: { issue: issue() },
+      },
+    },
+  ])("does not read $label as a deleted issue", async ({ body }) => {
+    const { linear } = setup([{ json: body }]);
+
+    const error = await capture(linear.updateIssue(ISSUE_ID, { status: "started" }));
+
+    expect(error).not.toBeInstanceOf(LinearIssueNotFoundError);
+  });
+
+  it("does not read a failed write as a deleted issue", async () => {
+    const { linear } = setup([
+      { json: { ...issueGone, errors: [{ ...issueGone.errors[0], path: ["issueUpdate"] }] } },
+    ]);
+
+    const error = await capture(linear.updateIssue(ISSUE_ID, { title: "New" }));
+
+    expect(error).not.toBeInstanceOf(LinearIssueNotFoundError);
+  });
+});
+
+describe("Linear HTTP client findUserId", () => {
+  it("names the one user whose name, display name or email matches, with one read", async () => {
+    const { scripted, linear } = setup([{ json: usersBody(alice) }]);
+
+    await expect(linear.findUserId(" Alice ")).resolves.toBe(ALICE_ID);
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["UsersByName"]);
+    expect(scripted.requests[0]?.json).toMatchObject({ variables: { name: "Alice", first: 2 } });
+  });
+
+  it("names no one when several users or none match", async () => {
+    const { linear } = setup([{ json: usersBody(alice, bob) }, { json: usersBody() }]);
+
+    await expect(linear.findUserId("alice")).resolves.toBeNull();
+    await expect(linear.findUserId("nobody")).resolves.toBeNull();
+  });
+
+  it("asks nothing for a blank name", async () => {
+    const { scripted, linear } = setup([]);
+
+    await expect(linear.findUserId("  ")).resolves.toBeNull();
+    expect(scripted.requests).toHaveLength(0);
+  });
+});
+
 describe("Linear HTTP client failures", () => {
   it("carries Linear's own explanation of a 400 refusal", async () => {
     const { scripted, linear } = setup([
@@ -944,10 +1141,12 @@ describe("getLinearClient", () => {
     vi.stubEnv("LINEAR_TEAM_ID", "");
 
     const linear = getLinearClient();
+    const find = linear.findUserId("alice");
     const create = linear.createIssue(draft);
     const update = linear.updateIssue(ISSUE_ID, { status: "started" });
 
-    for (const attempt of [create, update]) {
+    expect(getConnectedLinearClient()).toBeNull();
+    for (const attempt of [find, create, update]) {
       await expect(attempt).rejects.toBeInstanceOf(IntegrationNotConfiguredError);
       await expect(attempt).rejects.toMatchObject({
         service: "linear",

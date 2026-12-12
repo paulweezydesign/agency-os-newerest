@@ -1,5 +1,8 @@
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
-import type { PolicyGateService } from "@/lib/policy-gates/policy-gate-service";
+import {
+  InvalidPolicyGateRequestError,
+  type PolicyGateService,
+} from "@/lib/policy-gates/policy-gate-service";
 import {
   ProjectNotFoundError,
   type ProjectService,
@@ -225,7 +228,11 @@ export const createArtifactService = (
         correlationId,
         projectId,
       });
-      throw error;
+      // handleSendSow answers an ArtifactKindError with 400 and its message,
+      // for example when the Client has no usable contact email.
+      throw error instanceof InvalidPolicyGateRequestError
+        ? new ArtifactKindError(error.message)
+        : error;
     }
   },
 });

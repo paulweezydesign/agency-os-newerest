@@ -5,6 +5,7 @@ import type {
 import {
   integrationRequest,
   readString,
+  sanitizeProviderText,
   type IntegrationFetch,
   type IntegrationResponse,
 } from "@/lib/integrations/http";
@@ -32,8 +33,6 @@ const API_VERSION = "2026-03-10";
 // GitHub rejects a request without a User-Agent:
 // https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#user-agent
 const USER_AGENT = "integration-http/1.0";
-
-const DEFAULT_BASE = "main";
 
 // A header field value (RFC 9110). fetch throws on a line break, and its error quotes the value.
 const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]+$/;
@@ -103,6 +102,16 @@ const requireText = (value: string, what: string): string => {
   return value;
 };
 
+const requireBranchPair = (head: string, base: string): void => {
+  requireBranchName(head, "head");
+  requireBranchName(base, "base");
+  if (head === base) {
+    throw new GitHubClientError(
+      `A pull request needs two different branches; head and base are both "${head}".`,
+    );
+  }
+};
+
 const refPath = (branch: string): string =>
   `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
 
@@ -144,6 +153,12 @@ type Refusals = {
   permission?: string;
   repo?: string;
 };
+
+const pullRequestRefusals = (target: Repo): Refusals => ({
+  permission: "Pull requests",
+  repo: target.label,
+  notFound: `Repository ${target.label} was not found, or AGENCYOS_GITHUB_TOKEN cannot see it.`,
+});
 
 const refusalHint = (
   status: number | undefined,
@@ -316,6 +331,39 @@ const toPullRequest = (json: unknown): GitHubPullRequest | null => {
   return { number, url, head, base, title };
 };
 
+type ListedPullRequest = GitHubPullRequest & { open: boolean; merged: boolean };
+
+/**
+ * Maps an entry of the pull request list; null when it lacks a field the
+ * decision needs. A closed pull request was merged when `merged_at` is set:
+ * https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+ */
+const toListedPullRequest = (json: unknown): ListedPullRequest | null => {
+  const pullRequest = toPullRequest(json);
+  const state = readString(json, "state");
+  const mergedAt = isRecord(json) ? json.merged_at : undefined;
+  if (
+    pullRequest === null ||
+    (state !== "open" && state !== "closed") ||
+    (state === "closed" && mergedAt !== null && typeof mergedAt !== "string")
+  ) {
+    return null;
+  }
+  return {
+    ...pullRequest,
+    open: state === "open",
+    merged: typeof mergedAt === "string",
+  };
+};
+
+const withoutState = ({
+  number,
+  url,
+  head,
+  base,
+  title,
+}: ListedPullRequest): GitHubPullRequest => ({ number, url, head, base, title });
+
 const readToken = (config: GitHubConfig): string => {
   const token = config.AGENCYOS_GITHUB_TOKEN;
   if (!HEADER_VALUE.test(token)) {
@@ -409,13 +457,87 @@ export const createGitHubHttpClient = (
     return sha;
   };
 
+  /**
+   * The open pull request from `head`, or null when none was ever opened.
+   * The latest closed one decides otherwise, merged or not.
+   */
+  const findOpenPullRequest = async (
+    token: string,
+    target: Repo,
+    head: string,
+  ): Promise<GitHubPullRequest | null> => {
+    // Closed pull requests too, so one a person closed or merged is not opened
+    // again. No `base` filter: a pull request can be retargeted, and the
+    // default branch can change, after it was opened.
+    // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+    const listed = await githubRequest(token, deps, {
+      method: "GET",
+      path: `${target.path}/pulls`,
+      query: {
+        state: "all",
+        head: `${target.owner}:${head}`,
+        per_page: "100",
+      },
+      refusals: pullRequestRefusals(target),
+    });
+    const entries = Array.isArray(listed.json)
+      ? listed.json.map(toListedPullRequest)
+      : [null];
+    if (entries.some((pullRequest) => pullRequest === null)) {
+      throw malformed(
+        `a readable list of pull requests on ${target.label}`,
+        listed,
+        "not_performed",
+      );
+    }
+    const previous = entries
+      .filter(
+        (pullRequest): pullRequest is ListedPullRequest =>
+          pullRequest !== null && pullRequest.head === head,
+      )
+      .sort((a, b) => b.number - a.number);
+
+    const open = previous.find((pullRequest) => pullRequest.open);
+    if (open) {
+      return withoutState(open);
+    }
+    const latest = previous[0];
+    if (!latest) {
+      return null;
+    }
+    // The pull request's own base, as GitHub reports it: it need not be the caller's.
+    const base = sanitizeProviderText(latest.base, [token]);
+    const from = `Pull request #${latest.number} from "${head}" into "${base}" on ${target.label}`;
+    throw new GitHubClientError(
+      latest.merged
+        ? `${from} was merged, and AgencyOS opens one pull request per Task, so it will not open another: ${latest.url}`
+        : `${from} was closed without being merged, so AgencyOS will not open another. A person with triage or write access to the repository can reopen it on GitHub: ${latest.url}`,
+    );
+  };
+
   return {
-    createBranch: async ({
-      repo,
-      branch,
-      fromRef = DEFAULT_BASE,
-      initialCommitMessage,
-    }) => {
+    getDefaultBranch: async (repo) => {
+      const target = parseRepo(repo);
+      const token = readToken(config);
+
+      // `default_branch` is a required field; the call needs only the Metadata permission.
+      // https://docs.github.com/en/rest/repos/repos#get-a-repository
+      const response = await githubRequest(token, deps, {
+        method: "GET",
+        path: target.path,
+        refusals: {
+          repo: target.label,
+          notFound: `Repository ${repo} was not found, or AGENCYOS_GITHUB_TOKEN cannot see it.`,
+        },
+      });
+      const branch = readString(response.json, "default_branch");
+      if (branch === undefined) {
+        throw malformed(`the default branch of ${repo}`, response, "not_performed");
+      }
+      return requireBranchName(branch, "default");
+    },
+
+    createBranch: async ({ repo, branch, fromRef, initialCommitMessage }) => {
       const target = parseRepo(repo);
       requireBranchName(branch, "new");
       requireBranchName(fromRef, "starting");
@@ -463,46 +585,21 @@ export const createGitHubHttpClient = (
       return { repo, branch };
     },
 
-    openPullRequest: async ({ repo, title, body, head, base = DEFAULT_BASE }) => {
+    findPullRequest: async ({ repo, head }) => {
       const target = parseRepo(repo);
       requireBranchName(head, "head");
-      requireBranchName(base, "base");
-      requireText(title, "pull request title");
-      if (head === base) {
-        throw new GitHubClientError(
-          `A pull request needs two different branches; head and base are both "${head}".`,
-        );
-      }
       const token = readToken(config);
-      const refusals = {
-        permission: "Pull requests",
-        repo: target.label,
-        notFound: `Repository ${repo} was not found, or AGENCYOS_GITHUB_TOKEN cannot see it.`,
-      };
+      return findOpenPullRequest(token, target, head);
+    },
 
-      // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
-      const listed = await githubRequest(token, deps, {
-        method: "GET",
-        path: `${target.path}/pulls`,
-        query: { state: "open", head: `${target.owner}:${head}`, base },
-        refusals,
-      });
-      const open = Array.isArray(listed.json)
-        ? listed.json.map(toPullRequest)
-        : [null];
-      if (open.some((pullRequest) => pullRequest === null)) {
-        throw malformed(
-          `a readable list of open pull requests on ${repo}`,
-          listed,
-          "not_performed",
-        );
-      }
-      const existing = open.find(
-        (pullRequest) =>
-          pullRequest !== null &&
-          pullRequest.head === head &&
-          pullRequest.base === base,
-      );
+    openPullRequest: async ({ repo, title, body, head, base }) => {
+      const target = parseRepo(repo);
+      requireBranchPair(head, base);
+      requireText(title, "pull request title");
+      const token = readToken(config);
+
+      // The same check as findPullRequest, for callers that did not make it first.
+      const existing = await findOpenPullRequest(token, target, head);
       if (existing) {
         return existing;
       }
@@ -512,7 +609,7 @@ export const createGitHubHttpClient = (
         method: "POST",
         path: `${target.path}/pulls`,
         body: { title, head, base, body },
-        refusals,
+        refusals: pullRequestRefusals(target),
       });
       const pullRequest = toPullRequest(created.json);
       if (

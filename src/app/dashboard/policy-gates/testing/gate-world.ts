@@ -34,6 +34,7 @@ export const STRIPE_ENV = {
   STRIPE_SECRET_KEY: "test-token",
   AGENCYOS_APP_URL: "https://agencyos.example.test",
 };
+export const STRIPE_WEBHOOK_ENV = { STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" };
 
 export const operator = {
   user: { id: "user-operator", role: "agent-operator", tenantId: TENANT },
@@ -72,7 +73,7 @@ export const lostResponse = () => new TypeError("socket hang up");
 export const email = { to: "lead@client.test", subject: "Kickoff", body: "Hello from the studio." };
 
 export const createGateWorld = () => {
-  const env: Record<string, string | undefined> = { ...RESEND_ENV, ...STRIPE_ENV };
+  const env: Record<string, string | undefined> = { ...RESEND_ENV, ...STRIPE_ENV, ...STRIPE_WEBHOOK_ENV };
   let scripted = createScriptedFetch([]);
   const fetch: IntegrationFetch = (input, init) => scripted.fetch(input, init);
   const http = { fetch, sleep: async () => {} };
@@ -80,10 +81,11 @@ export const createGateWorld = () => {
   const clients = createInMemoryClientRepository();
   const projects = createInMemoryProjectRepository();
   const depositRequests = createInMemoryDepositRequestRepository();
+  const artifacts = createInMemoryArtifactRepository();
   const effects = createPolicyGateEffects({
     resend: () => createResendHttpClient(RESEND_ENV, http),
     stripe: () => createStripeHttpClient(STRIPE_ENV, http),
-    artifacts: createInMemoryArtifactRepository(),
+    artifacts,
     projects,
     clients,
     depositRequests,
@@ -95,6 +97,7 @@ export const createGateWorld = () => {
     effects.run,
     undefined,
     effects.prepare,
+    effects.resolveRequest,
   );
 
   const request = (
@@ -134,7 +137,11 @@ export const createGateWorld = () => {
     return current;
   };
 
-  return { env, gates, service, depositRequests, request, script, decide, createProject, stored };
+  /** A SOW on the Project, whose Client's contact email is owner@client.test. */
+  const createSow = (projectId: string, body = "Scope, timeline and price.") =>
+    artifacts.create({ tenantId: TENANT, projectId, kind: "sow", title: "Website rebuild", body });
+
+  return { env, gates, service, depositRequests, request, script, decide, createProject, createSow, stored };
 };
 
 export type GateWorld = ReturnType<typeof createGateWorld>;
@@ -149,6 +156,15 @@ export const produceEveryOutcome = async (world: GateWorld) => {
   const pendingDeposit = await world.request("invoice_or_deposit", depositPayload(project.id),
     { projectId: project.id });
   const pendingDryRun = await world.request("client_email", { to: "lead@example.test" }, { dryRun: true });
+  const sow = await world.createSow(project.id);
+  const pendingSow = await world.request("sow_send", { artifactId: sow.id, projectId: project.id },
+    { projectId: project.id });
+  // Stored before AgencyOS resolved and marked the recipient and content: an
+  // older request could carry its own, which approval must not send.
+  const pendingLegacySow = await world.gates.create({ tenantId: TENANT, actionType: "sow_send",
+    payload: { artifactId: sow.id, projectId: project.id, title: sow.title,
+      to: "someone@else.test", subject: "Not the SOW", body: "Other text" }, projectId: project.id,
+    requestedBy: "agent-operator:user-operator", correlationId: "corr-legacy-sow" });
 
   const denied = await world.request("client_email", email);
   await world.decide(denied.id, "deny");
@@ -166,11 +182,14 @@ export const produceEveryOutcome = async (world: GateWorld) => {
   const unknown = await world.request("client_email", email);
   await world.decide(unknown.id, "approve", [lostResponse(), lostResponse(), lostResponse()]);
 
-  // Stripe created the session but the Deposit request could not be stored.
+  // Stripe created the session but the Deposit request could not be stored,
+  // and Stripe gives no answer to the expire either, so the outcome stays not
+  // known and the gate keeps the expire-by-hand text.
   const unrecorded = await world.request("invoice_or_deposit",
     { ...depositPayload(project.id), amount: 99 }, { projectId: project.id });
   vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
-  await world.decide(unrecorded.id, "approve", [{ ...checkoutSession(9900) }]);
+  await world.decide(unrecorded.id, "approve",
+    [{ ...checkoutSession(9900) }, lostResponse(), lostResponse(), lostResponse()]);
 
   // A crash between the provider call and every write after it.
   const interrupted = await world.request("client_email", email);
@@ -186,8 +205,8 @@ export const produceEveryOutcome = async (world: GateWorld) => {
   await world.decide(dryRunUnrecorded.id, "approve");
 
   const gates = {
-    pendingEmail, pendingDeposit, pendingDryRun, denied, sent, checkout, failed, unknown,
-    unrecorded, interrupted, dryRun, dryRunUnrecorded,
+    pendingEmail, pendingDeposit, pendingDryRun, pendingSow, pendingLegacySow, denied, sent, checkout,
+    failed, unknown, unrecorded, interrupted, dryRun, dryRunUnrecorded,
   };
   const current = await Promise.all(
     Object.entries(gates).map(async ([name, gate]) => [name, await world.stored(gate)] as const),

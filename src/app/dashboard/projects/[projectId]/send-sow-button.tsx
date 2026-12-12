@@ -1,7 +1,8 @@
 "use client";
 
-import { useTransition } from "react";
-import { sendSowAction } from "./actions";
+import Link from "next/link";
+import { useState, useTransition } from "react";
+import { sendSowAction, type SowSendActionState } from "./actions";
 
 type SendSowButtonProps = {
   projectId: string;
@@ -13,19 +14,36 @@ export const SendSowButton = ({
   artifactId,
 }: SendSowButtonProps) => {
   const [pending, startTransition] = useTransition();
+  const [outcome, setOutcome] = useState<SowSendActionState>({});
 
   return (
-    <button
-      className="rounded-md border border-teal-800 px-3 py-1.5 text-sm font-medium text-teal-900 hover:bg-teal-50 disabled:opacity-60"
-      disabled={pending}
-      type="button"
-      onClick={() => {
-        startTransition(async () => {
-          await sendSowAction(projectId, artifactId);
-        });
-      }}
-    >
-      {pending ? "Queuing…" : "Send to Client (policy gate)"}
-    </button>
+    <div className="flex max-w-xs flex-col items-end gap-2">
+      <button
+        className="rounded-md border border-teal-800 px-3 py-1.5 text-sm font-medium text-teal-900 hover:bg-teal-50 disabled:opacity-60"
+        disabled={pending}
+        type="button"
+        onClick={() => {
+          setOutcome({});
+          startTransition(async () => {
+            setOutcome(await sendSowAction(projectId, artifactId));
+          });
+        }}
+      >
+        {pending ? "Queuing…" : "Send to Client (policy gate)"}
+      </button>
+      <div role="status" aria-live="polite" className="text-right">
+        {outcome.error ? (
+          <p className="text-sm text-red-700">{outcome.error}</p>
+        ) : null}
+        {outcome.success ? (
+          <p className="text-sm text-teal-800">
+            {outcome.success}{" "}
+            <Link className="underline" href="/dashboard/policy-gates">
+              Review in Policy gates
+            </Link>
+          </p>
+        ) : null}
+      </div>
+    </div>
   );
 };

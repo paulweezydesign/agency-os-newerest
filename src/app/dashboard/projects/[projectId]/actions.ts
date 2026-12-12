@@ -37,6 +37,11 @@ export type ArtifactActionState = {
   error?: string;
 };
 
+export type SowSendActionState = {
+  error?: string;
+  success?: string;
+};
+
 export const createTaskAction = async (
   projectId: string,
   _prev: TaskActionState,
@@ -197,16 +202,24 @@ export const createArtifactAction = async (
 export const sendSowAction = async (
   projectId: string,
   artifactId: string,
-): Promise<void> => {
+): Promise<SowSendActionState> => {
   const session = toAuthSession(await auth());
   const service = await getArtifactService();
-  await handleSendSow({
+  const result = await handleSendSow({
     session,
     service,
     projectId,
     body: { artifactId },
     headers: new Headers({ "x-correlation-id": randomUUID() }),
   });
-  revalidatePath(`/dashboard/projects/${projectId}`);
-  revalidatePath("/dashboard/policy-gates");
+
+  if (result.status === 200) {
+    revalidatePath(`/dashboard/projects/${projectId}`);
+    revalidatePath("/dashboard/policy-gates");
+    return { success: "SOW queued for approval. Nothing is sent until it is approved." };
+  }
+
+  return {
+    error: "error" in result.body ? result.body.error : "Unable to queue the SOW.",
+  };
 };

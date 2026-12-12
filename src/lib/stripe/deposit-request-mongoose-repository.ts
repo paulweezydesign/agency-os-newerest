@@ -1,5 +1,7 @@
+import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { getDepositRequestModel } from "./deposit-request-model";
 import {
+  DEPOSIT_REQUEST_TRANSITIONS,
   DepositRequestConflictError,
   type DepositRequestRepository,
 } from "./deposit-request-repository";
@@ -21,6 +23,7 @@ const toDepositRequest = (doc: {
   currency: string;
   status: DepositRequest["status"];
   createdAt: Date;
+  expiresAt?: Date | null;
 }): DepositRequest => ({
   id: doc._id.toString(),
   tenantId: doc.tenantId,
@@ -32,10 +35,28 @@ const toDepositRequest = (doc: {
   currency: "usd",
   status: doc.status,
   createdAt: doc.createdAt.toISOString(),
+  ...(doc.expiresAt ? { expiresAt: doc.expiresAt.toISOString() } : {}),
 });
+
+// One compare-and-set: of two concurrent calls only one matches a starting status.
+// https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
+const transition = async (
+  sessionId: string,
+  to: keyof typeof DEPOSIT_REQUEST_TRANSITIONS,
+): Promise<DepositRequest | null> => {
+  const doc = await getDepositRequestModel()
+    .findOneAndUpdate(
+      { sessionId, status: { $in: [...DEPOSIT_REQUEST_TRANSITIONS[to]] } },
+      { $set: { status: to } },
+      { returnDocument: "after" },
+    )
+    .exec();
+  return doc ? toDepositRequest(doc) : null;
+};
 
 export const createMongooseDepositRequestRepository =
   (): DepositRequestRepository => ({
+    ready: () => ensureModelIndexes(getDepositRequestModel()),
     create: async (input) => {
       // Update validators do not run on $setOnInsert, so validate here:
       // https://mongoosejs.com/docs/validation.html#update-validators-only-run-for-some-operations
@@ -43,7 +64,7 @@ export const createMongooseDepositRequestRepository =
       const { tenantId, gateId, ...rest } = record;
       const model = getDepositRequestModel();
       // The unique indexes are what make the upsert safe against a concurrent create.
-      await model.init();
+      await ensureModelIndexes(model);
       // https://mongoosejs.com/docs/tutorials/findoneandupdate.html#upsert
       const upsert = () =>
         model
@@ -78,16 +99,7 @@ export const createMongooseDepositRequestRepository =
         .exec();
       return docs.map(toDepositRequest);
     },
-    markPaid: async (sessionId) => {
-      // One compare-and-set: of two concurrent calls only one matches `open`.
-      // https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
-      const doc = await getDepositRequestModel()
-        .findOneAndUpdate(
-          { sessionId, status: "open" },
-          { $set: { status: "paid" } },
-          { returnDocument: "after" },
-        )
-        .exec();
-      return doc ? toDepositRequest(doc) : null;
-    },
+    markPaid: (sessionId) => transition(sessionId, "paid"),
+    markProcessing: (sessionId) => transition(sessionId, "processing"),
+    markFailed: (sessionId) => transition(sessionId, "failed"),
   });

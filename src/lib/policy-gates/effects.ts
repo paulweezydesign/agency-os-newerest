@@ -1,7 +1,7 @@
 import type { ClientRepository } from "@/lib/clients/client-repository";
 import type { ResendClient } from "@/lib/email/resend-client";
 import { checkResendSettings, isResendRecipient } from "@/lib/email/resend-http-client";
-import { IntegrationError } from "@/lib/integrations/errors";
+import { findIntegrationError, IntegrationError } from "@/lib/integrations/errors";
 import {
   notConfiguredError,
   readIntegration,
@@ -16,27 +16,37 @@ import type { StripeClient } from "@/lib/stripe/stripe-client";
 import { checkStripeSettings } from "@/lib/stripe/stripe-http-client";
 import {
   InvalidPolicyGateEffectError,
+  InvalidPolicyGateRequestError,
   PolicyGateEffectUnrecordedError,
   PolicyGateNotConnectedError,
+  PolicyGateStoreUnavailableError,
   type PolicyGateEffectInput,
   type PolicyGateEffectPreparer,
   type PolicyGateEffectRunner,
+  type PolicyGateRequestResolver,
 } from "./policy-gate-service";
-import type { PolicyGateActionType, PolicyGateEffectReference } from "./schemas";
+import {
+  hasSowSnapshot,
+  SOW_SNAPSHOT_KEY,
+  SOW_SNAPSHOT_VERSION,
+  type PolicyGateActionType,
+  type PolicyGateEffectReference,
+} from "./schemas";
 
 export type PolicyGateEffectDeps = {
   /** Called only after the gate is claimed. */
   resend: () => ResendClient;
   /** Called only after the gate is claimed. */
-  stripe: () => Pick<StripeClient, "createCheckoutSession">;
+  stripe: () => Pick<StripeClient, "createCheckoutSession" | "expireCheckoutSession">;
   artifacts: Pick<ArtifactRepository, "getByTenantAndId">;
   projects: Pick<ProjectRepository, "getByTenantAndId">;
   clients: Pick<ClientRepository, "getByTenantAndId">;
-  depositRequests: Pick<DepositRequestRepository, "create">;
+  depositRequests: Pick<DepositRequestRepository, "ready" | "create" | "getBySessionId">;
   env?: EnvSource;
 };
 
 export type PolicyGateEffects = {
+  resolveRequest: PolicyGateRequestResolver;
   prepare: PolicyGateEffectPreparer;
   run: PolicyGateEffectRunner;
 };
@@ -56,6 +66,53 @@ const PROVIDER = {
 /** Resend and Stripe each perform at most one request per key, so a repeated approval cannot act twice. */
 export const policyGateIdempotencyKey = (gateId: string): string =>
   `policy-gate/${gateId}`;
+
+/** The key of the one request that expires the Checkout Session a gate created but AgencyOS could not record. */
+export const policyGateExpireIdempotencyKey = (gateId: string): string =>
+  `${policyGateIdempotencyKey(gateId)}/expire`;
+
+// The webhook credits only a stored Deposit request, so nothing paid through a
+// session AgencyOS could not record would be credited: expiring it closes the
+// link. An insert that reported a failure may still have been stored (its
+// answer was lost), and that request's link must keep working, so the session
+// is expired only once a read finds no Deposit request for it. Best effort:
+// when that read or Stripe's answers do not say, the reference stays unmarked
+// and the queue says to expire the session by hand.
+const expireUnrecordedSession = async (
+  stripe: Pick<StripeClient, "expireCheckoutSession">,
+  depositRequests: Pick<DepositRequestRepository, "getBySessionId">,
+  gateId: string,
+  reference: PolicyGateEffectReference,
+): Promise<PolicyGateEffectReference> => {
+  const notExpired = (why: string): PolicyGateEffectReference => {
+    console.error(`[policy-gates] gate ${gateId}: Checkout Session ${reference.id} was not expired: ${why}`);
+    return reference;
+  };
+  try {
+    if (await depositRequests.getBySessionId(reference.id)) {
+      return notExpired("a Deposit request is stored for it.");
+    }
+  } catch (error) {
+    // Only the class: a database error message can carry a host or connection string.
+    return notExpired(`AgencyOS could not read whether a Deposit request is stored for it (${
+      error instanceof Error ? error.name : "unknown error"
+    }).`);
+  }
+  try {
+    // https://docs.stripe.com/api/checkout/sessions/expire
+    const sessionStatus = await stripe.expireCheckoutSession({
+      sessionId: reference.id,
+      idempotencyKey: policyGateExpireIdempotencyKey(gateId),
+    });
+    return { ...reference, sessionStatus };
+  } catch (error) {
+    // An integration error's message carries no credential; any other error only its class.
+    const integration = findIntegrationError(error);
+    return notExpired(
+      integration ? integration.message : error instanceof Error ? error.name : "unknown error",
+    );
+  }
+};
 
 // The Resend adapter's own recipient rule, applied before the claim so the
 // adapter never refuses a recipient after it.
@@ -99,12 +156,28 @@ const checkProviderSettings = (provider: Effect["provider"], env?: EnvSource): v
     if (error instanceof IntegrationError) throw new PolicyGateNotConnectedError(error);
     throw error;
   }
+  // Without the webhook no payment through the link is ever credited.
+  if (provider === "stripe" && !readIntegration("stripeWebhook", env).configured) {
+    throw new PolicyGateNotConnectedError(notConfiguredError("stripeWebhook", env));
+  }
+};
+
+// Gates requested before the recipient and content were stored with the request.
+const UNRESOLVED_SOW =
+  "It was requested before AgencyOS stored the recipient and content of a SOW send, so what it would send cannot be shown";
+
+// Only the snapshot marker says the stored recipient and content are
+// AgencyOS's: an older request could carry its own `to`, `subject` and `body`.
+const readStoredSow = (payload: Record<string, unknown>): Email => {
+  if (!hasSowSnapshot(payload)) throw new InvalidPolicyGateEffectError(UNRESOLVED_SOW);
+  return readEmailPayload(payload);
 };
 
 export const createPolicyGateEffects = (
   deps: PolicyGateEffectDeps,
 ): PolicyGateEffects => {
-  const readSow = async ({ tenantId, payload, projectId: gateProjectId }: PolicyGateEffectInput): Promise<Email> => {
+  // Reads the SOW and its recipient from AgencyOS records when the send is requested.
+  const readSow = async ({ tenantId, payload, projectId: gateProjectId }: Pick<PolicyGateEffectInput, "tenantId" | "payload" | "projectId">): Promise<Email> => {
     const artifactId = payload.artifactId;
     const projectId = gateProjectId ?? payload.projectId;
     if (typeof artifactId !== "string" || typeof projectId !== "string") {
@@ -151,7 +224,7 @@ export const createPolicyGateEffects = (
       case "client_email":
         return { provider: "resend", email: readEmailPayload(input.payload) };
       case "sow_send":
-        return { provider: "resend", email: await readSow(input) };
+        return { provider: "resend", email: readStoredSow(input.payload) };
       case "invoice_or_deposit":
         return { provider: "stripe", deposit: await readDeposit(input) };
       default: {
@@ -162,9 +235,37 @@ export const createPolicyGateEffects = (
   };
 
   return {
+    resolveRequest: async (input) => {
+      if (input.actionType !== "sow_send") return input.payload;
+      let email: Email;
+      try {
+        email = await readSow(input);
+      } catch (error) {
+        if (error instanceof InvalidPolicyGateEffectError) {
+          throw new InvalidPolicyGateRequestError(error.reason);
+        }
+        throw error;
+      }
+      // What approval sends, fixed now so the approver sees it and a later
+      // change to the Client or the artifact cannot change it. The marker
+      // comes last, so nothing the request carried can stand in for it.
+      return { ...input.payload, to: email.to, subject: email.subject, body: email.body,
+        clientId: email.clientId, [SOW_SNAPSHOT_KEY]: SOW_SNAPSHOT_VERSION };
+    },
     prepare: async (input) => {
-      await resolve(input);
+      const effect = await resolve(input);
       checkProviderSettings(PROVIDER[input.actionType], deps.env);
+      if (effect.provider === "stripe") {
+        try {
+          await deps.depositRequests.ready();
+        } catch (error) {
+          // Only the class: a database error message can carry a host or connection string.
+          console.error(
+            `[policy-gates] Deposit request store not ready: ${error instanceof Error ? error.name : "unknown error"}`,
+          );
+          throw new PolicyGateStoreUnavailableError("the Deposit request", error);
+        }
+      }
     },
     run: async (input): Promise<PolicyGateEffectReference> => {
       const effect = await resolve(input);
@@ -177,8 +278,9 @@ export const createPolicyGateEffects = (
           return { provider: "resend", id: sent.id };
         }
         case "stripe": {
+          const stripe = deps.stripe();
           // https://docs.stripe.com/api/checkout/sessions/create
-          const session = await deps.stripe().createCheckoutSession({
+          const session = await stripe.createCheckoutSession({
             tenantId: input.tenantId,
             projectId: effect.deposit.projectId,
             amount: effect.deposit.amount,
@@ -188,7 +290,9 @@ export const createPolicyGateEffects = (
           });
           const reference: PolicyGateEffectReference = { provider: "stripe", id: session.id, url: session.url };
           // The webhook credits what is stored here. Without it the session
-          // exists but cannot be matched, so the gate is left unknown.
+          // exists but cannot be matched, so AgencyOS asks Stripe to expire
+          // it (unless the request was stored after all) and the gate is left
+          // unknown with how the session ended.
           try {
             await deps.depositRequests.create({
               tenantId: input.tenantId,
@@ -198,9 +302,13 @@ export const createPolicyGateEffects = (
               url: session.url,
               amount: effect.deposit.amount,
               currency: "usd",
+              expiresAt: session.expiresAt,
             });
           } catch (error) {
-            throw new PolicyGateEffectUnrecordedError(reference, error);
+            throw new PolicyGateEffectUnrecordedError(
+              await expireUnrecordedSession(stripe, deps.depositRequests, input.gateId, reference),
+              error,
+            );
           }
           return reference;
         }

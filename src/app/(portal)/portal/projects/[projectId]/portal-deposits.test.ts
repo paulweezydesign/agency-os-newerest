@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { DepositRequest } from "@/lib/stripe/deposit-request-schemas";
-import { PortalDeposits, readCheckoutReturn, type CheckoutReturn } from "./portal-deposits";
+import { PortalDeposits } from "./portal-deposits";
 
 const NOW = new Date("2026-12-10T12:00:00.000Z");
 const SESSION_URL = "https://checkout.stripe.com/c/pay/cs_test_open";
@@ -13,8 +13,8 @@ const request = (overrides: Partial<DepositRequest>): DepositRequest => ({
   createdAt: "2026-12-10T10:00:00.000Z", ...overrides,
 });
 
-const render = (requests: DepositRequest[], returned?: CheckoutReturn) =>
-  renderToStaticMarkup(createElement(PortalDeposits, { requests, now: NOW, returned }));
+const render = (requests: DepositRequest[]) =>
+  renderToStaticMarkup(createElement(PortalDeposits, { requests, now: NOW }));
 
 describe("Deposit in the Client portal", () => {
   it("offers the Checkout link of an open Deposit", () => {
@@ -39,20 +39,28 @@ describe("Deposit in the Client portal", () => {
     expect(html).not.toContain("href=");
   });
 
-  it("does not call a return from Checkout a payment", () => {
-    const html = render([request({})], readCheckoutReturn("paid"));
+  it("shows a delayed payment as processing, even after its link's deadline, without a link", () => {
+    for (const createdAt of ["2026-12-10T10:00:00.000Z", "2026-12-08T10:00:00.000Z"]) {
+      const html = render([request({ status: "processing", createdAt })]);
 
-    expect(html).toContain("Stripe is confirming your payment");
-    expect(html).not.toContain("Deposit received");
-    // Stripe sent the Client back from a completed Checkout, so the link is not offered again.
+      expect(html).toContain("$500.00</span> Deposit: payment processing.");
+      expect(html).not.toMatch(/expired|new one|href=/);
+    }
+  });
+
+  it("says when a delayed payment did not go through, without a link", () => {
+    const html = render([request({ status: "failed" })]);
+
+    expect(html).toContain("$500.00</span> Deposit: the payment did not go through.");
     expect(html).not.toContain("href=");
-    expect(html).toContain("$500.00</span> Deposit requested. No payment has been recorded yet.");
-    expect(render([request({})], readCheckoutReturn("cancelled"))).toContain("You left Stripe Checkout before paying.");
+  });
+
+  it("names the time zone of the payment deadline", () => {
+    expect(render([request({ expiresAt: "2026-12-11T09:30:00.000Z" })]))
+      .toMatch(/The payment link works until Dec 11, 2026, 9:30\sAM UTC\./);
   });
 
   it("shows nothing when no Deposit was requested", () => {
     expect(render([])).toBe("");
-    expect(readCheckoutReturn(["paid", "paid"])).toBeUndefined();
-    expect(readCheckoutReturn("credited")).toBeUndefined();
   });
 });

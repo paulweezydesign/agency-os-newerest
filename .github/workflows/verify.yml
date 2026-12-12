@@ -21,7 +21,33 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test
+      # The agent-run repository's transaction tests need a replica set:
+      # https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set-for-testing/
+      - name: Start MongoDB 8.0 as a single-member replica set
+        run: |
+          docker run --detach --name agencyos-mongo --publish 127.0.0.1:27017:27017 \
+            mongo:8.0.40 --replSet rs0 --bind_ip_all
+          for _ in $(seq 1 60); do
+            docker exec agencyos-mongo mongosh --quiet --eval 'db.adminCommand({ ping: 1 })' > /dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec agencyos-mongo mongosh --quiet \
+            --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] })'
+          for _ in $(seq 1 60); do
+            if [ "$(docker exec agencyos-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MongoDB did not become a writable primary within a minute." >&2
+          exit 1
+      - name: Test, including the MongoDB suites
+        run: npm test
+        env:
+          MONGODB_TEST_URI: mongodb://127.0.0.1:27017/agencyos_ci_test?directConnection=true
+      # The build keeps running without a database, as it did before.
+      - name: Stop MongoDB
+        run: docker rm --force --volumes agencyos-mongo
       - run: npm run build
         env:
           AUTH_SECRET: ci-non-production-secret

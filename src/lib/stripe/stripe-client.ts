@@ -3,6 +3,17 @@ import {
   type IntegrationErrorDetails,
 } from "@/lib/integrations/errors";
 
+// The most Stripe documents for most card payments in any currency: 12 digits
+// in the minor unit (https://docs.stripe.com/currencies#maximum-charge-amounts).
+// American Express stops at 9 digits. Non-card methods in USD stop at 8 digits
+// ($999,999.99), and Checkout, which chooses the methods it offers by the
+// amount, does not offer them above that
+// (https://docs.stripe.com/payments/payment-methods/dynamic-payment-methods).
+// The PaymentIntent reference still says eight digits for every charge
+// (https://docs.stripe.com/api/payment_intents/object), so the largest USD
+// session Stripe accepts is a live check.
+export const STRIPE_MAX_AMOUNT_CENTS = 999_999_999_999;
+
 export type StripeCheckoutSession = {
   id: string;
   url: string;
@@ -12,11 +23,15 @@ export type StripeCheckoutSession = {
   projectId: string;
   tenantId: string;
   status: "open" | "complete";
+  /** When the Checkout link stops working (ISO 8601), as Stripe reported it. */
+  expiresAt?: string;
 };
 
+// https://docs.stripe.com/api/events/types
 export type StripeCheckoutEventType =
   | "checkout.session.completed"
-  | "checkout.session.async_payment_succeeded";
+  | "checkout.session.async_payment_succeeded"
+  | "checkout.session.async_payment_failed";
 
 export type StripeWebhookEvent = {
   id: string;
@@ -37,6 +52,14 @@ export type StripeWebhookEvent = {
   };
 };
 
+/**
+ * How a Checkout Session AgencyOS asked Stripe to expire has ended, as Stripe
+ * reports it: `expired`, so nothing can be paid through it, or `complete`,
+ * because the Client had already finished Checkout (the payment may still be
+ * processing): https://docs.stripe.com/api/checkout/sessions/object
+ */
+export type StripeEndedSessionStatus = "expired" | "complete";
+
 export type StripeClient = {
   createCheckoutSession: (input: {
     tenantId: string;
@@ -51,6 +74,17 @@ export type StripeClient = {
      */
     idempotencyKey?: string;
   }) => Promise<StripeCheckoutSession>;
+  /**
+   * Expires an open Checkout Session. A session that had already expired
+   * resolves to `expired`; one the Client had already completed resolves to
+   * `complete`, never `expired`. Rejects when Stripe's answers do not say the
+   * session has ended: it may still be open.
+   */
+  expireCheckoutSession: (input: {
+    sessionId: string;
+    /** Retries with the same key return Stripe's first answer. */
+    idempotencyKey: string;
+  }) => Promise<StripeEndedSessionStatus>;
 };
 
 export type StripeClientErrorDetails = IntegrationErrorDetails & {

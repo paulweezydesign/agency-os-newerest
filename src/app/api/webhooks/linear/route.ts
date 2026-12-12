@@ -6,6 +6,8 @@ import {
   LINEAR_WEBHOOK_MAX_BYTES,
 } from "@/lib/linear/linear-webhook-api";
 import { LINEAR_SIGNATURE_HEADER } from "@/lib/linear/linear-webhook-signature";
+import { getMondayRuntime } from "@/lib/monday-sync/get-monday-runtime";
+import { mirrorTask } from "@/lib/tasks/mirror-task";
 import { readRequestBody } from "@/lib/webhooks/read-request-body";
 
 export const POST = async (request: Request) => {
@@ -27,6 +29,9 @@ export const POST = async (request: Request) => {
     signature: request.headers.get(LINEAR_SIGNATURE_HEADER),
     secret: webhook.values.LINEAR_WEBHOOK_SECRET,
     getRuntime: getLinearRuntime,
+    // Runs beside the response: Linear stops waiting after 5 seconds.
+    mirrorElsewhere: (task) =>
+      mirrorTask(task, [async (changed) => (await getMondayRuntime()).syncTask(changed)]),
   });
   return NextResponse.json(result.body, { status: result.status });
 };

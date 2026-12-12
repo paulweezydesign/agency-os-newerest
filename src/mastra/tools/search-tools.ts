@@ -5,6 +5,7 @@ import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-act
 import type { ExaClient } from "@/lib/exa/exa-client";
 import type { KnowledgeBase } from "@/lib/rag/knowledge-base";
 import {
+  RESEARCH_SOURCE_PREFIX,
   ingestDocumentInputSchema,
   queryKnowledgeInputSchema,
 } from "@/lib/rag/schemas";
@@ -36,6 +37,15 @@ const readRequestFields = (
 
   return { tenantId, correlationId };
 };
+
+// Operators ingest into the same Tenant knowledge base (POST /api/rag/ingest), and an
+// ingest replaces the document with that sourceId: web content steering the agent
+// must never be able to name an operator's document.
+
+const researchSourceId = (sourceId: string): string =>
+  sourceId.startsWith(RESEARCH_SOURCE_PREFIX)
+    ? sourceId
+    : `${RESEARCH_SOURCE_PREFIX}${sourceId}`;
 
 export type ResearchToolDeps = {
   actionLogs: AgentActionLogRepository;
@@ -83,13 +93,16 @@ export const createExaSearchTool = (deps: ResearchToolDeps) =>
 export const createIngestDocumentTool = (deps: ResearchToolDeps) =>
   createTool({
     id: "ingestDocument",
-    description: "Ingest a document into the tenant knowledge base.",
+    description: `Ingest a document into the tenant knowledge base. Its sourceId is stored with the "${RESEARCH_SOURCE_PREFIX}" prefix, so this tool adds or replaces only the Research agent's own documents and never an operator's. Ingesting the same sourceId again replaces that research document.`,
     inputSchema: ingestDocumentInputSchema,
     execute: async (input, context) => {
       const { tenantId, correlationId } = readRequestFields(context);
 
       try {
-        const doc = await deps.knowledgeBase.ingest(tenantId, input);
+        const doc = await deps.knowledgeBase.ingest(tenantId, {
+          ...input,
+          sourceId: researchSourceId(input.sourceId),
+        });
         await deps.actionLogs.append({
           tenantId,
           agentName: "research",

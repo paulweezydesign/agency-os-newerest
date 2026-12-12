@@ -15,8 +15,12 @@ import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-eve
 const factories = vi.hoisted(() => ({
   unavailable: new Error("Synthetic storage unavailable"),
   runtime: vi.fn(),
+  mondaySync: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/linear/get-linear-runtime", () => ({ getLinearRuntime: factories.runtime }));
+vi.mock("@/lib/monday-sync/get-monday-runtime", () => ({
+  getMondayRuntime: async () => ({ syncTask: factories.mondaySync }),
+}));
 
 import { POST } from "./route";
 
@@ -130,6 +134,7 @@ describe("POST /api/webhooks/linear", () => {
       tasks,
       syncLogs,
       events: createInMemoryWebhookEventRepository(),
+      findUserId: vi.fn(async () => null),
     });
     // Signed as sent, with spacing: a re-serialised parsed body would not verify.
     const { rawBody, signature } = signLinearBody(JSON.stringify(statusChange(), null, 1));
@@ -138,10 +143,10 @@ describe("POST /api/webhooks/linear", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ outcome: "success", taskId: task.id });
-    expect(await tasks.getByTenantAndId("tenant-synthetic", task.id)).toMatchObject({
-      status: "done",
-      assignee: "synthetic-assignee",
-    });
+    const stored = await tasks.getByTenantAndId("tenant-synthetic", task.id);
+    expect(stored).toMatchObject({ status: "done", assignee: "synthetic-assignee" });
+    // Outside a request scope the mirror to Monday.com runs before the response.
+    expect(factories.mondaySync).toHaveBeenCalledExactlyOnceWith(stored);
   });
 
   it("does not hide a storage failure for a verified event", async () => {

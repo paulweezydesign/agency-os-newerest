@@ -3,6 +3,8 @@ import type { WebhookEventRepository } from "@/lib/webhooks/webhook-event-reposi
 import type { DepositRequestRepository } from "./deposit-request-repository";
 import {
   applyCheckoutCompleted,
+  applyCheckoutFailed,
+  applyCheckoutPending,
   isCheckoutPaid,
   type ApplyCheckoutResult,
 } from "./deposit-service";
@@ -16,7 +18,10 @@ export const STRIPE_SIGNATURE_HEADER = "stripe-signature";
 
 export type StripeWebhookRuntime = {
   events: WebhookEventRepository;
-  depositRequests: Pick<DepositRequestRepository, "getBySessionId" | "markPaid">;
+  depositRequests: Pick<
+    DepositRequestRepository,
+    "getBySessionId" | "markPaid" | "markProcessing" | "markFailed"
+  >;
   projects: Pick<ProjectRepository, "creditDepositByTenantAndId">;
 };
 
@@ -30,6 +35,9 @@ const MESSAGES: Record<StripeWebhookOutcome, string> = {
   credited: "The Deposit was credited to the Project",
   already_credited: "This Checkout Session was already credited",
   awaiting_payment: "The Checkout Session is not paid yet",
+  payment_processing: "The Client finished Checkout and the payment is processing",
+  payment_failed: "The delayed payment did not go through; nothing was credited",
+  already_settled: "The Deposit request was already paid or failed; nothing changed",
   unknown_session: "AgencyOS has no Deposit request for this Checkout Session",
   mismatch: "The Checkout Session does not match the Deposit AgencyOS requested",
   duplicate: "This Stripe event was already applied",
@@ -41,13 +49,38 @@ const acknowledge = (outcome: StripeWebhookOutcome): StripeWebhookApiResult => (
   body: { received: true, outcome, message: MESSAGES[outcome] },
 });
 
+type Application = (runtime: StripeWebhookRuntime) => Promise<ApplyCheckoutResult>;
+
+// What each event does, or null when it changes nothing and needs no storage:
+// https://docs.stripe.com/checkout/fulfillment
+const applicationFor = (event: StripeWebhookEvent): Application | null => {
+  const session = event.data.object;
+  switch (event.type) {
+    case "checkout.session.completed":
+      return isCheckoutPaid(session)
+        ? (runtime) => applyCheckoutCompleted(runtime, session)
+        : (runtime) => applyCheckoutPending(runtime, session);
+    case "checkout.session.async_payment_succeeded":
+      return isCheckoutPaid(session)
+        ? (runtime) => applyCheckoutCompleted(runtime, session)
+        : null;
+    case "checkout.session.async_payment_failed":
+      return (runtime) => applyCheckoutFailed(runtime, session);
+    default: {
+      const _exhaustive: never = event.type;
+      return _exhaustive;
+    }
+  }
+};
+
 // ignoreBOM keeps a leading byte-order mark, so the string is the signed bytes.
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /**
  * Verifies, de-duplicates and applies one Stripe webhook delivery. Storage is
- * reached only for a verified, paid Checkout Session event. A thrown error
- * means the event was not applied; answer 500 so Stripe sends it again.
+ * reached only for a verified Checkout Session event that changes a Deposit
+ * request. A thrown error means the event was not applied; answer 500 so
+ * Stripe sends it again.
  */
 export const handleStripeWebhook = async ({
   rawBody,
@@ -92,8 +125,8 @@ export const handleStripeWebhook = async ({
     }
   }
 
-  const session = event.data.object;
-  if (!isCheckoutPaid(session)) {
+  const apply = applicationFor(event);
+  if (!apply) {
     return acknowledge("awaiting_payment");
   }
 
@@ -113,7 +146,7 @@ export const handleStripeWebhook = async ({
 
   let result: ApplyCheckoutResult;
   try {
-    result = await applyCheckoutCompleted(runtime, session);
+    result = await apply(runtime);
   } catch (error) {
     // Stripe sends the event again; give the claim up so that delivery can apply it.
     await runtime.events.release(key, claim.claimId).catch(() => undefined);

@@ -11,7 +11,14 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "./deposit-request-repository";
-import { applyCheckoutCompleted, createDepositService } from "./deposit-service";
+import { depositAmountSchema } from "./deposit-request-schemas";
+import {
+  applyCheckoutCompleted,
+  applyCheckoutFailed,
+  applyCheckoutPending,
+  createDepositService,
+} from "./deposit-service";
+import { STRIPE_MAX_AMOUNT_CENTS } from "./stripe-client";
 import { createInMemoryStripeClient } from "./stripe-client.fake";
 
 const setup = () => {
@@ -32,7 +39,8 @@ const setup = () => {
     projects: projectRepository,
     clients: clientRepository,
     depositRequests,
-    env: { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test" },
+    env: { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test",
+      STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" },
   });
   const policyGates = createPolicyGateService(
     createInMemoryPolicyGateRepository(),
@@ -107,7 +115,7 @@ describe("deposit service", () => {
     ]);
   });
 
-  it.each([0, -5, 10.001])("refuses a Deposit of %d before a gate exists", async (amount) => {
+  it.each([0, -5, 10.001, 10_000_000_000])("refuses a Deposit of %d before a gate exists", async (amount) => {
     const { clients, projects, deposits, policyGates } = setup();
     const client = await clients.create({ tenantId: "t1", name: "Acme" });
     const project = await projects.create({
@@ -127,6 +135,13 @@ describe("deposit service", () => {
       correlationId: "c1",
     })).rejects.toThrow(/Deposit amount/);
     expect(await policyGates.list("t1")).toEqual([]);
+  });
+
+  it("accepts the largest Deposit Stripe can charge, and nothing above it", () => {
+    expect(depositAmountSchema.safeParse(STRIPE_MAX_AMOUNT_CENTS / 100).success).toBe(true);
+    expect(depositAmountSchema.safeParse(9_999_999_999.99).success).toBe(true);
+    expect(depositAmountSchema.safeParse(10_000_000_000).error?.issues[0]?.message)
+      .toBe("Deposit amount is more than Stripe can charge ($9,999,999,999.99)");
   });
 
   it("credits the approved Deposit once from its paid Checkout Session", async () => {
@@ -208,5 +223,66 @@ describe("deposit service", () => {
       await applyCheckoutCompleted(deps, { ...session, payment_status: "paid", amount_total: 1000 }),
     ).toEqual({ outcome: "mismatch" });
     expect((await depositRequests.getBySessionId(session.id))?.status).toBe("open");
+  });
+
+  it("marks a delayed payment processing, then failed, and credits nothing", async () => {
+    const { depositRequests } = setup();
+    const request = await depositRequests.create({ tenantId: "t1", projectId: "p1", gateId: "g1",
+      sessionId: "cs_test_delayed", url: "https://checkout.stripe.com/c/pay/cs_test_delayed",
+      amount: 1000, currency: "usd" });
+    const session = {
+      id: request.sessionId,
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "unpaid" as const,
+      metadata: { tenantId: "t1", projectId: "p1", gateId: "g1" },
+    };
+    const deps = { depositRequests };
+    const scope = { tenantId: "t1", projectId: "p1" };
+
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
+    expect(await applyCheckoutFailed(deps, session)).toEqual({ outcome: "payment_failed", ...scope });
+    expect(await applyCheckoutFailed(deps, session)).toEqual({ outcome: "payment_failed", ...scope });
+    expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "already_settled", ...scope });
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("failed");
+    expect(await applyCheckoutFailed(deps, { ...session, id: "cs_test_other" }))
+      .toEqual({ outcome: "unknown_session" });
+    expect(await applyCheckoutPending(deps, { ...session, amount_total: 1 })).toEqual({ outcome: "mismatch" });
+  });
+
+  it("marks a failed Deposit request paid when Stripe then confirms the payment, and credits it once", async () => {
+    const { depositRequests, projects, clients, projectRepository } = setup();
+    const client = await clients.create({ tenantId: "t1", name: "Acme" });
+    const project = await projects.create({
+      tenantId: "t1",
+      clientId: client.id,
+      name: "P",
+      budget: 5000,
+      timelineStart: "2026-01-01",
+      timelineEnd: "2026-06-01",
+    });
+    const request = await depositRequests.create({ tenantId: "t1", projectId: project.id, gateId: "g1",
+      sessionId: "cs_test_failed_then_paid", url: "https://checkout.stripe.com/c/pay/cs_test_failed_then_paid",
+      amount: 1000, currency: "usd" });
+    const session = {
+      id: request.sessionId,
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "unpaid" as const,
+      metadata: { tenantId: "t1", projectId: project.id, gateId: "g1" },
+    };
+    const deps = { depositRequests, projects: projectRepository };
+    expect((await applyCheckoutFailed(deps, session)).outcome).toBe("payment_failed");
+
+    const paid = { ...session, payment_status: "paid" as const };
+    const results = [await applyCheckoutCompleted(deps, paid), await applyCheckoutCompleted(deps, paid)];
+
+    expect(results.map((result) => result.outcome)).toEqual(["credited", "already_credited"]);
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("paid");
+    expect((await projects.get("t1", project.id))?.depositTotal).toBe(1000);
+    // A late failure cannot take the paid request back.
+    expect((await applyCheckoutFailed(deps, session)).outcome).toBe("already_settled");
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("paid");
   });
 });

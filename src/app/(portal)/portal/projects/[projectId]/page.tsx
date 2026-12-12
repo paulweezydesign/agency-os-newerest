@@ -11,16 +11,15 @@ import { handleGetPortalProject } from "@/lib/portal/portal-api";
 import { getProjectService } from "@/lib/projects/get-project-service";
 import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
 import { DesignReviewActions } from "./design-review-actions";
-import { PortalDeposits, readCheckoutReturn } from "./portal-deposits";
+import { PortalDeposits } from "./portal-deposits";
 
 export const dynamic = "force-dynamic";
 
 type PortalProjectPageProps = {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ deposit?: string | string[] }>;
 };
 
-const PortalProjectPage = async ({ params, searchParams }: PortalProjectPageProps) => {
+const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
   const { projectId } = await params;
   const session = toAuthSession(await auth());
   const access = resolvePortalAccess(session, findSeedClientIdForUser);
@@ -90,11 +89,7 @@ const PortalProjectPage = async ({ params, searchParams }: PortalProjectPageProp
         </div>
       </section>
 
-      <PortalDeposits
-        requests={depositRequests}
-        now={new Date()}
-        returned={readCheckoutReturn((await searchParams).deposit)}
-      />
+      <PortalDeposits requests={depositRequests} now={new Date()} />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <h2 className="text-lg font-medium text-slate-900">Design reviews</h2>
