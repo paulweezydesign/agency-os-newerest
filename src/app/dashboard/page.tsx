@@ -106,7 +106,7 @@ const DashboardPage = async () => {
           <p className="text-xs uppercase tracking-wide text-slate-500">
             Tenant
           </p>
-          <p className="mt-1 font-medium text-slate-900">{context!.tenantId}</p>
+          <p className="mt-1 font-medium text-slate-900 wrap-anywhere">{context!.tenantId}</p>
         </div>
         <div>
           <p className="text-xs uppercase tracking-wide text-slate-500">
@@ -141,7 +141,7 @@ const DashboardPage = async () => {
                     {new Date(log.createdAt).toLocaleString()}
                   </span>
                 </div>
-                <p className="mt-1 text-slate-800">{log.message}</p>
+                <p className="mt-1 text-slate-800 wrap-anywhere">{log.message}</p>
                 {log.rejectedFields && log.rejectedFields.length > 0 ? (
                   <p className="mt-1 text-xs text-amber-800">
                     Rejected fields: {log.rejectedFields.join(", ")}

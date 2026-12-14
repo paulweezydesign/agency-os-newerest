@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 
 type RunPipelineFormProps = {
   clientId: string;
@@ -17,9 +17,12 @@ export const RunPipelineForm = ({
   const [contactEmail, setContactEmail] = useState(defaultEmail);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const noteId = useId();
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    // The button stays focusable while a run is sent, so it ignores repeat presses instead.
+    if (pending) return;
     setPending(true);
     setError(null);
 
@@ -50,7 +53,9 @@ export const RunPipelineForm = ({
   return (
     <form className="flex flex-col gap-3" onSubmit={onSubmit}>
       <label className="flex flex-col gap-1 text-sm text-slate-700">
-        Lead score (0–100)
+        <span>
+          Lead score (0–100)<span aria-hidden="true"> (required)</span>
+        </span>
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           type="number"
@@ -59,6 +64,7 @@ export const RunPipelineForm = ({
           value={leadScore}
           onChange={(event) => setLeadScore(event.target.value)}
           required
+          aria-describedby={noteId}
         />
       </label>
       <label className="flex flex-col gap-1 text-sm text-slate-700">
@@ -71,17 +77,19 @@ export const RunPipelineForm = ({
         />
       </label>
       {error ? (
-        <p className="text-sm text-red-700">{error}</p>
+        <p id={noteId} role="alert" className="text-sm text-red-700">
+          {error}
+        </p>
       ) : (
-        <p className="text-xs text-slate-500">
+        <p id={noteId} className="text-xs text-slate-500">
           ≥70 onboard · ≥40 nurture · &lt;40 disqualify. Emails queue for
           approval.
         </p>
       )}
       <button
-        className="rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 disabled:opacity-60"
+        className="rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 aria-disabled:opacity-60"
         type="submit"
-        disabled={pending}
+        aria-disabled={pending}
       >
         {pending ? "Running…" : "Run client pipeline"}
       </button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   bindGithubRepoAction,
@@ -20,21 +20,42 @@ export const BindGithubForm = ({
 }: BindGithubFormProps) => {
   const action = bindGithubRepoAction.bind(null, projectId);
   const [state, formAction, pending] = useActionState(action, initialState);
+  const inputId = useId();
+  const errorId = useId();
+  const repoRef = useRef<HTMLInputElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
+
+  // The button is disabled while the form is sent, which drops focus.
+  useEffect(() => {
+    if (state === initialState) return;
+    (state.error ? repoRef : submitRef).current?.focus();
+  }, [state]);
 
   return (
-    <form action={formAction} className="flex flex-col gap-3 sm:flex-row">
-      <input
-        name="githubRepo"
-        defaultValue={githubRepo ?? ""}
-        placeholder="owner/repo"
-        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-        required
-      />
-      <Button type="submit" disabled={pending}>
+    <form action={formAction} className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <label htmlFor={inputId} className="text-sm text-slate-700">
+          GitHub repo (owner/name)<span aria-hidden="true"> (required)</span>
+        </label>
+        <input
+          ref={repoRef}
+          id={inputId}
+          name="githubRepo"
+          defaultValue={githubRepo ?? ""}
+          placeholder="owner/repo"
+          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          required
+          aria-invalid={state.error ? true : undefined}
+          aria-describedby={state.error ? errorId : undefined}
+        />
+      </div>
+      <Button ref={submitRef} type="submit" disabled={pending}>
         {pending ? "Saving…" : "Bind GitHub repo"}
       </Button>
       {state.error ? (
-        <p className="text-sm text-red-700 sm:basis-full">{state.error}</p>
+        <p id={errorId} role="alert" className="text-sm text-red-700 sm:basis-full">
+          {state.error}
+        </p>
       ) : null}
     </form>
   );

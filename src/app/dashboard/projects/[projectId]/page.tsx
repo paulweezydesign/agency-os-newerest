@@ -94,11 +94,11 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-10">
       <header className="flex items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
           </p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900 wrap-anywhere">
             {project.name}
           </h1>
           <p className="mt-2 text-slate-600">
@@ -192,14 +192,14 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
                 className="rounded-md border border-slate-200 px-4 py-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-xs uppercase tracking-wide text-slate-500">
                       {artifact.kind}
                     </p>
-                    <p className="mt-1 font-medium text-slate-900">
+                    <p className="mt-1 font-medium text-slate-900 wrap-anywhere">
                       {artifact.title}
                     </p>
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700 wrap-anywhere">
                       {artifact.body}
                     </p>
                     <p className="mt-2 text-xs text-slate-500">
@@ -210,6 +210,7 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
                     <SendSowButton
                       projectId={projectId}
                       artifactId={artifact.id}
+                      artifactTitle={artifact.title}
                     />
                   ) : null}
                 </div>
@@ -234,7 +235,7 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
           <ul className="mt-4 divide-y divide-slate-100">
             {designReviews.map((review) => (
               <li key={review.id} className="py-3 text-sm">
-                <p className="font-medium text-slate-900">
+                <p className="font-medium text-slate-900 wrap-anywhere">
                   {review.title}{" "}
                   <span className="text-xs uppercase text-slate-500">
                     {review.status}
@@ -242,14 +243,15 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
                 </p>
                 <a
                   href={review.assetUrl}
-                  className="text-teal-800 hover:underline"
+                  className="inline-block py-1 text-teal-800 wrap-anywhere hover:underline"
                   target="_blank"
                   rel="noreferrer"
                 >
                   {review.assetUrl}
+                  <span className="sr-only"> (opens in a new tab)</span>
                 </a>
                 {review.figmaUrl ? (
-                  <p className="mt-1">
+                  <p className="mt-1 wrap-anywhere">
                     Figma:{" "}
                     <a
                       href={review.figmaUrl}
@@ -258,6 +260,7 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
                       rel="noreferrer"
                     >
                       {review.figmaFileName ?? review.figmaFileKey ?? "Open file"}
+                      <span className="sr-only"> (opens in a new tab)</span>
                     </a>
                   </p>
                 ) : null}
@@ -273,7 +276,7 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
           Link a client repo (`owner/name`). Agents may open branches and PRs;
           merging stays human-owned.
         </p>
-        <p className="mt-2 text-sm font-medium text-slate-900">
+        <p className="mt-2 text-sm font-medium text-slate-900 wrap-anywhere">
           Bound repo: {project.githubRepo ?? "none"}
         </p>
         <div className="mt-4">

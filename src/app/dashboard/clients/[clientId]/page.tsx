@@ -56,11 +56,11 @@ const ClientDetailPage = async ({ params }: ClientDetailPageProps) => {
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-10">
       <header className="flex items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
           </p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900 wrap-anywhere">
             {client.name}
           </h1>
           <p className="mt-2 text-slate-600">
@@ -78,7 +78,7 @@ const ClientDetailPage = async ({ params }: ClientDetailPageProps) => {
       <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm md:grid-cols-3">
         <div>
           <p className="text-xs uppercase tracking-wide text-slate-500">Name</p>
-          <p className="mt-1 font-medium text-slate-900">{client.name}</p>
+          <p className="mt-1 font-medium text-slate-900 wrap-anywhere">{client.name}</p>
         </div>
         <div>
           <p className="text-xs uppercase tracking-wide text-slate-500">
@@ -92,7 +92,7 @@ const ClientDetailPage = async ({ params }: ClientDetailPageProps) => {
           <p className="text-xs uppercase tracking-wide text-slate-500">
             Contact
           </p>
-          <p className="mt-1 font-medium text-slate-900">
+          <p className="mt-1 font-medium text-slate-900 wrap-anywhere">
             {client.contactEmail ?? "—"}
           </p>
         </div>
@@ -129,7 +129,7 @@ const ClientDetailPage = async ({ params }: ClientDetailPageProps) => {
               <li key={project.id} className="py-3">
                 <Link
                   href={`/dashboard/projects/${project.id}`}
-                  className="font-medium text-teal-800 hover:underline"
+                  className="inline-block py-1 font-medium text-teal-800 wrap-anywhere hover:underline"
                 >
                   {project.name}
                 </Link>
