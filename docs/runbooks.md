@@ -58,3 +58,131 @@ Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Qu
 2. List AgentActionLog entries for that id.
 3. Confirm which outside service failed (Resend, Stripe, Slack, Figma, a tracker) and whether it is connected on `/dashboard/connections`.
 4. Retry only idempotent writes; do not re-approve already decided gates. Resolve an `unknown` gate against the provider's own records first.
+
+## Hosted operations
+
+AgencyOS is hosted on Vercel, and a merge to `main` may deploy to Production; only the owner can see the project's production branch setting. The steps below follow Vercel's documentation as it read on 2026-12-14 and the code as it is now. None of them has been carried out on the hosted site yet, and Vercel can rename a menu; each entry links the page it was written from.
+
+Getting data back (MongoDB backups and restore) is in [Data safety](data-safety.md).
+
+### Health check
+
+`GET /api/health` needs no sign-in. It sends one `ping` to MongoDB through the app's own connection. It reads and writes no data.
+
+| Answer | Meaning |
+| --- | --- |
+| 200 `{"status":"ok"}` | The deployment is serving requests and MongoDB answered |
+| 503 `{"status":"unavailable"}` | The app is running, but MongoDB did not answer within 2 seconds or the connection failed |
+| Anything else | The route did not answer and Vercel answered instead. For example, Vercel answers 503 `DEPLOYMENT_PAUSED` while the project is paused |
+
+The body never holds more than the status. Each function instance reuses an `ok` answer for 5 seconds and an `unavailable` answer for 2 seconds, and requests that arrive together share one check, so however often the route is called, each instance sends at most one `ping` every 2 seconds. It says nothing about sign-in or the outside services: those are on `/dashboard/connections`.
+
+After a deployment:
+
+1. Run `curl -i https://<production domain>/api/health`.
+2. Expect `200` and `{"status":"ok"}`. A new function instance opens its database connection on the first request. If that takes longer than 2 seconds the first answer is 503: ask again a few seconds later before treating it as down.
+3. If it stays 503, find the line `[health] database check failed: <error class>` in the function log ([Hosted logs](#hosted-logs)). The line holds the error's class and never its message, because a database error message can contain the connection string. Only the request that ran the check carries the line; the 503 answers reused from it in the next 2 seconds carry none.
+   - `HealthCheckTimeoutError`: MongoDB did not answer within 2 seconds.
+   - `MongooseServerSelectionError`: no MongoDB server could be reached from Vercel. For example the database's network rules do not allow it, the database is stopped, or the host in `MONGODB_URI` is wrong.
+   - `MongoParseError`: `MONGODB_URI` is not a valid connection string.
+   - `Error`: `MONGODB_URI` is not set for this deployment, or it is a `mongodb+srv://` string whose host name does not exist.
+   - Any other name is the database driver's own error class.
+4. Sign in and open `/dashboard/connections`.
+
+From an uptime monitor:
+
+1. Point it at `GET https://<production domain>/api/health`. Send no credentials.
+2. Use the production domain. Vercel's Standard Protection protects the generated deployment URLs and leaves the production domain open ([Deployment Protection](https://vercel.com/docs/deployment-protection)). If the project is set to protect all deployments, the production domain is protected too, and the monitor cannot reach the route without Vercel's Protection Bypass for Automation.
+3. Count status 200 as up and everything else as down.
+4. Allow 10 seconds for an answer and alert after two failures in a row, so one slow first request does not raise an alarm.
+
+### Hosted logs
+
+Where they are ([Runtime Logs](https://vercel.com/docs/logs/runtime)):
+
+1. In the Vercel dashboard, select the project and open **Logs** in the sidebar.
+2. Narrow the list with the filters: Environment (`production`), Timeline, Request Path, Status Code, Level. The free text search covers only the log message and the request path. Times are in UTC.
+3. Click a row. The details show the Request Id, the status, the deployment, and under **Log Messages** every line that request wrote.
+4. To watch requests as they happen, turn on Live mode. From a linked project directory, `vercel logs --environment production --query 'level:error' --since 1h` prints recent entries without the dashboard.
+
+How long Vercel keeps runtime logs depends on the plan: 1 hour on Hobby, 1 day on Pro, 3 days on Enterprise, and 30 days with Observability Plus. Copy what you need while the incident is still recent.
+
+What AgencyOS writes there. All of it goes to the error output, so Vercel files it under level Error. Each line starts with its source, except the lines Auth.js adds after one of its own:
+
+| Line starts with | Written when |
+| --- | --- |
+| `[health]` | A health check failed. Error class only |
+| `[policy-gates]` | A gate's outcome is recorded but a log entry or notice after it failed; the Deposit request store was not ready; or a Checkout Session AgencyOS could not record was not expired. The first and the last carry the gate id |
+| `[linear-sync]`, `[monday-sync]` | A sync log entry could not be recorded |
+| `[slack-notifier]` | The record of a Slack notice could not be written |
+| `[operator-pilot]` | An operator pilot failure ([operator pilot](operator-pilot.md)) |
+| `[auth][error]`, `[auth][warn]` | Written by Auth.js itself, for example `JWTSessionError` when a session cookie cannot be read. After an error it writes the error's message and stack on the lines that follow |
+
+For a database failure the AgencyOS lines hold the error's class, not its message. Vercel marks every request answered with a 5xx status as an error, whether or not a line was written for it.
+
+The function log is not the audit trail. What an agent or an approval did is in MongoDB: AgentActionLog (collection `agentactionlogs`), the gates (collection `policygates`), and the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`).
+
+Following one request:
+
+1. Note the time in UTC, the path and the status of the request that failed.
+2. Find its row in **Logs** with those filters and open it. Read its Log Messages and keep the Request Id.
+3. The function log lines do not carry the correlation id. Get it from the gate: a `[policy-gates] gate <id>` line or the approval queue gives the gate id, and the gate's document holds `correlationId`. An agent chat response carries it in its `x-correlation-id` header.
+4. List the AgentActionLog entries for that `tenantId` and `correlationId` ([Correlation IDs](#correlation-ids)).
+
+### Rolling back a deployment
+
+Instant Rollback points the production domain back at an earlier Production deployment without building anything ([Instant Rollback](https://vercel.com/docs/instant-rollback)).
+
+1. In the Vercel dashboard, select the project. On the overview page, click **Instant Rollback** on the Production Deployment tile.
+2. Select the deployment to go back to and click **Continue**. On the Hobby plan only the deployment just before the current one can be chosen. On Pro and Enterprise, **Choose another deployment** lists every deployment that has served production and that Vercel still keeps.
+3. Check the domains the dialog lists, then click **Confirm Rollback**. The domains usually move within seconds.
+4. Run the [health check](#health-check) and sign in.
+5. Vercel now stops assigning the production domain to new deployments: a push to `main` no longer goes live by itself. When the fix is ready, click **Manage** on the Production Deployment tile, select the deployment to promote and click **Confirm**. That puts the deployment live and turns automatic assignment back on.
+
+From a terminal the same two actions are `vercel rollback [deployment-id or url]` and `vercel promote [deployment-id or url]`.
+
+A rollback does not undo:
+
+- **Database writes.** Clients, Projects, Tasks, gates and logs stay as the newer code left them, and the older code now reads them. To get data back see [Data safety](data-safety.md).
+- **Anything already sent or charged.** Emails Resend accepted, Checkout Sessions and payments in Stripe, Slack notices, tracker issues and items, and GitHub pull requests stay as they are.
+- **Settings held by the outside services**, such as webhook subscriptions and the GitHub OAuth App.
+
+A rollback does undo environment variable changes made since that deployment was built: the deployment keeps the values it was built with. If you removed an operator from the allowlist or rotated a secret after it was built, the rollback brings the old value back. Check the allowlist after every rollback ([Stopping access quickly](#stopping-access-quickly)).
+
+### Stopping access quickly
+
+What the code does: only a GitHub account whose numeric id is in `AGENCYOS_GITHUB_ADMIN_IDS` or `AGENCYOS_GITHUB_OPERATOR_IDS` can sign in, and the lists are read again on every `/dashboard` and `/portal` page request and every API session check. A session whose id is no longer listed gets 401 from the API and is sent to `/signin` by the pages. The lists are environment variables, and on Vercel a changed variable applies only to new deployments ([Environment variables](https://vercel.com/docs/environment-variables)). So access ends when a deployment built after the change is live, not when you save the variable.
+
+To take one operator's access away:
+
+1. In the project's environment variable settings, remove that account's numeric id from `AGENCYOS_GITHUB_ADMIN_IDS` and `AGENCYOS_GITHUB_OPERATOR_IDS`, in every environment that has them.
+2. Redeploy: open **Deployments**, click the ellipsis on the current Production deployment, select **Redeploy** and confirm ([Managing Deployments](https://vercel.com/docs/deployments/managing-deployments)). The build runs lint, the typecheck and the tests first, so this takes minutes. If the project is in a rolled-back state, check that the new deployment became the current one; if it did not, promote it with **Manage** ([Rolling back a deployment](#rolling-back-a-deployment)).
+3. When the new deployment is live, the operator's existing session stops working on their next request, and they cannot sign in again.
+4. Deployments built before the change keep the old list. Check that the project's Deployment Protection covers the generated deployment URLs, and do not roll back to one of those deployments.
+
+To stop everyone at once, without waiting for a build:
+
+1. In the project's **Settings**, on the **General** page, select **Pause Project**, type the project name and confirm ([Managing projects](https://vercel.com/docs/projects/managing-projects)). It needs the Owner or Member role, or Project Administrator on this project.
+2. Vercel answers every request to the production deployment with 503 `DEPLOYMENT_PAUSED`. That includes the health check and the Stripe, Linear and Monday.com webhooks, so those services record failed deliveries while the project is paused.
+3. Vercel documents the pause for the production deployment only, not for preview deployments or the generated URLs of older deployments. Deployment Protection is what keeps those closed.
+4. To serve again, select **Resume Project** on the same page. Vercel's documentation says production resumes within a few minutes, without a redeploy.
+
+To stop all sign-ins while the site keeps running:
+
+1. Delete `AGENCYOS_GITHUB_ADMIN_IDS` and `AGENCYOS_GITHUB_OPERATOR_IDS`, or leave them empty, and redeploy as above. No account can sign in and every existing session stops working. The webhook routes keep accepting signed events.
+2. To sign everyone out but let listed operators sign in again, replace `AUTH_SECRET` with a new random value and redeploy. Session cookies encrypted with the old secret can no longer be read.
+3. Removing `AUTH_GITHUB_ID` or `AUTH_GITHUB_SECRET` is not enough. It stops new sign-ins, but a session that already exists keeps working while its id is listed, for up to 30 days without use (the Auth.js default; the app sets no other).
+
+### After an incident
+
+Before carrying on with normal work:
+
+1. Run the [health check](#health-check) and confirm on `/dashboard/connections` that each service is in the state you expect. After a rollback the deployment runs with the variables it was built with.
+2. Open the approval queue. For every gate with an unknown outcome, or one that was possibly interrupted, follow **Gate `unknown` (503)** and **Deposit gate with an unknown outcome, or possibly interrupted** under [Common failures](#common-failures). Do not approve again until the provider's own records say what happened.
+3. Read the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`) for the time of the incident: **Tracker change not applied**, **Tracker issue or item created twice** and **Sync log: "This change is waiting on a push of this Task"** under [Common failures](#common-failures).
+4. Compare each affected Project's Deposits with the Stripe event destination's delivery log: **Deposit paid but not credited** and **Deposit shown as Payment processing** under [Common failures](#common-failures).
+5. If the site was down or paused, check each provider's webhook delivery log for failed deliveries, and **Linear stopped delivering** under [Common failures](#common-failures).
+6. Copy the function log lines for the incident before Vercel's retention removes them ([Hosted logs](#hosted-logs)).
+7. If access was taken away during the incident, confirm the allowlist of the deployment that is live now ([Stopping access quickly](#stopping-access-quickly)).
+8. If data looks wrong or is missing, stop writing and go to [Data safety](data-safety.md).
+9. Work through the [Incident checklist](#incident-checklist) for each request that failed.
