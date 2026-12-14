@@ -4,13 +4,18 @@ Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` 
 
 ## Reading this board
 
-Last reconciled with the code on 2026-12-10.
+Last reconciled with the code on 2026-12-14. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
 
 `done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Apart from the OpenAI paths noted below, none has made a live call yet. The table below says what is real today.
 
 | Area | State today |
 | --- | --- |
-| Hosting | Vercel. Pushes to `main` deploy to Production; other branches and pull requests get Preview deployments |
+| Hosting | Vercel. Pushes to `main` deploy to Production; other branches and pull requests get Preview deployments. Three Vercel projects build the repository today; the owner picks one ([ship checklist](ship-checklist.md)) |
+| Health check and hosted operations | `GET /api/health` answers 200 or 503 from one database `ping`. `docs/runbooks.md` covers hosted logs, rolling back, stopping access and what to check after an incident. None of it has been carried out on the hosted site yet |
+| Response headers | Every response carries `X-Frame-Options: DENY`, a `frame-ancestors 'none'` policy, `nosniff`, a referrer policy and a permissions policy, and no `X-Powered-By` |
+| Who may call what | Every route, Server Action and page is listed with its rule and the test that pins it (`docs/private-beta-auth.md`); the list fails when a new one has no rule |
+| Backups | `scripts/backup` backs up, checks, restores and verifies one database; rehearsed locally with every kind of record the app stores (`docs/data-safety.md`). No backup of a hosted database has been taken yet |
+| Release checks | `npm run prod:check` (the production build over HTTP), `npm run ui:check` (accessibility of every page state), `npm run ui:smoke` (the acceptance list in a browser). All local; none replaces the check on the hosted site |
 | Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development |
 | Client portal sign-in | Local development only. The seed client account is the only client identity |
 | Clients, Projects, Tasks, audit log, policy gates, artifacts, budget alerts, spawned agents, workflow runs, agent runs, tracker sync logs | Stored in MongoDB |
@@ -230,7 +235,11 @@ Work added after the original board, October to December 2026. Each item names t
 - [x] CI runs lint, typecheck, tests and build on every pull request and on `main`
 - [x] Stop stand-in effects from reading as real. Every stand-in is replaced by a real adapter that stays off until configured, and a guard test keeps stand-ins out of runtime code. The approval queue shows what really happened, and gates approved under the stand-ins are shown as recorded without a provider reference, never as sent (ADR-0010, `docs/integrations.md`)
 - [ ] First live call for each outside service, starting with its connection test, then the live checks listed per service in `docs/integrations.md`
-- [ ] The remaining release gates in `docs/v1-release-readiness.md`
+- [x] Public health check and a hosted operations runbook: logs, rollback, stopping access, after an incident (2026-12-14, `docs/runbooks.md`)
+- [x] Sign-in and access audit: every route, Server Action and page pinned to its rule; safe response headers (2026-12-14, `docs/private-beta-auth.md`)
+- [x] Backup and restore tool with a rehearsed restore, the smallest database role, and a secrets scan of the whole history (2026-12-14, `docs/data-safety.md`)
+- [x] Release checks that run locally: the production build over HTTP, the interface's accessibility, and the acceptance list in a browser (2026-12-14)
+- [ ] The owner's steps in `docs/ship-checklist.md`: unlock CI, choose the one Vercel project, the beta's own database and user, the hosted ten-minute check, the first backup and restore rehearsal
 
 **Exit:** the goal and acceptance list in `docs/release-v1.md`, with its blockers closed.
 
