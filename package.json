@@ -11,7 +11,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:scenarios": "vitest run src/lib/demo/demo-paths.test.ts src/lib/demo/seed-data.test.ts",
-    "demo:workflow": "node scripts/workflow-demo/run.mjs"
+    "test:access": "vitest run .access.test src/app/api/session-route-access.test.ts src/lib/http/security-headers.test.ts",
+    "demo:workflow": "node scripts/workflow-demo/run.mjs",
+    "ui:check": "node scripts/ui-check/run.mjs",
+    "ui:check:self-test": "node scripts/ui-check/run.mjs --self-test",
+    "ui:smoke": "node scripts/ui-check/smoke/run.mjs",
+    "prod:check": "node scripts/prod-check/run.mjs",
+    "backup": "node scripts/backup/run.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

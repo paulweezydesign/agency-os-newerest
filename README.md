@@ -32,6 +32,14 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run lint` — ESLint
 - `npm run build` — lint, typecheck, tests, then the production build
 - `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
+- `npm run test:access` — only the tests that pin who may call each route, action and page, and the response headers
+
+Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a database of its own and removes it afterwards:
+
+- `npm run prod:check -- --out <folder>` — builds the committed code in production mode and checks it over HTTP: signed out, with sessions it must refuse, and signed in ([what it checks](scripts/prod-check/README.md))
+- `npm run ui:check -- --out <folder>` — the accessibility check of every page state in both themes, on a desktop and a phone viewport ([what it checks](scripts/ui-check/README.md)); `npm run ui:check:self-test` proves the check itself catches known defects
+- `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
+- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
 
 ## Checks on GitHub
 
