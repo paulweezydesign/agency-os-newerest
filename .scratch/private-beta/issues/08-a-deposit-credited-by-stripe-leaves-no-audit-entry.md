@@ -34,3 +34,7 @@ Options to decide:
 Running app: with Stripe in test mode, pay one Deposit and confirm one `deposits.credit` document in `agentactionlogs`.
 
 **Not in this ticket.** Audit entries for the Linear and Monday.com webhooks' Task changes (they keep their own sync logs today). The Checkout Session creation itself, which is covered by the gate's `policyGates.approve` entry. A page that lists the audit log (`docs/ship-checklist.md:128`).
+
+## Comments
+
+- December 14: the page that lists the audit log, cited above as `docs/ship-checklist.md:128`, now exists (`/dashboard/audit-log`), so the checklist no longer lists it as missing and that line number no longer points at it.

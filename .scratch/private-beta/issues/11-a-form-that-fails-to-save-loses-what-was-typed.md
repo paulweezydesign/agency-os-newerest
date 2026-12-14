@@ -4,7 +4,7 @@
 
 **Status:** ready-for-agent (the pattern is the one React documents; no owner decision needed. Better error wording is a separate item, see below.)
 
-**Found:** December 14, during the private-beta readiness work (browser smoke test). Already listed as a known limit in `docs/ship-checklist.md:130` and as later work at `docs/ship-checklist.md:141`.
+**Found:** December 14, during the private-beta readiness work (browser smoke test). Already listed as a known limit in `docs/ship-checklist.md:152` and as later work at `docs/ship-checklist.md:165`.
 
 **The fault.** React resets every uncontrolled field of a `<form action={fn}>` once the action finishes without throwing, and "returning a validation error instead of throwing also triggers this reset". In the installed React (19.2.8, as bundled by Next.js 15.5.29) the reset is requested at the start of every form action, whatever it returns (`node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js:8023-8040`, `requestFormReset$1` before `action(formData)`) (https://react.dev/reference/react-dom/components/form, Troubleshooting and "Preserving form values after an Action"). A field without a `defaultValue` becomes empty; a field with one goes back to it. Every form below passes the `useActionState` dispatcher to `action=`, its fields are uncontrolled, and the returned state holds only `{ error?: string }` (`src/app/dashboard/clients/actions.ts:11-13`, `src/app/dashboard/projects/[projectId]/actions.ts:24-38`), so nothing can feed the typed values back.
 
@@ -42,7 +42,7 @@ Create client and Create project redirect or clear on success, which stays as is
 - Browser: add a smoke check to `scripts/ui-check/smoke/checks.mjs` that submits Create project with Timeline end before start and asserts the error is shown and all four fields still hold what was filled.
 
 **Not in this ticket.**
-- Error text that names the field instead of "Invalid request" (`docs/ship-checklist.md:130`); separate item.
+- Error text that names the field instead of "Invalid request" (`docs/ship-checklist.md:152`); separate item.
 - An `error.tsx` for the dashboard so a thrown action shows an AgencyOS page; separate item. Even with one, a thrown action loses the form.
 - The local demo sign-in form (`src/app/signin/page.tsx:38-71`) redirects on a wrong password and loses the email; it is off in the beta.
 

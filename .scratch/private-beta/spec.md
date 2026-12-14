@@ -23,4 +23,4 @@ Ticket 13 is resolved. The rest are open.
 ## Not here
 
 - The steps only the owner can do before the beta opens: `docs/ship-checklist.md`.
-- Tracker and payment follow-ups from the integrations work: `.scratch/real-integrations/issues/` (tickets 32, 34 and 35 are still open).
+- Tracker and payment follow-ups from the integrations work: `.scratch/real-integrations/issues/` (tickets 34 and 35 are still open).

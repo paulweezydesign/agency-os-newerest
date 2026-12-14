@@ -6,7 +6,7 @@
 
 **Found:** December 14, during the private-beta readiness work (client portal read-through).
 
-**In the private beta:** cannot happen. No Client is invited (`docs/ship-checklist.md:14`), and no hosted account can have the Client role (`docs/ship-checklist.md:131`): the portal admits only a Client-role session whose user id maps to a Client through the seed user list (`src/lib/auth/portal-access.ts:30-37`, `src/lib/auth/seed-users.ts:54-55`), and that seed user exists only with local demo sign-in. Everything below matters the day Client sign-in is built.
+**In the private beta:** cannot happen. No Client is invited (`docs/ship-checklist.md:14`), and no hosted account can have the Client role (`docs/ship-checklist.md:155`): the portal admits only a Client-role session whose user id maps to a Client through the seed user list (`src/lib/auth/portal-access.ts:30-37`, `src/lib/auth/seed-users.ts:54-55`), and that seed user exists only with local demo sign-in. Everything below matters the day Client sign-in is built.
 
 **Items, each checked in the code.**
 
@@ -34,7 +34,7 @@ Error and empty states
 Checked and fine: the Project is read in the Client's tenant and refused unless its `clientId` matches (`src/lib/portal/portal-api.ts:70-77`); Deposit requests and design reviews are read only after that check, in the same tenant (`page.tsx:48-55`); the full Project record stays on the server (the page is a Server Component and passes no Project to a client component), so `githubRepo`, `depositTotal` and the credited session ids are not sent to the browser.
 
 **The fix.** Options for the owner:
-1. **Block on access and data only (recommended):** items 1-4 before any invite. Item 2 is a feature (Client sign-in and invitations, already later work at `docs/ship-checklist.md:142`); item 3 needs a "shared with the Client" flag on artifacts or a rule that only sent SOWs show; item 1 is fixed by ticket 07; item 4 is small. Items 5-12 as one polish ticket alongside.
+1. **Block on access and data only (recommended):** items 1-4 before any invite. Item 2 is a feature (Client sign-in and invitations, already later work at `docs/ship-checklist.md:166`); item 3 needs a "shared with the Client" flag on artifacts or a rule that only sent SOWs show; item 1 is fixed by ticket 07; item 4 is small. Items 5-12 as one polish ticket alongside.
 2. Fix everything above in one pass when Client sign-in is built.
 3. Leave the portal as a local demo and remove it from the build until then.
 

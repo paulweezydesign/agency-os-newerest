@@ -39,7 +39,7 @@ Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a d
 - `npm run prod:check -- --out <folder>` — builds the committed code in production mode and checks it over HTTP: signed out, with sessions it must refuse, and signed in ([what it checks](scripts/prod-check/README.md))
 - `npm run ui:check -- --out <folder>` — the accessibility check of every page state in both themes, on a desktop and a phone viewport ([what it checks](scripts/ui-check/README.md)); `npm run ui:check:self-test` proves the check itself catches known defects
 - `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
-- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
+- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md)). Unlike the others it does not use `MONGODB_TEST_URI` and removes nothing: it reads the database from `AGENCYOS_BACKUP_SOURCE_URI` or `AGENCYOS_RESTORE_TARGET_URI`
 
 One more release check starts a database of its own, with access control on, so it needs a MongoDB 8.0 `mongod` binary instead of `MONGODB_TEST_URI`:
 
@@ -48,6 +48,7 @@ One more release check starts a database of its own, with access control on, so 
 ## Checks on GitHub
 
 - **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
+- **AgencyOS Verify** (`.github/workflows/agencyos-verify.yml`) — its one job, `Lint, typecheck, test, and build`, runs `npm run build` on pull requests to `main`, without a database.
 - **CodeQL** (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
 
 ## Docs

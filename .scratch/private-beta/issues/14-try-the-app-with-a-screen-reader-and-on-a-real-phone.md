@@ -4,7 +4,7 @@
 
 **Status:** ready-for-human (only a person can hear a screen reader and use a touch screen)
 
-**Found:** December 14, during the private-beta readiness work (accessibility pass). Already a known limit in `docs/ship-checklist.md:129`.
+**Found:** December 14, during the private-beta readiness work (accessibility pass). Already a known limit in `docs/ship-checklist.md:151`.
 
 **The gap.** The UI check (`scripts/ui-check/README.md`) already measures, in both themes at 1280x800 and 390x844: axe-core WCAG 2.0-2.2 A and AA rules, Tab order and unreachable controls, focus indicator contrast, sideways scrolling (also at 320 px), cut-off content, tap targets under 24x24 px, page title, one `h1`, heading levels, one `main`, `lang` (README "What it checks", items 1-4). It says itself that it "is not a screen reader test" and "not a substitute for trying the pages by hand, with the keyboard, a screen reader, zoom and a phone" (README "What it cannot do"). It also runs only on `next dev` in desktop Chromium. So nobody knows what a screen reader announces, whether live messages are read, or how the pages behave with touch, a soft keyboard and system text size. Release blocker line `docs/release-v1.md:23` is about keyboard, mobile layout, focus and contrast; this ticket is the human half of it.
 
@@ -19,7 +19,7 @@ Tools, at least one of each kind:
 - TalkBack with Chrome on an Android phone.
 - On each phone, also: system text size at its largest, and landscape.
 
-Flows (from "Minimum functional acceptance", `docs/release-v1.md:8-15`, and the ten-minute check, `docs/ship-checklist.md:72-87`):
+Flows (from "Minimum functional acceptance", `docs/release-v1.md:8-15`, and the ten-minute check, `docs/ship-checklist.md:87-103`):
 1. Sign in with GitHub from `/dashboard`, and sign out (steps 3, 4, 10).
 2. Create a Client with a contact email; find it in the list; open it (step 6).
 3. Create a Project under it; add a Task; move the Task to "In progress" with the "Move to" buttons. After a move, focus is meant to follow the Task to its new column (`src/app/dashboard/projects/[projectId]/task-board.tsx:22-31`): does the screen reader say where it went?

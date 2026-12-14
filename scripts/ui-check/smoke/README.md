@@ -99,8 +99,8 @@ The exit code is 0 only when every check passed and cleanup finished.
 
 ## What it cannot do
 
-- The app has no page or API for the audit log, so checks 3 and 5 read the
-  `agentactionlogs` collection of the test database directly. They only read.
+- Checks 3 and 5 read the `agentactionlogs` collection of the test database
+  directly instead of opening the audit log page. They only read.
 - It runs `next dev`, not a production build.
 - It does not cover a provider that is connected; that needs real
   credentials.

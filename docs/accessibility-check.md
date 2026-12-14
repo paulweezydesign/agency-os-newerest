@@ -157,7 +157,7 @@ on fields; form errors as alerts tied to their fields; focus after a form is
 sent; tap targets and reflow on the phone; and a page-not-found page with a
 heading and a `main`.
 
-In the last verification (uncommitted when this was written):
+In the last verification (commit `b147bdd`):
 
 - The agent and Project Manager chats: a visible label on the message field,
   the conversation as a named log, errors as alerts, and a Send button that
@@ -177,7 +177,7 @@ In the last verification (uncommitted when this was written):
   The two chat failure states now show the app's own refusal while no model
   key is set.
 
-In the beta additions (uncommitted when this was written):
+In the beta additions (commit `34ab8aa`):
 
 - The audit log page: a labelled correlation id field in a plain form, each
   entry's status in words ("Succeeded" or "Failed"), its time in a `<time>`
@@ -233,7 +233,7 @@ None. No WCAG A or AA problem is left open in the states the check reaches.
 ## Repeating the check
 
 1. Start a local MongoDB and set `MONGODB_TEST_URI` as above.
-2. Run `npm run ui:check -- --out <folder>` (about five minutes) and read
+2. Run `npm run ui:check -- --out <folder>` (about seven minutes) and read
    `<folder>/summary.md`. It lists each problem with the page states, themes,
    sizes and source file it was found in.
 3. Look at the screenshots in `<folder>/screenshots`: the check cannot judge
