@@ -17,7 +17,8 @@
     "ui:check:self-test": "node scripts/ui-check/run.mjs --self-test",
     "ui:smoke": "node scripts/ui-check/smoke/run.mjs",
     "prod:check": "node scripts/prod-check/run.mjs",
-    "backup": "node scripts/backup/run.mjs"
+    "backup": "node scripts/backup/run.mjs",
+    "check:db-roles": "node scripts/db-role-check/run.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

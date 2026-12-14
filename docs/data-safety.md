@@ -2,7 +2,7 @@
 
 How to keep the private beta's data safe: a backup that has been restored at least once, a database user that can do no more than the app needs, and secrets kept where they belong.
 
-Everything here was checked on 2026-12-14 against the code on this branch, MongoDB's and Next.js's documentation as it read that day, and a local MongoDB 8.0.40 replica set that runs without access control. Nothing here was run against the hosted site or a hosted database. What only the owner can do is collected in the [owner checklist](#owner-checklist) at the end.
+Everything here was checked on 2026-12-14 against the code on this branch, MongoDB's and Next.js's documentation as it read that day, and a local MongoDB 8.0.40 replica set that runs without access control. The database roles were checked the same day on a second local MongoDB 8.0.40 with access control on ([Prove the role](#prove-the-role)). Nothing here was run against the hosted site or a hosted database. What only the owner can do is collected in the [owner checklist](#owner-checklist) at the end.
 
 Related: [Hosted operations](runbooks.md#hosted-operations) (health check, logs, rollback, stopping access) and [Private-beta authentication](private-beta-auth.md) (sign-in variables).
 
@@ -163,11 +163,11 @@ To see which row applies, open the project in Atlas and look at the cluster's ti
 
 ### What the app asks of the database
 
-This list comes from reading the code and from two runs of the 19 opt-in suites against a local MongoDB 8.0.40: once with the server's command log switched on (270 tests), and once with the driver's command monitoring switched on for every client the tests opened (272 tests). Both runs found the same commands, except that the driver does not report its connection handshakes (`hello`, `isMaster`) and the server also logged one command of its own (`_refreshQueryAnalyzerConfiguration`).
+This list comes from reading the code and from two runs of the 19 opt-in suites against a local MongoDB 8.0.40: once with the server's command log switched on (270 tests), and once with the driver's command monitoring switched on for every client the tests opened (272 tests). Both runs found the same commands, except that the driver does not report its connection handshakes (`hello`, `isMaster`) and the server also logged one command of its own (`_refreshQueryAnalyzerConfiguration`). The role check below records the commands again, with access control on, and fails when one is missing from this table.
 
 | What | Commands | Sent by | Privilege action needed |
 | --- | --- | --- | --- |
-| Reads | `find`, `getMore`, `aggregate` with `$match` and `$group` only (from `countDocuments`) | Repositories, Mastra store | `find` |
+| Reads | `find`, `getMore`, `aggregate` with `$match`, `$group` and `$count` only (from `countDocuments`, and from the Mastra store's check for duplicate spans, which it runs when it opens while its spans collection lacks its unique index) | Repositories, Mastra store | `find` |
 | Writes | `insert`, `update` (some upserts), `findAndModify` (update and upsert), `delete` | Repositories, Mastra store, pilot store | `insert`, `update`, `remove`; `find` for `findAndModify` |
 | Collections created | `create` | Mongoose when a model first initialises; the Mastra store | `createCollection` |
 | Indexes built | `createIndexes` | Mongoose `Model.init()`; `ensureModelIndexes` (`src/lib/db/ensure-model-indexes.ts`); the agent run repository; the Mastra store each time it opens | `createIndex` |
@@ -183,6 +183,8 @@ The app never drops a collection, an index or a database, never lists databases,
 ### The role: readWrite on the app's own database
 
 `readWrite` on the app's own database is the smallest built-in role that allows all of the above. `read` allows no writes, and no built-in role lies between the two ([built-in roles](https://www.mongodb.com/docs/manual/reference/built-in-roles/)). Asked with `rolesInfo`, the local MongoDB 8.0.40 listed these actions for `readWrite`, on every non-system collection of that one database and on its `system.js` collection: `changeStream`, `collStats`, `convertToCapped`, `createCollection`, `createIndex`, `createSearchIndexes`, `dbHash`, `dbStats`, `dropCollection`, `dropIndex`, `dropSearchIndex`, `find`, `insert`, `killCursors`, `listCollections`, `listIndexes`, `listSearchIndexes`, `planCacheRead`, `remove`, `renameCollectionSameDB`, `update`, `updateSearchIndex`, and two for queryable encryption.
+
+With access control on, `readWrite` on its own database was enough for all of the app's database work that the role check runs, and the app's user was refused everything else that was tried ([Prove the role](#prove-the-role)).
 
 That still lets the user drop collections and indexes, which the app never does. A custom role with only `find`, `insert`, `update`, `remove`, `createCollection`, `createIndex`, `listCollections`, `listIndexes` and `killCursors` would be narrower. It was not tried here.
 
@@ -205,6 +207,15 @@ On Atlas ([Configure database users](https://www.mongodb.com/docs/atlas/security
 4. Turn on **Restrict Access to Specific Clusters** and choose the beta's cluster.
 5. Click **Add User**. Put the connection string straight into Vercel's environment settings, never in chat or a ticket.
 
+### Network access from Vercel
+
+Checked on 2026-12-14 in MongoDB's [Integrate with Vercel](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/) and Vercel's [Static IPs](https://vercel.com/docs/networking/static-ips) pages. Nothing here was tried on a hosted cluster.
+
+- Vercel's functions connect from addresses that change, and Vercel publishes no fixed range. MongoDB's page says an Atlas cluster that Vercel connects to must allow every address, `0.0.0.0/0`, in its IP access list. Atlas then emails the project's users about that entry.
+- The other way is Vercel's Static IPs: a paid option for Pro and Enterprise teams ($100 a month per project, plus data transfer). They apply to every environment of the project, Preview included. Allow every address Vercel shows for the chosen regions. The addresses are shared with a few other Vercel customers, so they narrow who can reach the cluster but do not identify AgencyOS.
+- With `0.0.0.0/0`, anyone on the internet can reach the cluster. The database user's password is then the only thing that keeps others out, and its role decides what a leaked password exposes. Use an autogenerated password, the `readWrite` user on the beta's database only, and never an administrator.
+- If you connect Atlas through Vercel's own integration, Atlas adds `0.0.0.0/0` itself, creates a user named `Vercel-Admin-<resource name>` with `readWriteAnyDatabase`, and sets `MONGODB_URI` in Vercel. That user can read and write every database on the cluster. Replace `MONGODB_URI` with the connection string of the `readWrite` user above, redeploy, and then delete the `Vercel-Admin-…` user in Atlas.
+
 ### Users for backup and restore
 
 Keep these off Vercel. They are used only from your own machine.
@@ -212,43 +223,61 @@ Keep these off Vercel. They are used only from your own machine.
 - **Backup:** `read` on the database it copies. The tool sends `find`, `getMore`, `listCollections` and `listIndexes`, which `read` allows, and `hello`, which needs no privilege. On Atlas, a temporary user (6 hours, 1 day or 1 week) suits one backup run.
 - **Restore:** `readWrite` on the target database only. The tool sends reads, `create`, `insert` and `createIndexes`.
 
+Both were tried with access control on: a backup as a user with `read` only, and a restore and verify as a user with `readWrite` on the target only ([Prove the role](#prove-the-role)).
+
 ### Prove the role
 
-The role could not be proven here. MongoDB enforces roles only when access control is on, and the local MongoDB here runs without it. The owner can prove it in two parts. Neither was run here.
+MongoDB enforces roles only when access control is on. `scripts/db-role-check/run.mjs` starts a MongoDB of its own with access control on, gives each role in this document to a user of its own, runs the app, the operator pilot and the backup tool as those users, and checks what each user is refused. It passed on 2026-12-14 with MongoDB 8.0.40 and Node 22.
 
-There is one gap first. Most opt-in suites accept only a connection string that starts with `mongodb://127.0.0.1` or `mongodb://localhost`. A string with a user name (`mongodb://user:password@localhost…`) does not match, so they skip, and `src/integration/agent-run-restart-mongo.test.ts` refuses a user name outright. Until those guards accept a user name in front of a loopback host, the suites cannot run as a restricted user. The two parts below use the app itself and the backup tool instead.
+**Part 1, on your machine.** You need MongoDB 8.0's `mongod` binary (`mongosh` is not needed), Linux or macOS, and the repository after `npm ci`. From the repository root, put the path to `mongod` after `--mongod=`:
 
-**Part 1, on your machine, with access control on.** You need MongoDB 8.0 and `mongosh`. The commands follow [Deploy a replica set with keyfile access control](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set-with-keyfile-access-control/):
+```bash
+node scripts/db-role-check/run.mjs --mongod=/path/to/mongodb/bin/mongod --out ~/agencyos-role-check
+```
 
-1. Make a key file and start a one-member replica set with it. A key file turns access control on:
+The npm script `check:db-roles` runs the same file: `npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out ~/agencyos-role-check`.
 
-   ```bash
-   mkdir -p ~/mongo-roletest/data
-   openssl rand -base64 756 > ~/mongo-roletest/keyfile && chmod 400 ~/mongo-roletest/keyfile
-   mongod --dbpath ~/mongo-roletest/data --replSet rs0 --keyFile ~/mongo-roletest/keyfile --bind_ip localhost --port 27017
-   ```
+It prints one line per step, `PASS` or `FAIL`, with what it expected and what it saw. For a database error that is the error's class and code, never its message; for the backup tool, the line of its output that was expected or the line it failed with. It ends with `Every step passed.` and exit code 0, or `At least one step failed.` and exit code 1. `--out` is optional: that folder gets the same lines, the test output, the backup tool's output and the `mongod` log, with passwords, connection strings and hosts taken out. The run refuses a hosted, CI or production shell, and a `mongod` other than 8.0.
 
-2. In a second terminal, open `mongosh --port 27017`. Start the replica set, create an administrator (allowed once, through the localhost exception), sign in as it, and create the restricted user. Each `passwordPrompt()` asks for a password:
+What it does:
 
-   ```javascript
-   rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] })
-   db.getSiblingDB("admin").createUser({ user: "admin", pwd: passwordPrompt(), roles: [{ role: "userAdminAnyDatabase", db: "admin" }] })
-   db.getSiblingDB("admin").auth("admin", passwordPrompt())
-   db.getSiblingDB("admin").createUser({ user: "agencyos_app", pwd: passwordPrompt(), roles: [{ role: "readWrite", db: "agencyos_role_test" }] })
-   ```
+1. Makes a temporary folder only your user can read, with the data directory, the log and a random key file. A key file turns access control on ([Deploy a replica set with keyfile access control](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set-with-keyfile-access-control/)). It starts `mongod` as a one-member replica set on `127.0.0.1` and a free port.
+2. Through the [localhost exception](https://www.mongodb.com/docs/manual/core/localhost-exception/) it starts the replica set and creates one administrator. Signed in as it, it creates four users with passwords generated for the run, each on a test database of the run:
 
-3. Restore a backup folder you made earlier into that database as `agencyos_app`, with `AGENCYOS_RESTORE_TARGET_URI` set (as in [Take a backup](#take-a-backup)) to `mongodb://agencyos_app:<password>@localhost:27017/agencyos_role_test?authSource=admin&directConnection=true`. Expected: `Restored and verified`.
-4. Restoring the same folder into `agencyos_other_test` with the same user must fail with `MongoServerError (code 13)`, MongoDB's "not authorized" code.
-5. Put the connection string from step 3 in `MONGODB_URI` in `.env.local`, and start the app on the restored copy as in the [local OAuth smoke test](private-beta-auth.md#local-oauth-smoke-test-no-deployment-required). Leave every outside service unset.
-6. Expected: `curl http://localhost:3000/api/health` answers `{"status":"ok"}`. Sign in, open Clients and Projects from the copy, create a new Client, run its pipeline, create a Project, add a Task, and open the approval queue. No page shows an error, and the server output has no `not authorized` line. The app builds its indexes and the Mastra store its collections on first use, so this covers collection creation and index builds as well.
-7. Stop the app and `mongod`, and delete `~/mongo-roletest`. It holds a clear-text copy of the data.
+   | User | Role |
+   | --- | --- |
+   | app | `readWrite` on the core database |
+   | pilot | `readWrite` on the pilot's `agencyos_pilot_*` database |
+   | backup | `read` on the core database |
+   | restore | `readWrite` on the restore target |
 
-**Part 2, on your own cluster, with a scratch database.**
+3. Checks that access control is on before anything else. Without credentials, a read and a write are refused, and so is creating a user once the administrator exists. A wrong password is refused. If any of these is not refused, the run fails there.
+4. Runs `src/lib/db-role-check/least-privilege-mongo.test.ts` as the app user and the pilot user. As the app user it builds every model's collection and indexes; writes one of every kind of record through the app's own services, models and stores (the same records the backup test writes through the app); runs the real client pipeline, which opens the Mastra store and suspends at a gate; denies the gate and resumes the run from its stored snapshot; runs an agent run with an injected model, which commits its transactions, and one that aborts its transaction; updates, upserts, deletes and counts through the repositories that do; creates a Client and a Project, records spend and links a repository as a person would, each write adding its entry to the audit log (`agentactionlogs`); reads 111 records, which needs `getMore`; and answers `GET /api/health` through the real route handler with 200 `{"status":"ok"}`. As the pilot user it saves, reads, updates and lists a lead. The driver's command monitoring records every command: each one is in the [table above](#what-the-app-asks-of-the-database), each one in the table was sent (the driver does not report `hello` and `isMaster`), the `aggregate` stages are exactly those the table names, and none was refused.
+5. Runs the backup tool as this document tells you to: `backup` as the backup user, then `check`, then `restore` and `verify` as the restore user. It ended with `Restored and verified: 50 collections, 159 documents, 163 indexes besides _id.`
+6. Tries what each user must not do. Each was refused with MongoDB's code 13 (not authorized), and nothing changed: the administrator compares each test database's `dbHash`, the collections of `admin` and the user lists before and after each try:
+   - the app user: drop its own database; read or write the pilot's database, the restore target or `admin`; create a user; list every database. Asked for the database list the normal way, it is shown only its own database ([listDatabases](https://www.mongodb.com/docs/manual/reference/command/listDatabases/));
+   - the pilot user: read the core database;
+   - the backup user: insert, update, delete, create a collection, create an index;
+   - the restore user: read or write the core database.
+7. Stops `mongod` (SIGTERM, then SIGKILL if needed) and deletes the temporary folder, also when a step fails, on an error, and on Ctrl+C or SIGTERM. It was interrupted with SIGINT and with SIGTERM at start-up, during the app's workload, during the backup tool, during the checks of what users must not do, and during the clean-up: each time it ended with `At least one step failed.`, nothing was left running and no folder was left. It was also given a `mongod` path that does not exist and a program that exits at once: it failed and left nothing behind.
+
+The first run found one command the table did not list: when the Mastra store opens a database whose spans collection lacks its unique index, it checks for duplicate spans with an `aggregate` that ends in `$count`. `read` and `readWrite` allow it (it needs `find`). The table now lists it.
+
+What part 1 does not cover:
+
+- the hosted cluster's own settings: Atlas's role names and how it applies a role you choose, a role on every cluster in the project, network access rules, TLS and `mongodb+srv://` connection strings;
+- the Next.js server and its pages: the suite calls the app's code and the health route handler in a test process;
+- a narrower custom role ([above](#the-role-readwrite-on-the-apps-own-database)).
+
+Run it again after a change to how the app uses the database.
+
+**Part 2, on your own cluster, with a scratch database.** Only the owner can do this.
 
 1. Create a temporary user with `readWrite` on a scratch database only, for example `agencyos_role_check`, as in the Atlas steps above.
 2. Restore a backup into it with the tool, as that user. Expected: `Restored and verified`.
-3. Point a local app, or a protected Preview deployment, at that database with that user, and repeat step 6 of part 1.
-4. Delete the scratch database and the user.
+3. Put that user's connection string in `MONGODB_URI` in `.env.local`, and start the app on that database as in the [local OAuth smoke test](private-beta-auth.md#local-oauth-smoke-test-no-deployment-required), or point a protected Preview deployment at it. Leave every outside service unset.
+4. Expected: `curl http://localhost:3000/api/health` answers `{"status":"ok"}`. Sign in, open Clients and Projects from the copy, create a new Client, run its pipeline, create a Project, add a Task, and open the approval queue. No page shows an error, and the server output has no `not authorized` line.
+5. Delete the scratch database and the user.
 
 ## Secrets
 
@@ -312,7 +341,7 @@ Only the owner can do these:
 
 - [ ] Use a database of its own for the beta, and a separate one for the pilot if it runs. Never a development, demo or shared database.
 - [ ] Create the app's database user with `readWrite` on that database only, put its connection string in Vercel, and redeploy. Do the same for the pilot's user.
-- [ ] Prove the role ([Prove the role](#prove-the-role), both parts).
+- [ ] Prove the role on your own cluster with a scratch database ([Prove the role](#prove-the-role), part 2). Part 1 passed locally on 2026-12-14; run it again with one command after changing how the app uses the database.
 - [ ] Check what backups the database provider keeps for this cluster and turn them on where they are offered ([If the database is on Atlas](#if-the-database-is-on-atlas)).
 - [ ] Decide how often to back up, for example before every deployment and at least weekly, and who does it.
 - [ ] Decide where the encrypted copies live (outside the database provider's account and outside Vercel) and who holds the passphrase.

@@ -41,6 +41,10 @@ Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a d
 - `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
 - `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
 
+One more release check starts a database of its own, with access control on, so it needs a MongoDB 8.0 `mongod` binary instead of `MONGODB_TEST_URI`:
+
+- `npm run check:db-roles -- --mongod=<path to mongod> --out <folder>` — proves that the app, the operator pilot and the backup tool work with the smallest database roles, and that each role is refused everything else ([Prove the role](docs/data-safety.md#prove-the-role))
+
 ## Checks on GitHub
 
 - **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
