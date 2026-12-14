@@ -172,7 +172,7 @@ To stop all sign-ins while the site keeps running:
 
 1. Delete `AGENCYOS_GITHUB_ADMIN_IDS` and `AGENCYOS_GITHUB_OPERATOR_IDS`, or leave them empty, and redeploy as above. No account can sign in and every existing session stops working. The webhook routes keep accepting signed events.
 2. To sign everyone out but let listed operators sign in again, replace `AUTH_SECRET` with a new random value and redeploy. Session cookies encrypted with the old secret can no longer be read.
-3. Removing `AUTH_GITHUB_ID` or `AUTH_GITHUB_SECRET` is not enough. It stops new sign-ins, but a session that already exists keeps working while its id is listed, for up to 30 days without use (the Auth.js default; the app sets no other).
+3. Removing `AUTH_GITHUB_ID` or `AUTH_GITHUB_SECRET` is not enough. It stops new sign-ins, but a session that already exists keeps working while its id is listed. For the operator using the app that is until 30 days after sign-in: the app never renews a session, used or not (the Auth.js default lifetime; the app sets no other). A copy of the session cookie can be kept alive for longer with a request to `/api/auth/session`, which issues a fresh 30 days each time. Only steps 1 and 2 end such a copy. `docs/private-beta-auth.md` ("Removing an account") has the detail, and `.scratch/private-beta/issues/02-how-long-a-session-lasts-and-what-ends-it.md` is the ticket for a hard limit.
 
 ### After an incident
 

@@ -1,0 +1,24 @@
+# Private beta follow-ups
+
+**Status:** open. These tickets were written on December 14, after the private-beta readiness work merged in pull request #40.
+
+## What this is
+
+The private beta is one allowlisted operator signing in with GitHub, working with real Clients, Projects and Tasks. Every outside service is switched off, nothing is sent automatically, and no payment is live. `docs/release-v1.md` defines it and `docs/ship-checklist.md` says where it stands and what only the owner can do.
+
+The readiness work checked the app in a browser, on a production build, against a database with access control on, and by reading every route's access check. It fixed what blocked the beta. It also turned up smaller faults that were left alone. Each one is a ticket in `issues/`.
+
+## How the tickets were written
+
+One agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
+
+## Reading a ticket
+
+- **Status** uses the labels in `docs/agents/triage-labels.md`. `ready-for-agent` means the fix is fully specified. `needs-triage` means the owner has a choice to make first. `ready-for-human` means only a person can do it.
+- **The fault** says whether it can happen in the beta as it ships, or only once a service that is off today is switched on.
+- None of these blocks the first operator. A ticket that should be done before a second person is invited, or before a named service is switched on, says so.
+
+## Not here
+
+- The steps only the owner can do before the beta opens: `docs/ship-checklist.md`.
+- Tracker and payment follow-ups from the integrations work: `.scratch/real-integrations/issues/` (tickets 32, 34 and 35 are still open).
