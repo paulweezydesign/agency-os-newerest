@@ -1,4 +1,6 @@
 import { ZodError } from "zod";
+import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import type { ClientService } from "./client-service";
@@ -30,11 +32,21 @@ const toAuthError = (
   }
 };
 
+/**
+ * Creates a Client and writes a `clients.create` audit entry for it. The entry
+ * is written after the save, as Task audits are, so a failed save leaves none.
+ */
 export const handleCreateClient = async ({
   session,
   service,
+  actionLogs,
   body,
-}: HandlerDeps & { body: unknown }): Promise<ApiResult<Client>> => {
+  headers,
+}: HandlerDeps & {
+  actionLogs: Pick<AgentActionLogRepository, "append">;
+  body: unknown;
+  headers?: Headers;
+}): Promise<ApiResult<Client>> => {
   const access = resolveOperatorApiAccess(session);
 
   switch (access.status) {
@@ -55,6 +67,16 @@ export const handleCreateClient = async ({
       tenantId: access.context.tenantId,
       name: parsed.name,
       contactEmail: parsed.contactEmail,
+    });
+
+    await actionLogs.append({
+      tenantId: access.context.tenantId,
+      agentName: access.context.role,
+      toolName: "clients.create",
+      input: parsed,
+      output: created,
+      status: "success",
+      correlationId: readCorrelationId(headers),
     });
 
     return { status: 201, body: created };

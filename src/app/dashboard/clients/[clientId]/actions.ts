@@ -1,5 +1,7 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+import { getAgentActionLogRepository } from "@/lib/agent-action-logs/get-agent-action-log-repository";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
@@ -21,6 +23,8 @@ export const createProjectAction = async (
   const result = await handleCreateProject({
     session,
     service,
+    actionLogs: await getAgentActionLogRepository(),
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
     clientId,
     body: {
       name: String(formData.get("name") ?? ""),

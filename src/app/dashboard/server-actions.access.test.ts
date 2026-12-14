@@ -16,7 +16,9 @@ const storage = vi.hoisted(() => {
     get: (_target, method) =>
       method === "then" ? undefined : (...args: unknown[]) => operation(method, ...args),
   });
-  return { operation, service };
+  // The audit log records separately, so each test still sees one write.
+  const append = vi.fn();
+  return { operation, service, append };
 });
 
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
@@ -26,6 +28,9 @@ vi.mock("@/lib/clients/get-client-service", () => ({ getClientService: async () 
 vi.mock("@/lib/projects/get-project-service", () => ({ getProjectService: async () => storage.service }));
 vi.mock("@/lib/tasks/get-task-service", () => ({ getTaskService: async () => storage.service }));
 vi.mock("@/lib/policy-gates/get-policy-gate-service", () => ({ getPolicyGateService: async () => storage.service }));
+vi.mock("@/lib/agent-action-logs/get-agent-action-log-repository", () => ({
+  getAgentActionLogRepository: async () => ({ append: storage.append }),
+}));
 vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: async () => storage.service }));
 
 import { createClientAction } from "./clients/actions";
@@ -65,11 +70,11 @@ const form = () => {
   return data;
 };
 
-type Action = { name: string; writes: string; run: () => Promise<unknown> };
+type Action = { name: string; writes: string; audits?: string; run: () => Promise<unknown> };
 
 const actions: Action[] = [
-  { name: "createClientAction", writes: "create", run: () => createClientAction({}, form()) },
-  { name: "createProjectAction", writes: "create", run: () => createProjectAction("client-synthetic", {}, form()) },
+  { name: "createClientAction", writes: "create", audits: "clients.create", run: () => createClientAction({}, form()) },
+  { name: "createProjectAction", writes: "create", audits: "projects.create", run: () => createProjectAction("client-synthetic", {}, form()) },
   { name: "requestClientEmailGateAction", writes: "request", run: () => requestClientEmailGateAction({}, form()) },
   { name: "decidePolicyGateAction (approve)", writes: "approve", run: () => decidePolicyGateAction("gate-synthetic", "approve") },
   { name: "decidePolicyGateAction (deny)", writes: "deny", run: () => decidePolicyGateAction("gate-synthetic", "deny") },
@@ -103,6 +108,7 @@ describe.each(actions)("$name", (action) => {
     const result = await action.run();
 
     expect(storage.operation).not.toHaveBeenCalled();
+    expect(storage.append).not.toHaveBeenCalled();
     // updateTaskStatusAction reports nothing to its caller either way.
     if (result !== undefined) expect(result).toMatchObject({ error: expect.stringContaining(refusal) });
   });
@@ -114,5 +120,11 @@ describe.each(actions)("$name", (action) => {
 
     expect(storage.operation).toHaveBeenCalledTimes(1);
     expect(storage.operation).toHaveBeenCalledWith(action.writes, expect.objectContaining({ tenantId: TENANT }));
+    if (action.audits) {
+      expect(storage.append).toHaveBeenCalledTimes(1);
+      expect(storage.append).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: TENANT, toolName: action.audits, agentName: role }),
+      );
+    }
   });
 });

@@ -44,6 +44,7 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     const created = await handleCreateClient({
       session: operator,
       service: clients,
+      actionLogs,
       body: { name: "Example Test Agency", contactEmail: " contact@example.test " },
     });
 
