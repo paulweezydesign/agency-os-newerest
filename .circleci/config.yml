@@ -1,31 +1,122 @@
-# Use the latest 2.1 version of CircleCI pipeline process engine.
-# See: https://circleci.com/docs/reference/configuration-reference/
+# CircleCI port of the GitHub Actions verification CI.
+#
+#   verify       <- .github/workflows/verify.yml (lint, typecheck, tests with MongoDB)
+#   build        <- .github/workflows/verify.yml (final build step, run without a database)
+#   build-node24 <- .github/workflows/agencyos-verify.yml (npm run build on Node 24.22.3)
+#
+# Not ported: .github/workflows/codeql.yml. It uploads CodeQL results to the
+# GitHub Security tab and only works inside GitHub Actions.
+#
+# Every value below is a non-secret literal copied from the workflows. No
+# CircleCI project environment variables are needed.
+# https://circleci.com/docs/reference/configuration-reference/
 version: 2.1
 
-# Define a job to be invoked later in a workflow.
-# See: https://circleci.com/docs/guides/orchestrate/jobs-steps/#jobs-overview & https://circleci.com/docs/reference/configuration-reference/#jobs
-jobs:
-  say-hello:
-    # Specify the execution environment. You can specify an image from Docker Hub or use one of our convenience images from CircleCI's Developer Hub.
-    # See: https://circleci.com/docs/guides/execute/executor-intro/ & https://circleci.com/docs/reference/configuration-reference/#executor-job
-    docker:
-      # Specify the version you desire here
-      # See: https://circleci.com/developer/images/image/cimg/base
-      - image: cimg/base:current
-
-    # Add steps to the job
-    # See: https://circleci.com/docs/guides/orchestrate/jobs-steps/#steps-overview & https://circleci.com/docs/reference/configuration-reference/#steps
+commands:
+  npm-ci:
+    description: Install dependencies with npm ci, caching ~/.npm by lockfile.
+    parameters:
+      flags:
+        type: string
+        default: ""
     steps:
-      # Checkout the code as the first step.
-      - checkout
+      - restore_cache:
+          keys:
+            - npm-v1-{{ arch }}-{{ checksum "package-lock.json" }}
+            - npm-v1-{{ arch }}-
       - run:
-          name: "Say hello"
-          command: "echo Hello, World!"
+          name: npm ci
+          command: npm ci << parameters.flags >>
+      - save_cache:
+          key: npm-v1-{{ arch }}-{{ checksum "package-lock.json" }}
+          paths:
+            - ~/.npm
 
-# Orchestrate jobs using workflows
-# See: https://circleci.com/docs/guides/orchestrate/workflows/ & https://circleci.com/docs/reference/configuration-reference/#workflows
+jobs:
+  verify:
+    docker:
+      # actions/setup-node node-version '22' (latest 22.x).
+      - image: cimg/node:22.24
+      # The agent-run repository's transaction tests need a replica set:
+      # https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set-for-testing/
+      - image: mongo:8.0.40
+        command: ["--replSet", "rs0", "--bind_ip_all"]
+    steps:
+      - checkout
+      - npm-ci
+      - run:
+          name: npm run lint
+          command: npm run lint
+      - run:
+          name: npm run typecheck
+          command: npm run typecheck
+      - run:
+          name: Initiate MongoDB 8.0 as a single-member replica set
+          # The service container has no shell access from here, so this uses
+          # the mongodb driver that npm ci installed (a mongoose dependency).
+          command: |
+            node -e '
+            const { MongoClient } = require("mongodb");
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            (async () => {
+              const connect = () => new MongoClient("mongodb://127.0.0.1:27017/?directConnection=true",
+                { serverSelectionTimeoutMS: 2000 });
+              // A client whose first connection failed does not recover, so
+              // each attempt uses a fresh one until MongoDB answers.
+              let client;
+              for (let i = 0; i < 30 && !client; i++) {
+                const attempt = connect();
+                try { await attempt.db("admin").command({ ping: 1 }); client = attempt; }
+                catch { await attempt.close().catch(() => {}); await sleep(1000); }
+              }
+              if (!client) throw new Error("MongoDB did not answer a ping within a minute.");
+              const admin = () => client.db("admin");
+              await admin().command({ replSetInitiate: { _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] } });
+              for (let i = 0; i < 60; i++) {
+                const hello = await admin().command({ hello: 1 });
+                if (hello.isWritablePrimary) { await client.close(); return; }
+                await sleep(1000);
+              }
+              throw new Error("MongoDB did not become a writable primary within a minute.");
+            })().catch((error) => { console.error(error); process.exit(1); });
+            '
+      - run:
+          name: Test, including the MongoDB suites
+          command: npm test
+          environment:
+            MONGODB_TEST_URI: mongodb://127.0.0.1:27017/agencyos_ci_test?directConnection=true
+
+  build:
+    # The build runs without a database, as it does in verify.yml (which stops
+    # MongoDB first), so it is its own job with no MongoDB service.
+    docker:
+      - image: cimg/node:22.24
+    steps:
+      - checkout
+      - npm-ci
+      - run:
+          name: npm run build
+          command: npm run build
+          environment:
+            AUTH_SECRET: ci-non-production-secret
+            MONGODB_URI: mongodb://127.0.0.1:27017/agencyos_ci
+
+  build-node24:
+    docker:
+      - image: cimg/node:24.22.3
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - checkout
+      - npm-ci:
+          flags: --no-audit --no-fund
+      - run:
+          name: npm run build
+          command: npm run build
+
 workflows:
-  say-hello-workflow: # This is the name of the workflow, feel free to change it to better match your workflow.
-    # Inside the workflow, you define the jobs you want to run.
+  verify:
     jobs:
-      - say-hello
+      - verify
+      - build
+      - build-node24
