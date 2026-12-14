@@ -33,7 +33,7 @@ The Stripe, Linear and Monday.com webhook routes answer 503 until their signing 
 
 ## Correlation IDs
 
-Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Query AgentActionLog by `tenantId` + `correlationId` when debugging a failed approval effect or Figma attach.
+Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. To follow one request, open `/dashboard/audit-log`, enter its correlation id in the "Correlation id" field and press Show entries (or open `/dashboard/audit-log?correlationId=<id>`). The page lists every entry of that request in your tenant, newest first, each with its time in UTC, who acted, what was done, whether it succeeded, the Client and Project it concerns, and its input and result.
 
 ## Common failures
 
@@ -56,7 +56,7 @@ Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Qu
 ## Incident checklist
 
 1. Capture `correlationId` from the failing request.
-2. List AgentActionLog entries for that id.
+2. Open `/dashboard/audit-log?correlationId=<id>` to list that request's entries.
 3. Confirm which outside service failed (Resend, Stripe, Slack, Figma, a tracker) and whether it is connected on `/dashboard/connections`.
 4. Retry only idempotent writes; do not re-approve already decided gates. Resolve an `unknown` gate against the provider's own records first.
 
@@ -123,14 +123,16 @@ What AgencyOS writes there. All of it goes to the error output, so Vercel files 
 
 For a database failure the AgencyOS lines hold the error's class, not its message. Vercel marks every request answered with a 5xx status as an error, whether or not a line was written for it.
 
-The function log is not the audit trail. What an agent or an approval did is in MongoDB: AgentActionLog (collection `agentactionlogs`), the gates (collection `policygates`), and the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`).
+The function log is not the audit trail. What an operator, an agent or an approval did is in MongoDB: AgentActionLog (collection `agentactionlogs`, shown at `/dashboard/audit-log`), the gates (collection `policygates`), and the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`).
+
+When a page fails to render, the operator sees AgencyOS's error page ("This page could not be shown") with a "Reference to quote if you report this". That reference is the error's digest, which Next.js gives so the failure can be matched in the server's log ([Next.js: error handling](https://nextjs.org/docs/app/api-reference/file-conventions/error#errordigest)): search the function log for it. The page never shows the error itself.
 
 Following one request:
 
 1. Note the time in UTC, the path and the status of the request that failed.
 2. Find its row in **Logs** with those filters and open it. Read its Log Messages and keep the Request Id.
 3. The function log lines do not carry the correlation id. Get it from the gate: a `[policy-gates] gate <id>` line or the approval queue gives the gate id, and the gate's document holds `correlationId`. An agent chat response carries it in its `x-correlation-id` header.
-4. List the AgentActionLog entries for that `tenantId` and `correlationId` ([Correlation IDs](#correlation-ids)).
+4. Open `/dashboard/audit-log?correlationId=<id>` ([Correlation IDs](#correlation-ids)). Times on the page are in UTC, as in Vercel's logs.
 
 ### Rolling back a deployment
 
