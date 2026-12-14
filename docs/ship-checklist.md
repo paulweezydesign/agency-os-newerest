@@ -47,7 +47,7 @@ Each step says where the detail is. Tick a box only after its "you should see".
 
 ### Land the code
 
-1. - [ ] **Unlock GitHub Actions.** No job has started since commit `7db991b` on December 11, for an account-level reason that only you can fix. Fix it in GitHub's own settings, then re-run the failed jobs on the newest commit of `main`. You should see `verify` and both CodeQL `Analyze` jobs pass. A pull request to `main` also runs `Lint, typecheck, test, and build`.
+1. - [ ] **Unlock GitHub Actions.** No job has started since commit `7db991b` on December 11, for an account-level reason that only you can fix. Fix it in GitHub's own settings, then re-run the failed jobs on the newest commit of `main`. You should see `verify` and both CodeQL `Analyze` jobs pass. A pull request to `main` also runs `Lint, typecheck, test, and build`. CircleCI was connected to the repository on December 14 (pull request #41). Its configuration (`.circleci/config.yml`) is still CircleCI's starter: it prints a greeting and checks nothing of AgencyOS, so a green CircleCI result says nothing about the code yet.
 2. - [ ] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has now. The steps below can come before or after it.
    - [x] Pull request #40, the main readiness work: merged on December 14 (merge commit `cef92a2`).
    - [ ] The follow-up work on the branch `claude/loving-lamport-xa0t6b` ([After the merge](#after-the-merge)): it needs a pull request of its own, then a merge.
