@@ -27,7 +27,7 @@ const VariableNames = ({ names }: { names: string[] }) =>
   names.map((name, index) => (
     <span key={name}>
       {index > 0 ? ", " : null}
-      <code className="rounded bg-slate-100 px-1 text-slate-800">{name}</code>
+      <code className="break-all rounded bg-slate-100 px-1 text-slate-800">{name}</code>
     </span>
   ));
 
@@ -44,7 +44,7 @@ const ConnectionsPage = async () => {
 
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-10">
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
@@ -76,7 +76,7 @@ const ConnectionsPage = async () => {
         {services.map((service) => (
           <li
             key={service.id}
-            className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+            className="min-w-0 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>

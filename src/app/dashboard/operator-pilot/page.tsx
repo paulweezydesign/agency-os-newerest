@@ -32,7 +32,7 @@ const OperatorPilotPage = async () => {
           <h2 id="saved-leads" className="mb-3 text-xl font-semibold">Recent leads</h2>
           {leads.length === 0 ? <p>No saved leads.</p> : <ul className="space-y-3">
             {leads.map((lead) => <li key={lead.id}>
-              <Link className="font-medium underline underline-offset-4" href={`/dashboard/operator-pilot/${lead.id}`}>{lead.name}</Link>
+              <Link className="inline-block py-1 font-medium underline underline-offset-4 wrap-anywhere" href={`/dashboard/operator-pilot/${lead.id}`}>{lead.name}</Link>
               <span> · {lead.assessment ? `Score ${lead.assessment.score} · ${lead.assessment.route}` : "Unscored"}</span>
             </li>)}
           </ul>}

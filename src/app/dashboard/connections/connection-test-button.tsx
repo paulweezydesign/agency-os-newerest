@@ -73,12 +73,14 @@ export const ConnectionTestButton = ({
           <span className="sr-only"> to {label}</span>
         </span>
       </Button>
-      <p
-        role="status"
-        className={`text-sm ${outcome?.ok ? "text-teal-800" : "text-red-700"}`}
-      >
-        {outcome?.text}
+      <p role="status" className="text-sm text-teal-800">
+        {outcome?.ok ? outcome.text : null}
       </p>
+      {outcome && !outcome.ok ? (
+        <p role="alert" className="text-sm text-red-700">
+          {outcome.text}
+        </p>
+      ) : null}
     </div>
   );
 };
