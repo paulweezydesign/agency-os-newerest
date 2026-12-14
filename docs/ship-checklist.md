@@ -1,0 +1,155 @@
+# Ship checklist: the private beta
+
+Updated December 14, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
+
+Everything under "Where it stands" was checked on this branch, on a local machine. Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
+
+## What ships
+
+A private beta for one operator:
+
+- The owner signs in with GitHub. Only GitHub accounts on the allowlist get in.
+- Real Clients, Projects and Tasks, the approval queue and the audit log, stored in MongoDB.
+- Every outside service is off: no email, no payments, no Slack, no tracker sync, no AI model. A request that needs one is refused and says which variables are missing. Each service can be switched on later, one at a time ([Connecting outside services](integrations.md)).
+- Not included: client sign-in to the portal, public lead capture, live payments, automatic outbound messages, more than one tenant.
+
+## Where it stands
+
+| Gate | State | Evidence |
+| --- | --- | --- |
+| Sign-in | Done in the code | A production build offers GitHub only and refuses the seed passwords and a local demo session, even with the demo flag set. The allowlist is read again on every request, so a removed account is refused on its next request to a deployment built after the change. [Private-beta authentication](private-beta-auth.md) |
+| Who may call what | Done in the code | Every route, Server Action and page is listed with its rule and the test that pins it. The list fails when a new one appears without a rule. `npm run test:access` runs these tests alone. |
+| Outside services | Done in the code, with one fault being fixed | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, and the three webhook routes answered 503. The fault: agent chat without an AI key shows an empty reply instead of the refusal. It is being fixed on this branch. |
+| Production build | Done locally | `npm run prod:check` builds the committed code in production mode and checks it over HTTP: signed out, with three sessions it must refuse, signed in, and after a restart. [What it checks](../scripts/prod-check/README.md) |
+| Approval queue | Done locally | The browser smoke test denied a gate (nothing sent), had an approval refused while email is not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. [What it checks](../scripts/ui-check/smoke/README.md) |
+| Data safety | Tool and rehearsal done locally | A backup tool, a restore rehearsed into a second database with every kind of record the app stores, the smallest database role the app needs, and two scans of the whole history for secrets (none found). [Data safety](data-safety.md) |
+| Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
+| Audit trail | One gap being fixed | Tasks, approvals, the client pipeline and the agents' tools each write an audit entry. Creating a Client or a Project does not yet. It is being fixed on this branch. |
+| Keyboard, phone, focus and contrast | In progress on this branch | A browser check of 52 page states in both themes, at a desktop and a phone size ([what it checks](../scripts/ui-check/README.md)). The theme and the dashboard, Client and Project pages are fixed. The other pages and the final run are under way. |
+| Tests | Passing locally | Typecheck, lint and the full test suite pass on a clean checkout of each commit. GitHub Actions has not run since December 11 (see step 1 below). |
+
+## What only the owner can do, in order
+
+Each step says where the detail is. Tick a box only after its "you should see".
+
+### Land the code
+
+1. - [ ] **Unlock GitHub Actions.** No job has started since commit `7db991b` on December 11, for an account-level reason GitHub shows on each job. Fix it in GitHub's own settings, then re-run the failed jobs on pull request #40. You should see `verify`, `Lint, typecheck, test, and build` and both CodeQL `Analyze` jobs pass.
+2. - [ ] **Merge pull request #40.** A merge to `main` deploys to Production on Vercel, with the variables Production has now. The steps below can come before or after it.
+
+### Set up hosting
+
+3. - [ ] **Choose the one Vercel project that is the beta.** More than one Vercel project builds this repository on every push. In each of the others, disconnect the repository or delete the project. Each project has its own variables, its own URLs and its own copy of the allowlist.
+4. - [ ] **Turn on Deployment Protection** for that project, at least Standard Protection, so the generated URL of every older deployment is closed to the public. Older deployments keep the allowlist and the secrets they were built with ([Removing an account](private-beta-auth.md#removing-an-account)).
+5. - [ ] **Create the beta's own database and its user.** A database used for nothing else, and a user with `readWrite` on that database only ([The app's database user](data-safety.md#the-apps-database-user)). Turn on the database provider's own backups where they are offered ([If the database is on Atlas](data-safety.md#if-the-database-is-on-atlas)).
+6. - [ ] **Create the GitHub OAuth App** for the production address, with the callback `https://<production domain>/api/auth/callback/github` ([Operator sign-in](private-beta-auth.md#operator-sign-in)).
+7. - [ ] **Set the Production variables in Vercel**, and nothing else:
+   - `MONGODB_URI`: the connection string of the user from step 5. Paste it straight into Vercel, never into a chat or a ticket.
+   - `AUTH_SECRET`: a new random value of 32 characters or more.
+   - `AUTH_URL`: `https://<production domain>`.
+   - `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET`: from step 6.
+   - `AGENCYOS_GITHUB_ADMIN_IDS`: your own numeric GitHub account id.
+   - Leave every outside service's variables unset, and leave the variables in the ["must stay unset" table](data-safety.md#every-variable-the-app-reads) unset.
+8. - [ ] **Redeploy**, because a changed variable applies only to new deployments. You should see `curl -i https://<production domain>/api/health` answer `200` and `{"status":"ok"}` ([Health check](runbooks.md#health-check)).
+
+### Check the hosted site
+
+9. - [ ] **Do the ten-minute check below.**
+10. - [ ] **Point an uptime monitor at `/api/health`** ([Health check](runbooks.md#health-check), "From an uptime monitor").
+
+### Protect the data
+
+11. - [ ] **Take the first backup, encrypt it, and store it outside the database provider's account and outside Vercel** ([Take a backup](data-safety.md#take-a-backup), [Encrypt and store it](data-safety.md#encrypt-and-store-it)).
+12. - [ ] **Rehearse one restore** of that backup into a scratch database, and open records you know in the copy ([Get data back](data-safety.md#get-data-back)). Note how long it took.
+13. - [ ] **Decide the routine:** how often you back up (for example before every deployment and at least weekly), where the copies live, who holds the passphrase, and how long copies are kept.
+14. - [ ] **Rotate any secret that was ever pasted into a chat, ticket, email or screenshot**, then redeploy.
+
+### Record the release
+
+15. - [ ] **Fill in the release record** at the end of this document.
+
+## Ten-minute check on the hosted site
+
+Use the production address. A private browser window makes "signed out" certain.
+
+1. `curl -i https://<production domain>/api/health` answers `200` and `{"status":"ok"}`. The same output shows `x-frame-options: DENY`, `content-security-policy: frame-ancestors 'none'`, `x-content-type-options: nosniff`, `referrer-policy: strict-origin-when-cross-origin` and a `permissions-policy` line.
+2. `curl -i https://<production domain>/api/clients` answers `401`.
+3. Signed out, open `/dashboard`. You land on the sign-in page, still on the production address. It offers GitHub only: no email or password field.
+4. Sign in with your GitHub account. You land on the dashboard.
+5. In the browser's developer tools, the cookie `__Secure-authjs.session-token` is marked HttpOnly and Secure, with SameSite `Lax`.
+6. Create a Client with a contact email, a Project under it and a Task on the Project. Move the Task to "In progress". Reload: all of it is still there.
+7. Open `/dashboard/connections`. Every service reads "Not connected".
+8. On the Client's page, run the pipeline with a lead score of 70. Open the approval queue: one email is waiting. Press Approve: it is refused, the message names `RESEND_API_KEY`, and the email is still waiting. Press Deny: it is denied and nothing was sent.
+9. Switch the theme and reload. The choice is kept.
+10. Sign out. `/dashboard` sends you to sign-in again.
+11. Ask someone whose GitHub account is not on the allowlist to try to sign in, or use a second account of your own. GitHub sends them back to a page that says "Access Denied", and they get no further.
+12. In Vercel, open **Logs** for Production and filter by level Error. Nothing is there from these steps ([Hosted logs](runbooks.md#hosted-logs)).
+
+## Before each later release
+
+Run these on your own machine, with a local MongoDB named by `MONGODB_TEST_URI`. Each uses a database of its own and removes it afterwards.
+
+```bash
+npm run build
+```
+
+```bash
+npm run prod:check -- --out /tmp/prod-check
+```
+
+```bash
+npm run ui:check -- --out /tmp/ui-check
+```
+
+```bash
+npm run ui:smoke -- --out /tmp/smoke
+```
+
+The first is lint, the typecheck, the tests and the production build, as Vercel runs it. The others are described in [the production build check](../scripts/prod-check/README.md), [the interface check](../scripts/ui-check/README.md) and [the smoke test](../scripts/ui-check/smoke/README.md). Take a backup before you deploy.
+
+## If something goes wrong
+
+- The site is down or slow: [Health check](runbooks.md#health-check), then [Hosted logs](runbooks.md#hosted-logs).
+- A deployment made things worse: [Rolling back a deployment](runbooks.md#rolling-back-a-deployment). A rollback also brings back the variables that deployment was built with, the allowlist included.
+- Someone must lose access now: [Stopping access quickly](runbooks.md#stopping-access-quickly). Pausing the project is the only stop that needs no new deployment.
+- Data is wrong or missing: stop writing, then [Get data back](data-safety.md#get-data-back).
+- Afterwards: [After an incident](runbooks.md#after-an-incident).
+
+## Decisions waiting on the owner
+
+- **Client email in the beta.** As it ships, an approved client email is refused because Resend is not connected. If you want approved emails to go out, connect Resend first and alone ([Email: Resend](integrations.md#email-resend)). Each email still needs your approval.
+- **How long a sign-in lasts.** A session lasts 30 days, and a copy of its cookie can be renewed for as long as the account stays on the allowlist ([Removing an account](private-beta-auth.md#removing-an-account)). Shortening it is a small code change.
+- **A rate limit at Vercel's edge** for the sign-in paths. Not needed for sign-in itself, which takes no password; it only limits floods ([Sign-in endpoints](private-beta-auth.md#sign-in-endpoints-and-why-there-is-no-rate-limiter)).
+- **The Vercel plan.** On the Hobby plan runtime logs are kept for one hour and a rollback can only go to the deployment just before the current one ([Hosted logs](runbooks.md#hosted-logs)).
+
+## Known limits of this beta
+
+- **The audit log has no page.** What an operator, an agent or an approval did is stored in the `agentactionlogs` collection and can be read in the database. No screen lists it.
+- **Not tested with a screen reader or on a real phone.** The interface check measures contrast, focus, keyboard order, names and layout in a desktop browser at two sizes. It does not replace a person trying the pages.
+- **A failed form clears what was typed**, and most form errors read only "Invalid request".
+- **The client portal works only in local development.** No hosted account can have the Client role.
+- **On a local machine, open the app at `http://localhost:3000`, not at `127.0.0.1`.** The page guard's redirects go to `localhost`, where a session cookie set for `127.0.0.1` is not sent. Step 3 of the ten-minute check shows whether the hosted site keeps its own address.
+- Limits of the outside services, once one is switched on, are in [Real integrations: what is done and what is left](real-integrations-status.md) and [Webhook safety, known gaps](webhook-safety.md#known-gaps).
+
+## Later work
+
+- Ticket 35 (recognise a tracker's echo by version), one combined review of tickets 30 to 33, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
+- A page that lists the audit log.
+- A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
+- An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
+- Keeping what was typed when a form fails, and form errors that name the field.
+- Client sign-in for the portal, public lead capture, live payments, more than one tenant.
+
+## Release record
+
+Fill this in when the beta goes live, and again for each later release.
+
+| | |
+| --- | --- |
+| Date | |
+| Commit on `main` | |
+| Vercel deployment | |
+| Operator | |
+| Who can roll back | |
+| Backup id taken before the release | |
+| Ten-minute check done by | |
