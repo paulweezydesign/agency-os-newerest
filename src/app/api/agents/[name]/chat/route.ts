@@ -4,7 +4,10 @@ import { auth } from "@/auth";
 import { getProjectManagerAgent } from "@/lib/agents/get-project-manager-agent";
 import { getSpawnedTeammateAgent } from "@/lib/agents/get-spawned-teammate-agent";
 import { getTeammateAgent } from "@/lib/agents/get-teammate-agent";
-import { handleProjectManagerChat } from "@/lib/agents/project-manager-chat-api";
+import {
+  handleProjectManagerChat,
+  toAgentChatUnavailable,
+} from "@/lib/agents/project-manager-chat-api";
 import { isSeedTeammateRole } from "@/lib/agents/seed-roster";
 import { handleTeammateChat } from "@/lib/agents/teammate-chat-api";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
@@ -32,7 +35,7 @@ const respond = (
   return NextResponse.json(result.body, { status: result.status });
 };
 
-export const POST = async (request: Request, context: RouteContext) => {
+const answerChat = async (request: Request, context: RouteContext) => {
   const { name } = await context.params;
   const session = toAuthSession(await auth());
   const body: unknown = await request.json().catch(() => ({}));
@@ -97,4 +100,16 @@ export const POST = async (request: Request, context: RouteContext) => {
   }
 
   return NextResponse.json({ error: "Agent not found" }, { status: 404 });
+};
+
+export const POST = async (request: Request, context: RouteContext) => {
+  try {
+    return await answerChat(request, context);
+  } catch (error) {
+    const unavailable = toAgentChatUnavailable(error);
+    if (!unavailable) {
+      throw error;
+    }
+    return NextResponse.json(unavailable.body, { status: unavailable.status });
+  }
 };

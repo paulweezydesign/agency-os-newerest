@@ -3,6 +3,12 @@ import { RequestContext } from "@mastra/core/request-context";
 import { z } from "zod";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
+import {
+  chatFailed,
+  generateReply,
+  streamReply,
+  type ChatAgent,
+} from "./project-manager-chat-api";
 import type { SeedTeammateRole } from "./seed-roster";
 
 type ErrorBody = { error: string };
@@ -20,18 +26,9 @@ export type TeammateChatApiResult =
       body: TeammateChatSuccessBody;
       stream: ReadableStream<Uint8Array>;
     }
-  | { status: 400 | 401 | 403; body: ErrorBody; stream?: undefined };
+  | { status: 400 | 401 | 403 | 502; body: ErrorBody; stream?: undefined };
 
-export type TeammateChatAgent = {
-  generate: (
-    message: string,
-    options: { requestContext: RequestContext },
-  ) => Promise<{ text: string }>;
-  stream: (
-    message: string,
-    options: { requestContext: RequestContext },
-  ) => Promise<{ textStream: AsyncIterable<string> }>;
-};
+export type TeammateChatAgent = ChatAgent;
 
 const chatBodySchema = z.object({
   message: z.string().trim().min(1, "message is required"),
@@ -66,24 +63,6 @@ const requireOperator = (session: AuthSession) => {
   }
 };
 
-const textStreamToReadable = (
-  textStream: AsyncIterable<string>,
-): ReadableStream<Uint8Array> => {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start: async (controller) => {
-      try {
-        for await (const chunk of textStream) {
-          controller.enqueue(encoder.encode(chunk));
-        }
-        controller.close();
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-  });
-};
-
 export const handleTeammateChat = async ({
   session,
   body,
@@ -114,9 +93,15 @@ export const handleTeammateChat = async ({
   requestContext.set("correlationId", correlationId);
 
   if (parsed.data.stream) {
-    const streamed = await agent.stream(parsed.data.message, {
+    const replyStream = await streamReply(
+      agent,
+      parsed.data.message,
       requestContext,
-    });
+      agentName,
+    );
+    if (!replyStream) {
+      return chatFailed();
+    }
     return {
       status: 200,
       body: {
@@ -124,18 +109,24 @@ export const handleTeammateChat = async ({
         agentName,
         correlationId,
       },
-      stream: textStreamToReadable(streamed.textStream),
+      stream: replyStream,
     };
   }
 
-  const generated = await agent.generate(parsed.data.message, {
+  const reply = await generateReply(
+    agent,
+    parsed.data.message,
     requestContext,
-  });
+    agentName,
+  );
+  if (reply === null) {
+    return chatFailed();
+  }
 
   return {
     status: 200,
     body: {
-      message: generated.text,
+      message: reply,
       agentName,
       correlationId,
     },

@@ -3,6 +3,12 @@ import { RequestContext } from "@mastra/core/request-context";
 import { z } from "zod";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
+import { IntegrationNotConfiguredError } from "@/lib/integrations/errors";
+import {
+  notConfiguredError,
+  readIntegration,
+  type EnvSource,
+} from "@/lib/integrations/registry";
 import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
 
 type ErrorBody = { error: string };
@@ -16,9 +22,15 @@ export type ChatSuccessBody = {
 export type ApiResult<T> =
   | { status: 200; body: T; stream?: undefined }
   | { status: 200; body: ChatSuccessBody; stream: ReadableStream<Uint8Array> }
-  | { status: 400 | 401 | 403; body: ErrorBody; stream?: undefined };
+  | { status: 400 | 401 | 403 | 502; body: ErrorBody; stream?: undefined };
 
-export type ProjectManagerChatAgent = {
+/** What agent.stream() resolves to. Mastra ends textStream normally when the model call fails and keeps the failure on `error`. */
+export type ChatStreamOutput = {
+  textStream: AsyncIterable<string>;
+  error?: Error;
+};
+
+export type ChatAgent = {
   generate: (
     message: string,
     options: { requestContext: RequestContext },
@@ -26,7 +38,141 @@ export type ProjectManagerChatAgent = {
   stream: (
     message: string,
     options: { requestContext: RequestContext },
-  ) => Promise<{ textStream: AsyncIterable<string> }>;
+  ) => Promise<ChatStreamOutput>;
+};
+
+export type ProjectManagerChatAgent = ChatAgent;
+
+export class AgentChatUnavailable extends Error {
+  override name = "AgentChatUnavailable";
+}
+
+/** Every chat agent factory calls this first, so nothing is built or read while chat cannot run. */
+export const requireAgentChatModel = (env: EnvSource = process.env): void => {
+  if (!readIntegration("openai", env).configured) {
+    throw notConfiguredError("openai", env);
+  }
+  // Mastra's model router and the AI SDK's OpenAI provider send every chat request, with the key, to OPENAI_BASE_URL when it is set.
+  if (env.OPENAI_BASE_URL?.trim() || process.env.OPENAI_BASE_URL?.trim()) {
+    throw new AgentChatUnavailable(
+      "Custom OpenAI endpoints are not supported for agent chat: OPENAI_BASE_URL would send chat requests and the OpenAI key to another host. Remove it from the server environment.",
+    );
+  }
+};
+
+export const toAgentChatUnavailable = (
+  error: unknown,
+): { status: 503; body: ErrorBody } | null =>
+  error instanceof IntegrationNotConfiguredError ||
+  error instanceof AgentChatUnavailable
+    ? { status: 503, body: { error: error.message } }
+    : null;
+
+export const AGENT_CHAT_FAILED_MESSAGE =
+  "The AI model did not answer. Try again; if it keeps failing, check the server log.";
+
+export const chatFailed = (): { status: 502; body: ErrorBody } => ({
+  status: 502,
+  body: { error: AGENT_CHAT_FAILED_MESSAGE },
+});
+
+// The class name only: a provider's error message can carry a host, a key fragment or the prompt.
+const CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,59}$/;
+
+const reportChatFailure = (agentName: string, error: unknown): void => {
+  const kind =
+    error instanceof Error && CLASS_NAME.test(error.name)
+      ? error.name
+      : "unknown error";
+  console.error(`[agents] ${agentName} chat failed: ${kind}`);
+};
+
+/** The reply text, or null when the model call failed (already logged). */
+export const generateReply = async (
+  agent: ChatAgent,
+  message: string,
+  requestContext: RequestContext,
+  agentName: string,
+): Promise<string | null> => {
+  try {
+    const generated = await agent.generate(message, { requestContext });
+    return generated.text;
+  } catch (error) {
+    reportChatFailure(agentName, error);
+    return null;
+  }
+};
+
+/**
+ * Waits for the first piece of text, so a model call that fails before any
+ * text arrives becomes an error status instead of an empty 200. A failure
+ * after that errors the stream, so the reader rejects. Returns null when the
+ * model call failed (already logged).
+ */
+export const streamReply = async (
+  agent: ChatAgent,
+  message: string,
+  requestContext: RequestContext,
+  agentName: string,
+): Promise<ReadableStream<Uint8Array> | null> => {
+  let output: ChatStreamOutput;
+  let iterator: AsyncIterator<string>;
+  try {
+    output = await agent.stream(message, { requestContext });
+    iterator = output.textStream[Symbol.asyncIterator]();
+  } catch (error) {
+    reportChatFailure(agentName, error);
+    return null;
+  }
+
+  const nextText = async (): Promise<string | null> => {
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) {
+        if (output.error) {
+          throw output.error;
+        }
+        return null;
+      }
+      if (step.value) {
+        return step.value;
+      }
+    }
+  };
+
+  let pending: string | null;
+  try {
+    pending = await nextText();
+  } catch (error) {
+    reportChatFailure(agentName, error);
+    return null;
+  }
+
+  let ended = pending === null;
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      if (pending === null && !ended) {
+        try {
+          pending = await nextText();
+        } catch (error) {
+          reportChatFailure(agentName, error);
+          controller.error(new Error(AGENT_CHAT_FAILED_MESSAGE));
+          return;
+        }
+        ended = pending === null;
+      }
+      if (pending === null) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(pending));
+      pending = null;
+    },
+    cancel: async () => {
+      await iterator.return?.();
+    },
+  });
 };
 
 const chatBodySchema = z.object({
@@ -77,24 +223,6 @@ const buildRequestContext = (tenantId: string, correlationId: string) => {
   return requestContext;
 };
 
-const textStreamToReadable = (
-  textStream: AsyncIterable<string>,
-): ReadableStream<Uint8Array> => {
-  const encoder = new TextEncoder();
-  return new ReadableStream<Uint8Array>({
-    start: async (controller) => {
-      try {
-        for await (const chunk of textStream) {
-          controller.enqueue(encoder.encode(chunk));
-        }
-        controller.close();
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-  });
-};
-
 export const handleProjectManagerChat = async ({
   session,
   body,
@@ -124,7 +252,15 @@ export const handleProjectManagerChat = async ({
   const { message, stream } = parsed.data;
 
   if (stream) {
-    const agentStream = await agent.stream(message, { requestContext });
+    const replyStream = await streamReply(
+      agent,
+      message,
+      requestContext,
+      PROJECT_MANAGER_AGENT_NAME,
+    );
+    if (!replyStream) {
+      return chatFailed();
+    }
     return {
       status: 200,
       body: {
@@ -132,15 +268,23 @@ export const handleProjectManagerChat = async ({
         agentName: PROJECT_MANAGER_AGENT_NAME,
         correlationId,
       },
-      stream: textStreamToReadable(agentStream.textStream),
+      stream: replyStream,
     };
   }
 
-  const generated = await agent.generate(message, { requestContext });
+  const reply = await generateReply(
+    agent,
+    message,
+    requestContext,
+    PROJECT_MANAGER_AGENT_NAME,
+  );
+  if (reply === null) {
+    return chatFailed();
+  }
   return {
     status: 200,
     body: {
-      message: generated.text,
+      message: reply,
       agentName: PROJECT_MANAGER_AGENT_NAME,
       correlationId,
     },
