@@ -38,3 +38,5 @@ next-env.d.ts
 .worktrees/
 
 /.scratch/demo-evidence/
+/.scratch/ui-check/
+/.scratch/backups/
