@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI check self-test</title>
+<style>
+  body { margin: 16px; min-height: calc(100vh - 32px); display: flex; flex-direction: column; background: #ffffff; color: #111111; font: 16px/1.5 sans-serif; }
+  main { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+  button, input, a, [onclick] { min-width: 44px; min-height: 32px; }
+  :focus-visible { outline: 3px solid #a30060; outline-offset: 2px; }
+  #low-contrast { color: #bbbbbb; }
+  #no-focus-style:focus-visible { outline: none; }
+  #faint-focus:focus-visible { outline-color: #eeeeee; }
+  #wide { width: 600px; background: #dddddd; }
+  #tiny { min-width: 0; min-height: 0; width: 12px; height: 12px; padding: 0; border: 0; background: #111111; }
+  #covered { margin-top: auto; align-self: flex-end; }
+  #badge { position: fixed; right: 8px; bottom: 8px; padding: 12px 16px; background: #111111; color: #ffffff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>UI check self-test</h1>
+  <h3 id="skipped-heading">A heading that skips h2</h3>
+  <p id="low-contrast">Low-contrast text</p>
+  <input id="unlabelled" type="text">
+  <button id="unnamed" type="button"></button>
+  <div id="unreachable" onclick="void 0">A clickable block Tab cannot reach</div>
+  <div id="react-unreachable">A block with a React click handler</div>
+  <button id="no-focus-style" type="button">Focus style removed</button>
+  <button id="faint-focus" type="button">Faint focus style</button>
+  <button id="good" type="button">A sound control</button>
+  <label>A labelled field <input id="labelled" type="text"></label>
+  <div id="wide">A block 600 px wide</div>
+  <button id="tiny" type="button" aria-label="Tiny target"></button>
+  <p>A sentence with <a id="in-sentence" href="#in-sentence">a link</a> inside it.</p>
+  <div><a id="alone" href="#alone">A link on its own line</a></div>
+  <a id="covered" href="#covered">Link under the fixed badge</a>
+</main>
+<div id="badge">Fixed badge</div>
+<script>
+  // What React leaves on an element that has an onClick prop.
+  document.getElementById("react-unreachable").__reactProps$selftest = { onClick() {} };
+  console.error("self-test console error");
+</script>
+</body>
+</html>
