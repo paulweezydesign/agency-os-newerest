@@ -117,6 +117,8 @@ What AgencyOS writes there. All of it goes to the error output, so Vercel files 
 | `[linear-sync]`, `[monday-sync]` | A sync log entry could not be recorded |
 | `[slack-notifier]` | The record of a Slack notice could not be written |
 | `[operator-pilot]` | An operator pilot failure ([operator pilot](operator-pilot.md)) |
+| `[audit]` | A Client or Project write whose audit entry could not be written. The line names the action, the record and the correlation id, and ends `undone` or `kept`, then the error class. `undone`: nothing was saved and the operator was told so; they can try again. `kept`: the record exists without its entry, because taking it back failed too; check the record before the operator repeats the action |
+| `[agents]` | A model call for agent chat failed. Agent name and error class only. Mastra writes its own line for the same failure, with the provider's whole error ([Connecting outside services](integrations.md), OpenAI) |
 | `[auth][error]`, `[auth][warn]` | Written by Auth.js itself, for example `JWTSessionError` when a session cookie cannot be read. After an error it writes the error's message and stack on the lines that follow |
 
 For a database failure the AgencyOS lines hold the error's class, not its message. Vercel marks every request answered with a 5xx status as an error, whether or not a line was written for it.

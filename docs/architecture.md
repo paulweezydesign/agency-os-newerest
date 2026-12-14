@@ -18,6 +18,15 @@ Design reviews, change requests, UAT checklists, Deposit requests, the webhook e
 
 In-memory repositories (`createInMemory*`) exist only as test doubles beside their ports. `src/lib/integrations/no-stand-ins.test.ts` fails the build if code that ships in the app imports a `*.fake.ts` module or a `testing/` directory, or uses an in-memory factory (ADR-0010).
 
+## Audit trail
+
+What a person or an agent did is recorded in `AgentActionLog` (collection `agentactionlogs`). An entry holds the tenant, who acted, the action's name, its validated input, its result, a correlation id, and the Client, Project or Task it concerns.
+
+- **An operator's writes.** Creating or changing a Task, creating a Client or a Project, recording spend and binding a repository each leave exactly one entry, written by the service after the record (`tasks.create`, `tasks.update`, `clients.create`, `projects.create`, `projects.recordSpend`, `projects.bindGithubRepo`). An operator's run of the client pipeline leaves one `clientPipeline.run` entry. "Who acted" is the operator's role (`admin` or `agent-operator`), not the person. The correlation id is the request's `x-correlation-id`, or a new one.
+- **Agents, gates and workflows.** Each agent tool writes its own entry, a policy gate writes one when it is requested and one when it is decided (`policyGates.*`), and the client pipeline workflow writes one per checkpoint (`clientPipeline.workflow.*`).
+- **When the entry cannot be written.** A Client or Project write is taken back: a new record is deleted, and spend or a repository binding is put back before any Budget alert is raised. The operator is told nothing was saved (HTTP 503), so a retry makes exactly one record. A pipeline run cannot be taken back; it is reported as saved without its entry. A service built without an audit log refuses a write that names who acted in the same way, rather than logging to memory ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)).
+- **What leaves no entry.** A caller who is refused writes nothing, the entry included. System writes that name no actor leave none: the local seeds, and the Deposit credit that Stripe's webhook applies (`.scratch/private-beta/issues/08-a-deposit-credited-by-stripe-leaves-no-audit-entry.md`). A change that a tracker's webhook applies to a Task is in the sync logs instead.
+
 ## Outside services
 
 Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa and the OpenAI embeddings each have a small HTTP adapter written on `fetch` through `integrationRequest` (`src/lib/integrations/http.ts`), which applies the timeout and retry rules of ADR-0007 and scrubs credentials from errors. No vendor SDKs. Agent chat, agent runs and draft suggestions reach OpenAI through Mastra. `src/lib/integrations/registry.ts` owns the variable names of every service.

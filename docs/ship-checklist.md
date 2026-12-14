@@ -19,12 +19,12 @@ A private beta for one operator:
 | --- | --- | --- |
 | Sign-in | Done in the code | A production build offers GitHub only and refuses the seed passwords and a local demo session, even with the demo flag set. The allowlist is read again on every request, so a removed account is refused on its next request to a deployment built after the change. [Private-beta authentication](private-beta-auth.md) |
 | Who may call what | Done in the code | Every route, Server Action and page is listed with its rule and the test that pins it. The list fails when a new one appears without a rule. `npm run test:access` runs these tests alone. |
-| Outside services | Done in the code, with one fault being fixed | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, and the three webhook routes answered 503. The fault: agent chat without an AI key shows an empty reply instead of the refusal. It is being fixed on this branch. |
+| Outside services | Done in the code | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, the three webhook routes answered 503, and agent chat and the knowledge base refused at once with the same message. |
 | Production build | Done locally | `npm run prod:check` builds the committed code in production mode and checks it over HTTP: signed out, with three sessions it must refuse, signed in, and after a restart. [What it checks](../scripts/prod-check/README.md) |
 | Approval queue | Done locally | The browser smoke test denied a gate (nothing sent), had an approval refused while email is not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. [What it checks](../scripts/ui-check/smoke/README.md) |
-| Data safety | Tool and rehearsal done locally | A backup tool, a restore rehearsed into a second database with every kind of record the app stores, the smallest database role the app needs, and two scans of the whole history for secrets (none found). [Data safety](data-safety.md) |
+| Data safety | Tool, rehearsal and role check done locally | A backup tool, a restore rehearsed into a second database with every kind of record the app stores, and two scans of the whole history for secrets (none found). The smallest database roles were proven on a local MongoDB with access control on: `npm run check:db-roles` runs the app, the operator pilot and the backup tool as restricted users and checks that each is refused everything else. [Data safety](data-safety.md) |
 | Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
-| Audit trail | One gap being fixed | Tasks, approvals, the client pipeline and the agents' tools each write an audit entry. Creating a Client or a Project does not yet. It is being fixed on this branch. |
+| Audit trail | Done in the code | Tasks, Clients, Projects, approvals, the client pipeline and the agents' tools each write an audit entry. If the entry for a Client or Project write cannot be written, the write is taken back and the operator is told nothing was saved. The browser smoke test creates a Project and finds its entry. [Audit trail](architecture.md#audit-trail) |
 | Keyboard, phone, focus and contrast | In progress on this branch | A browser check of 52 page states in both themes, at a desktop and a phone size ([what it checks](../scripts/ui-check/README.md)). The theme and the dashboard, Client and Project pages are fixed. The other pages and the final run are under way. |
 | Tests | Passing locally | Typecheck, lint and the full test suite pass on a clean checkout of each commit. GitHub Actions has not run since December 11 (see step 1 below). |
 
@@ -107,6 +107,12 @@ npm run ui:smoke -- --out /tmp/smoke
 ```
 
 The first is lint, the typecheck, the tests and the production build, as Vercel runs it. The others are described in [the production build check](../scripts/prod-check/README.md), [the interface check](../scripts/ui-check/README.md) and [the smoke test](../scripts/ui-check/smoke/README.md). Take a backup before you deploy.
+
+After a change to how the app talks to MongoDB (a new collection, a new kind of query, a new index), also run the role check, which needs a MongoDB 8.0 `mongod` binary instead of `MONGODB_TEST_URI` ([Prove the role](data-safety.md#prove-the-role)):
+
+```bash
+npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-check
+```
 
 ## If something goes wrong
 
