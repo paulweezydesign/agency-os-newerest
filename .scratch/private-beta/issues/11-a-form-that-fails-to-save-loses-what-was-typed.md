@@ -45,3 +45,7 @@ Create client and Create project redirect or clear on success, which stays as is
 - Error text that names the field instead of "Invalid request" (`docs/ship-checklist.md:130`); separate item.
 - An `error.tsx` for the dashboard so a thrown action shows an AgencyOS page; separate item. Even with one, a thrown action loses the form.
 - The local demo sign-in form (`src/app/signin/page.tsx:38-71`) redirects on a wrong password and loses the email; it is off in the beta.
+
+## Comments
+
+- December 14, after this ticket was written: the Record spend and Bind GitHub actions now also return `invalid: true` when the value itself was refused (`src/app/dashboard/projects/[projectId]/actions.ts`), and their forms mark the field invalid only then. The design review form on the Project page now keeps what was typed and names a dropped connection or an error page (`create-design-review-form.tsx`). Neither changes the fault above: the other forms still lose what was typed.

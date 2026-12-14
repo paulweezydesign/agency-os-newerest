@@ -10,7 +10,9 @@ The readiness work checked the app in a browser, on a production build, against 
 
 ## How the tickets were written
 
-One agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
+For tickets 01 to 14, one agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. Tickets 15 and 16 came later, from the independent checks of the audit fix and the agent chat fix; they say so, and were not re-checked by a second agent. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
+
+Ticket 13 is resolved. The rest are open.
 
 ## Reading a ticket
 
