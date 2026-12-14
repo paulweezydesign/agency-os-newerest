@@ -39,7 +39,15 @@ jobs:
       - image: cimg/node:22.24
       # The agent-run repository's transaction tests need a replica set:
       # https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set-for-testing/
-      - image: mongo:8.0.40
+      #
+      # MongoDB 7.0, not 8.0 as in verify.yml: CircleCI's Docker hosts run a
+      # Linux kernel between 6.19 and 7.0.13, and every MongoDB 8.0 release
+      # either refuses to start there ("Linux kernel versions 6.19.0 through
+      # 7.0.13 have a known incompatibility") or crashes. 7.0 is supported on
+      # every kernel. Move back to 8.0 once CircleCI's kernel is 7.0.14+.
+      # https://jira.mongodb.org/browse/SERVER-121912
+      # https://jira.mongodb.org/browse/SERVER-125742
+      - image: mongo:7.0.50
         command: ["--replSet", "rs0", "--bind_ip_all"]
     steps:
       - checkout
@@ -51,7 +59,7 @@ jobs:
           name: npm run typecheck
           command: npm run typecheck
       - run:
-          name: Initiate MongoDB 8.0 as a single-member replica set
+          name: Initiate MongoDB as a single-member replica set
           # The service container has no shell access from here, so this uses
           # the mongodb driver that npm ci installed (a mongoose dependency).
           command: |
