@@ -42,28 +42,14 @@ needs no app and no database. The smoke test is the browser test of the
 
 ## Result
 
-From the last full run, December 14, 17:27 to 17:33 UTC, on commit `b147bdd`
-with the uncommitted beta additions (the audit log page, the error pages, and
-the failure messages of the design review form and both chats), Chromium
-158.0.8127.88.
+From the last full run, December 14, 18:00 to 18:06 UTC, on commit `129fa4a`,
+Chromium 158.0.8127.88. A second whole run right after it (18:06 to 18:11 UTC)
+gave the same result.
 
 - 63 page states x 2 themes x 2 sizes = 252 page checks. Every state opened.
 - No axe violation at level A or AA, no best-practice finding, no sideways
   overflow at 1280, 390 or 320 px, no small tap target, no console error, no
   failed or outside request.
-- One finding, a request left open: on `project-empty` the check saw a
-  request for the previous state's Client page (`/dashboard/clients/<id>?_rsc=…`)
-  still open after 15 seconds while the Project page opened. It is counted
-  once in each of that state's four page checks. It is not a request of the
-  Project page, and nothing tonight changed the Client page. It appeared in
-  all three whole runs, and in three of four runs cut off after
-  `project-empty` that kept the four new chat states before it (the fourth
-  logged every request, which changes the timing). It appeared in none when
-  those chat states were left out or replaced by plain visits of the same
-  pages, nor when only the chat states and `project-empty` were run. It looks like a
-  request of the page being left that `next dev` starts while the next page
-  is compiled, and that the browser never reports as ended; the check counts
-  it against the new page. It is not a WCAG, keyboard or layout problem.
 - Keyboard: 3,900 Tab stops. None unreachable, unnamed, stuck or under the
   theme button. The faintest focus indicator measured 5.04:1 in dark and
   7.22:1 in light.
@@ -83,7 +69,7 @@ the failure messages of the design review form and both chats), Chromium
 | Audit log | audit-log-empty, audit-log, audit-log-older, audit-log-details-open, audit-log-filtered, audit-log-no-match | 0 | 0 | 0 | 0 |
 | Clients list | clients-empty, clients-form-error, clients-list | 0 | 0 | 0 | 0 |
 | Client page | client-new, client, client-pipeline-run, client-form-errors, client-dry-run, client-dry-run-no-contact, client-dry-run-paused, client-dry-run-completed | 0 | 0 | 0 | 0 |
-| Project page | project-empty, project, project-form-errors, project-figma-refused, project-design-review-unreachable, project-sow-queued, project-sow-refused | 1 | 1 | 1 | 1 |
+| Project page | project-empty, project, project-form-errors, project-figma-refused, project-design-review-unreachable, project-sow-queued, project-sow-refused | 0 | 0 | 0 | 0 |
 | Approval queue (policy gates) | gates-empty, gates-form-error, gates-pending, gates-denied, gates-approval-refused, gates-dry-run-approved | 0 | 0 | 0 | 0 |
 | Connections | connections | 0 | 0 | 0 | 0 |
 | Agents | agents, agent, agent-chat-failed, agent-chat-cut-off, agent-chat-empty-reply | 0 | 0 | 0 | 0 |
@@ -123,8 +109,8 @@ their own with the dashboard and the Project form states (68 page checks,
 
 ### Smoke test
 
-On the same tree, right after the whole run: 42 checks, 0 failed. The app's server tried no request to a
-host other than loopback.
+December 14, 17:57 UTC, on the code of commit `b2e8c5f`: 42 checks, 0 failed.
+The app's server tried no request to a host other than loopback.
 
 ### The error pages
 
@@ -194,6 +180,21 @@ In the beta additions (commit `34ab8aa`):
   their value was refused. "Nothing was saved because the audit log could
   not be written" is still tied to the field and announced, but no longer
   marks the field invalid.
+
+In the check itself (commit `b2e8c5f`), after the whole runs with the beta
+additions showed them:
+
+- Every whole run counted one request "still open after 15 seconds" against
+  the `project-empty` state. The request was not that page's: the page being
+  left sent it while the next page was loading, and the browser ended it
+  without reporting it. The check now ignores what the page being left sends
+  from the moment the next document is requested (`checks/console.mjs`, with
+  unit tests). Three whole runs since have no such finding.
+- One whole run could not open `portal-empty`: two first visits to the client
+  portal at the same moment both tried to create the example Client, and the
+  page crashed on the second. The app's helper now returns the Client the
+  other visit created (`src/lib/portal/ensure-seed-client.ts`). This path
+  exists only in local development.
 
 ## Exceptions
 
