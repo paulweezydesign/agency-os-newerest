@@ -13,7 +13,7 @@ const PortalLayout = ({ children }: { children: ReactNode }) => (
           <p className="text-sm text-slate-600">Client portal</p>
         </div>
         <nav className="flex items-center gap-4 text-sm">
-          <Link href="/portal" className="text-teal-800 hover:underline">
+          <Link href="/portal" className="inline-block py-1 text-teal-800 hover:underline">
             Projects
           </Link>
           <form

@@ -42,15 +42,16 @@ const PortalHomePage = async () => {
       ) : (
         <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
           {result.body.map((project) => (
-            <li key={project.id} className="px-5 py-4">
+            <li key={project.id} className="px-5 pb-4 pt-3">
               <Link
                 href={`/portal/projects/${project.id}`}
-                className="font-medium text-teal-800 hover:underline"
+                className="inline-block py-1 font-medium text-teal-800 wrap-anywhere hover:underline"
               >
                 {project.name}
               </Link>
-              <p className="mt-1 text-sm text-slate-600">
-                Timeline {project.timelineStart} → {project.timelineEnd} · Budget{" "}
+              <p className="text-sm text-slate-600">
+                Timeline {project.timelineStart} <span aria-hidden="true">→</span>
+                <span className="sr-only">to</span> {project.timelineEnd} · Budget{" "}
                 {project.budget} · Spend {project.spend}
               </p>
             </li>

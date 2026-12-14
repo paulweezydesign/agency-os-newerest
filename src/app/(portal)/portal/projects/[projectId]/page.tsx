@@ -57,10 +57,10 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-8 px-6 py-10">
       <div>
-        <Link href="/portal" className="text-sm text-teal-800 hover:underline">
-          ← All projects
+        <Link href="/portal" className="inline-block py-1 text-sm text-teal-800 hover:underline">
+          <span aria-hidden="true">←</span> All projects
         </Link>
-        <h1 className="mt-3 text-3xl font-semibold text-slate-900">
+        <h1 className="mt-2 text-3xl font-semibold text-slate-900 wrap-anywhere">
           {project.name}
         </h1>
         <p className="mt-2 text-slate-600">
@@ -68,26 +68,27 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
         </p>
       </div>
 
-      <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-3">
+      <dl className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-3">
         <div>
-          <p className="text-xs uppercase tracking-wide text-slate-500">
+          <dt className="text-xs uppercase tracking-wide text-slate-500">
             Timeline
-          </p>
-          <p className="mt-1 font-medium">
-            {project.timelineStart} → {project.timelineEnd}
-          </p>
+          </dt>
+          <dd className="mt-1 font-medium">
+            {project.timelineStart} <span aria-hidden="true">→</span>
+            <span className="sr-only">to</span> {project.timelineEnd}
+          </dd>
         </div>
         <div>
-          <p className="text-xs uppercase tracking-wide text-slate-500">
+          <dt className="text-xs uppercase tracking-wide text-slate-500">
             Budget
-          </p>
-          <p className="mt-1 font-medium">{project.budget}</p>
+          </dt>
+          <dd className="mt-1 font-medium">{project.budget}</dd>
         </div>
         <div>
-          <p className="text-xs uppercase tracking-wide text-slate-500">Spend</p>
-          <p className="mt-1 font-medium">{project.spend}</p>
+          <dt className="text-xs uppercase tracking-wide text-slate-500">Spend</dt>
+          <dd className="mt-1 font-medium">{project.spend}</dd>
         </div>
-      </section>
+      </dl>
 
       <PortalDeposits requests={depositRequests} now={new Date()} />
 
@@ -99,22 +100,27 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
           <ul className="mt-4 divide-y divide-slate-100">
             {designReviews.map((review) => (
               <li key={review.id} className="py-3">
-                <p className="font-medium text-slate-900">
+                <h3
+                  id={`design-review-${review.id}`}
+                  tabIndex={-1}
+                  className="font-medium text-slate-900 wrap-anywhere"
+                >
                   {review.title}{" "}
                   <span className="text-xs uppercase text-slate-500">
                     {review.status}
                   </span>
-                </p>
+                </h3>
                 <a
                   href={review.assetUrl}
-                  className="text-sm text-teal-800 hover:underline"
+                  className="inline-block py-1 text-sm text-teal-800 hover:underline"
                   target="_blank"
                   rel="noreferrer"
                 >
                   Open asset
+                  <span className="sr-only">: {review.title} (opens in a new tab)</span>
                 </a>
                 {review.figmaUrl ? (
-                  <p className="mt-1 text-sm">
+                  <p className="mt-1 text-sm wrap-anywhere">
                     Figma:{" "}
                     <a
                       href={review.figmaUrl}
@@ -123,11 +129,12 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
                       rel="noreferrer"
                     >
                       {review.figmaFileName ?? "Open in Figma"}
+                      <span className="sr-only">: {review.title} (opens in a new tab)</span>
                     </a>
                   </p>
                 ) : null}
                 {review.annotation ? (
-                  <p className="mt-1 text-sm text-slate-600">
+                  <p className="mt-1 text-sm text-slate-600 wrap-anywhere">
                     Annotation: {review.annotation}
                   </p>
                 ) : null}
@@ -135,6 +142,8 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
                   <DesignReviewActions
                     projectId={projectId}
                     reviewId={review.id}
+                    reviewTitle={review.title}
+                    afterDecisionFocusId={`design-review-${review.id}`}
                   />
                 ) : null}
               </li>
@@ -153,13 +162,13 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
           <ul className="mt-4 divide-y divide-slate-100">
             {artifacts.map((artifact) => (
               <li key={artifact.id} className="py-3">
-                <p className="font-medium text-slate-900">
+                <h3 className="font-medium text-slate-900 wrap-anywhere">
                   {artifact.title}{" "}
                   <span className="text-xs uppercase text-slate-500">
                     {artifact.kind}
                   </span>
-                </p>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">
+                </h3>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600 wrap-anywhere">
                   {artifact.body}
                 </p>
               </li>
