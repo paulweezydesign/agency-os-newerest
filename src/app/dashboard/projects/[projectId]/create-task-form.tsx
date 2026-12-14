@@ -2,15 +2,16 @@
 
 import { useActionState, useEffect, useId, useRef } from "react";
 import { createTaskAction, type TaskActionState } from "./actions";
+import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/kept-values";
 
-const initialState: TaskActionState = {};
+const initialState: WithKeptValues<TaskActionState> = {};
 
 type CreateTaskFormProps = {
   projectId: string;
 };
 
 export const CreateTaskForm = ({ projectId }: CreateTaskFormProps) => {
-  const action = createTaskAction.bind(null, projectId);
+  const action = keepValuesOnError(createTaskAction.bind(null, projectId));
   const [state, formAction, pending] = useActionState(action, initialState);
   const errorId = useId();
   const submitRef = useRef<HTMLButtonElement>(null);
@@ -29,6 +30,7 @@ export const CreateTaskForm = ({ projectId }: CreateTaskFormProps) => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="title"
+          defaultValue={keptValue(state, "title")}
           required
         />
       </label>
@@ -37,6 +39,7 @@ export const CreateTaskForm = ({ projectId }: CreateTaskFormProps) => {
         <textarea
           className="rounded-md border border-slate-300 px-3 py-2"
           name="description"
+          defaultValue={keptValue(state, "description")}
           rows={2}
         />
       </label>
@@ -45,6 +48,7 @@ export const CreateTaskForm = ({ projectId }: CreateTaskFormProps) => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="assignee"
+          defaultValue={keptValue(state, "assignee")}
           placeholder="optional@agency.test"
         />
       </label>

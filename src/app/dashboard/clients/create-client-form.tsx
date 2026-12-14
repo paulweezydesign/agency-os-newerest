@@ -5,14 +5,13 @@ import {
   createClientAction,
   type CreateClientActionState,
 } from "./actions";
+import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/kept-values";
 
-const initialState: CreateClientActionState = {};
+const initialState: WithKeptValues<CreateClientActionState> = {};
+const action = keepValuesOnError(createClientAction);
 
 export const CreateClientForm = () => {
-  const [state, formAction, pending] = useActionState(
-    createClientAction,
-    initialState,
-  );
+  const [state, formAction, pending] = useActionState(action, initialState);
   const errorId = useId();
   const submitRef = useRef<HTMLButtonElement>(null);
 
@@ -33,6 +32,7 @@ export const CreateClientForm = () => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="name"
+          defaultValue={keptValue(state, "name")}
           type="text"
           placeholder="Acme Co"
           required
@@ -44,6 +44,7 @@ export const CreateClientForm = () => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="contactEmail"
+          defaultValue={keptValue(state, "contactEmail")}
           type="email"
           placeholder="lead@example.com"
           disabled={pending}
