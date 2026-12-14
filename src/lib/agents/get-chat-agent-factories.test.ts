@@ -74,4 +74,13 @@ describe.each(factories)("building %s", (_label, build) => {
   it("builds the agent once OpenAI is connected", async () => {
     await expect(build(CONNECTED)).resolves.toBeTruthy();
   });
+
+  it("still refuses after an agent was built while OpenAI was connected", async () => {
+    await build(CONNECTED);
+
+    await expect(build({})).rejects.toBeInstanceOf(IntegrationNotConfiguredError);
+    await expect(
+      build({ ...CONNECTED, OPENAI_BASE_URL: "https://proxy.example.invalid/v1" }),
+    ).rejects.toThrow("OPENAI_BASE_URL");
+  });
 });
