@@ -13,13 +13,14 @@ It builds the committed tree of `HEAD` (or of `--commit <id>`), not the working 
    - `GET /api/health` answers `200 {"status":"ok"}` and is not cached; other methods get 405.
    - The five security headers arrive on a page, an API route and a static file, and no `X-Powered-By` header is sent.
    - The sign-in page has no password form, Auth.js lists no password provider, and a seed password gets no session.
-   - Dashboard and portal pages redirect to sign-in, operator API routes answer 401, and the public pages open.
+   - Dashboard and portal pages redirect to sign-in, operator API routes answer 401 (reads, and writes to Clients, agent chat and the knowledge base), and the public pages open.
    - The three webhook routes answer 503 while their secrets are unset.
 3. **Sessions that must be refused.** Each one is sent to sign-in and gets 401 from the API: a GitHub account that is not on the allowlist, a local demo session of the seed admin, and a session encrypted with another secret. The first two are encrypted with the build's own `AUTH_SECRET`, as a real one would be.
 4. **Signed in as the allowlisted account.** The check makes the session cookie itself, shaped as Auth.js stores it after a GitHub sign-in; no request goes to GitHub.
    - The session is an admin in the one tenant, and the dashboard pages render.
    - A Client created through the API comes back from the API and shows on the Clients page.
    - The connections page shows every service as not connected, and each connection test refuses and names the missing variables without calling the service.
+   - Agent chat and the knowledge base refuse at once and name `OPENAI_API_KEY`, instead of answering an empty reply.
 5. **After a restart.** The server is stopped and started again on the same database: the health check answers and the Client is still there with its contact email.
 6. **The log.** The server wrote no error or warning line, other than the two Auth.js writes for what the check itself provokes: the refused seed password and the session encrypted with another secret.
 

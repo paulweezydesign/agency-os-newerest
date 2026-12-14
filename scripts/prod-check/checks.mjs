@@ -10,6 +10,19 @@ const HEADERS = {
 // Every service with a connection test. With no key set, each must refuse without calling out.
 export const SERVICES = ["resend", "stripe", "slack", "github", "linear", "monday", "figma", "openai"];
 
+// Writes a signed-out caller must be refused before anything is said about configuration.
+const SIGNED_OUT_WRITES = [
+  ["/api/clients", { name: "Signed-out write" }],
+  ["/api/agents/project-manager/chat", { message: "Signed-out message" }],
+  ["/api/rag/query", { query: "signed-out question" }],
+];
+// What needs the AI model, which is not connected: each must refuse at once and name the variable.
+const NEEDS_AI_MODEL = [
+  ["/api/agents/project-manager/chat", { message: "Is anyone there?" }],
+  ["/api/agents/research/chat", { message: "Is anyone there?", stream: true }],
+  ["/api/rag/query", { query: "anything" }],
+];
+
 const toSignIn = response => [302, 307].includes(response.status) && /\/signin(\?|$)/.test(response.headers.get("location") ?? "");
 const cookiesOf = response => response.headers.getSetCookie().map(cookie => cookie.split(";")[0]).join("; ");
 
@@ -62,8 +75,10 @@ export async function signedOutChecks({ get, check, url, seedAdmin }) {
     const response = await get(path);
     check(`signed out, GET ${path} answers 401`, response.status === 401, String(response.status));
   }
-  const write = await get("/api/clients", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Signed-out write" }) });
-  check("signed out, POST /api/clients answers 401", write.status === 401, String(write.status));
+  for (const [path, body] of SIGNED_OUT_WRITES) {
+    const response = await get(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    check(`signed out, POST ${path} answers 401`, response.status === 401, String(response.status));
+  }
   for (const path of ["/", "/pay/thank-you", "/pay/cancelled"]) {
     const response = await get(path);
     check(`${path} is public`, response.status === 200, String(response.status));
@@ -134,6 +149,14 @@ export async function signedInChecks({ get, check, cookie, clientName }) {
     const response = await get(`/api/integrations/${service}/check`, { method: "POST", headers: signedIn });
     const body = await response.text();
     check(`${service}: the connection test refuses and names what is missing`, response.status === 503 && /not connected/i.test(body), `${response.status} ${body.slice(0, 100)}`);
+  }
+  for (const [path, body] of NEEDS_AI_MODEL) {
+    const started = Date.now();
+    const response = await get(path, { method: "POST", headers: { ...signedIn, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const text = await response.text();
+    check(`POST ${path} refuses at once while the AI model is not connected`,
+      response.status === 503 && /not connected/i.test(text) && text.includes("OPENAI_API_KEY") && Date.now() - started < 5000,
+      `${response.status} after ${Date.now() - started} ms ${text.slice(0, 100)}`);
   }
   return clientId;
 }

@@ -26,7 +26,7 @@ type Defects = Partial<{
   healthStatus: number; healthCache: string; healthAllows: string; withoutHeader: string; poweredBy: boolean; passwordField: boolean;
   passwordProvider: boolean; seedPasswordWorks: boolean; openPage: string; openApi: string; openWrite: boolean; webhookAccepts: string;
   accepts: keyof typeof COOKIES; role: string; operatorPortal: boolean; brokenPage: string; forgetsClients: boolean; stalePage: boolean;
-  connected: string; callsOut: string; lostAfterRestart: boolean;
+  connected: string; callsOut: string; lostAfterRestart: boolean; emptyChatReply: boolean; chatLeaksConfiguration: boolean;
 }>;
 
 const fakeApp = (defects: Defects = {}) => {
@@ -90,6 +90,11 @@ const fakeApp = (defects: Defects = {}) => {
       return defects.callsOut === service
         ? json(200, { status: "connected", account: "someone" })
         : json(503, { error: `${service} is not connected. Set ITS_KEY in the server environment.` });
+    }
+    if (target === "/api/rag/query" || /^\/api\/agents\/[^/]+\/chat$/.test(target)) {
+      if (!operator) return defects.chatLeaksConfiguration ? json(503, { error: "AI model (OpenAI) is not connected." }) : json(401, { error: "Unauthorized" });
+      if (defects.emptyChatReply && target.includes("/chat")) return reply(200, "");
+      return json(503, { error: "AI model (OpenAI) is not connected. Set OPENAI_API_KEY in the server environment." });
     }
     if (target === "/api/clients") {
       if (method === "POST") {
@@ -162,6 +167,11 @@ describe("prod-check checks against a stand-in for the app", () => {
     ["a service shows as connected", { connected: "stripe" }, ["the connections page shows every service as not connected"]],
     ["a connection test reaches the service", { callsOut: "resend" }, ["resend: the connection test refuses and names what is missing"]],
     ["the data is gone after a restart", { lostAfterRestart: true }, ["after a restart, the Client is still there with its contact email"]],
+    ["chat answers an empty reply instead of the refusal", { emptyChatReply: true }, [
+      "POST /api/agents/project-manager/chat refuses at once while the AI model is not connected",
+      "POST /api/agents/research/chat refuses at once while the AI model is not connected"]],
+    ["a signed-out caller is told about configuration", { chatLeaksConfiguration: true }, [
+      "signed out, POST /api/agents/project-manager/chat answers 401", "signed out, POST /api/rag/query answers 401"]],
   ];
   it.each(defects)("fail where they should when %s", async (_label, defect, expected) => {
     expect((await failuresOf(defect)).failed).toEqual(expected);
