@@ -25,9 +25,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# env files
+# env files: Next.js also loads .env.development, .env.production and .env.test
 .env
-.env*.local
+.env.*
+!.env.example
 
 # typescript
 next-env.d.ts
@@ -38,3 +39,5 @@ next-env.d.ts
 .worktrees/
 
 /.scratch/demo-evidence/
+/.scratch/ui-check/
+/.scratch/backups/

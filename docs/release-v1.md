@@ -1,5 +1,7 @@
 # AgencyOS v1 — private beta readiness
 
+**Where each item below stands today, and what is left, is in [the ship checklist](ship-checklist.md), updated December 14, 2026.** This page is kept as the original statement of the goal and the blockers.
+
 ## Goal
 Release a private, single-tenant operator beta, not a public or fully automated production agency. Real Clients and Projects may be managed only after authentication, data safety, and operations gates are met.
 
@@ -20,7 +22,7 @@ Release a private, single-tenant operator beta, not a public or fully automated 
 - [ ] Verify the approval queue, failure outcomes, and retry/idempotency against persisted data.
 - [ ] Validate keyboard navigation, mobile layouts, focus, and AA text contrast in both themes.
 - [ ] Configure private HTTPS staging, health check, logging, rollback and recovery procedures.
-- [ ] Review open PR #24 and its contact-email regression coverage before merging.
+- [x] Review open PR #24 and its contact-email regression coverage before merging. Merged on 2026-10-29.
 
 ## Defer from this beta
 - Public lead capture and live prospecting.

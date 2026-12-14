@@ -78,6 +78,7 @@ body {
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
   --color-primary: var(--primary);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
@@ -138,10 +139,14 @@ body {
   html {
     @apply font-sans;
   }
+  input, textarea, select {
+    @apply border-input;
+  }
 }
 
 /* AgencyOS accessible black / white / DeepPink theme.
-   Legacy page utility classes are mapped here until screens are tokenized. */
+   Legacy page utility classes are mapped here until screens are tokenized.
+   --input edges fields and outlined controls at 3:1 or more against the page and cards. */
 :root {
   --brand-pink: #a30060;
   --background: #f8f7fa;
@@ -149,8 +154,11 @@ body {
   --card: #ffffff;
   --card-foreground: #111015;
   --primary: #a30060;
+  --primary-hover: #7d004a;
   --primary-foreground: #ffffff;
   --border: #d9cfda;
+  --input: #8a7d8c;
+  --ring: #a30060;
   --muted-foreground: #5f5965;
   color-scheme: light;
 }
@@ -161,38 +169,51 @@ html.dark {
   --card: #17131a;
   --card-foreground: #ffffff;
   --primary: #ff1493;
+  --primary-hover: #ff63b8;
   --primary-foreground: #0b0b0c;
   --border: #514654;
+  --input: #7d717f;
+  --ring: #ff1493;
   --muted-foreground: #d9cfda;
   color-scheme: dark;
 }
-body { background: var(--background); color: var(--foreground); }
-:where(button, a, input, textarea, select):focus-visible {
-  outline: 3px solid #ff1493;
+/* The fixed theme button covers the bottom right corner: keep the end of every page,
+   and any control scrolled into view by focus, above it. */
+html { scroll-padding-bottom: 5.5rem; }
+body { background: var(--background); color: var(--foreground); padding-bottom: 5.5rem; }
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--ring);
   outline-offset: 3px;
 }
 @layer utilities {
-  .text-teal-800, .text-teal-900 { color: #a30060; }
+  .text-teal-800, .text-teal-900, .text-teal-950, .text-pink-500 { color: var(--brand-pink); }
+  .text-slate-500, .text-slate-400 { color: var(--muted-foreground); }
+  .text-red-500 { color: #c10007; }
   .bg-teal-800 { background-color: #a30060; }
+  .bg-teal-50, .hover\:bg-teal-50:hover { background-color: #fbeaf3; }
   .border-teal-800 { border-color: #a30060; }
+  .border-slate-300 { border-color: var(--input); }
+  .hover\:border-teal-700:hover, .focus\:border-teal-700:focus { border-color: var(--brand-pink); }
   .hover\:bg-teal-700:hover { background-color: #7d004a; }
   .hover\:text-teal-800:hover, .hover\:underline:hover { text-decoration-thickness: 2px; }
+  input::placeholder, textarea::placeholder { color: var(--muted-foreground); }
   .dark .bg-white { background-color: #17131a; }
   .dark .bg-slate-50, .dark .bg-slate-100, .dark .hover\:bg-slate-50:hover { background-color: #272129; }
   .dark .bg-teal-50, .dark .hover\:bg-teal-50:hover { background-color: #35202f; }
+  .dark .hover\:bg-slate-700:hover { background-color: #d9cfda; }
   .dark .text-slate-900, .dark .text-slate-800, .dark .text-slate-700 { color: #ffffff; }
-  .dark .text-slate-600, .dark .text-slate-500, .dark .text-slate-400 { color: #d9cfda; }
-  .dark .border-slate-100, .dark .border-slate-200, .dark .border-slate-300 { border-color: #514654; }
+  .dark .text-slate-600 { color: #d9cfda; }
+  .dark .border-slate-100, .dark .border-slate-200 { border-color: #514654; }
+  .dark .divide-slate-100 > :not(:last-child), .dark .divide-slate-200 > :not(:last-child) { border-color: #514654; }
   .dark .text-teal-800, .dark .text-teal-900, .dark .text-teal-950 { color: #ff63b8; }
   .dark .bg-teal-800 { background-color: #ff1493; color: #0b0b0c; }
   .dark .border-teal-800 { border-color: #ff1493; }
   .dark .hover\:bg-teal-700:hover { background-color: #ff63b8; }
   .dark input, .dark textarea, .dark select { background-color: #17131a; color: #ffffff; }
-  .dark input::placeholder, .dark textarea::placeholder { color: #d9cfda; }
   .dark .bg-amber-50 { background-color: #332612; }
   .dark .text-amber-950, .dark .text-amber-800 { color: #ffe2a0; }
   .dark .border-amber-200 { border-color: #aa8b4e; }
   .dark .bg-red-50 { background-color: #391a25; }
-  .dark .text-red-700 { color: #ffbacb; }
+  .dark .text-red-700, .dark .text-red-500 { color: #ffbacb; }
   .dark .border-red-200 { border-color: #be6a7d; }
 }

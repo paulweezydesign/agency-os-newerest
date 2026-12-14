@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/linear/linear-client.ts`, `linear-http-client.ts`, `linear-http-client.test.ts`, `linear-client.fake.ts`, `get-linear-client.ts`, and the fake's import lines in `src/lib/linear/push-task-to-linear.test.ts` and `with-linear-task-sync.test.ts`. Also the single import line in `get-linear-runtime.ts` that names the in-memory client: point it at the new `.fake` file so the tree still compiles. That is a stop-gap; the mirroring package replaces it with the real factory. Change nothing else in the runtime, sync log, webhook or mapping files.
 

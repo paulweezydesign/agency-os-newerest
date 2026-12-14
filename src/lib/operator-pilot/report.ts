@@ -3,9 +3,11 @@ export class PilotFault extends Error {
   override name = "PilotFault";
 }
 
-const token = /^[A-Za-z0-9_.-]{1,60}$/;
+// No dot, colon or slash in either, so a host name or an address cannot pass as a class name or a code.
+const className = /^[A-Za-z_$][A-Za-z0-9_$]{0,59}$/;
+const codeWord = /^[A-Za-z0-9_-]{1,60}$/;
 const fact = (label: string, value: unknown) =>
-  (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && token.test(value))
+  (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && codeWord.test(value))
     ? ` ${label} ${value}` : "";
 
 // A driver or provider error can carry a host, part of a connection string or request
@@ -18,7 +20,7 @@ const describe = (cause: unknown): string => {
       parts.push(`${current.name}: ${current.message}`);
     } else if (current instanceof Error) {
       const { code, statusCode } = current as { code?: unknown; statusCode?: unknown };
-      parts.push(`${token.test(current.name) ? current.name : "Error"}${fact("code", code)}${fact("status", statusCode)}`);
+      parts.push(`${className.test(current.name) ? current.name : "Error"}${fact("code", code)}${fact("status", statusCode)}`);
     } else {
       parts.push(`non-error ${typeof current}`);
       break;

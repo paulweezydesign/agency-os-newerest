@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/email/resend-client.ts`, `resend-http-client.ts`, `resend-http-client.test.ts`, `resend-client.fake.ts`, `resend-client.test.ts`, `get-resend-client.ts`, and the fake's import line in `src/lib/client-pipeline/client-pipeline-service.test.ts`. Nothing else.
 

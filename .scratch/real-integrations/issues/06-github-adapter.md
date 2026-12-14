@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/github/github-client.ts`, `github-http-client.ts`, `github-http-client.test.ts`, `github-client.fake.ts`, `github-client.test.ts`, `get-github-client.ts`, `open-pr-from-task.ts`, `open-pr-from-task.test.ts`, and the fake's import lines in `src/mastra/agents/project-manager.test.ts`, `src/mastra/index.test.ts` and `src/mastra/tools/github-tools.test.ts`. Nothing else.
 

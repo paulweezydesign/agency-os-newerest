@@ -1,0 +1,133 @@
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import { NextRequest } from "next/server";
+import { encode } from "next-auth/jwt";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { config, middleware } from "./middleware";
+
+/**
+ * The page guard, run as Next.js runs it: a request with a session cookie in,
+ * a redirect or a pass-through out. Cookies are encrypted the way Auth.js
+ * encrypts them, with a secret that exists only in this file.
+ */
+const SECRET = "test-only-secret-not-used-in-any-deployment";
+const ORIGIN = "https://agencyos.example.com";
+const COOKIE = "__Secure-authjs.session-token";
+
+const sessionCookie = async (token: Record<string, unknown>, secret = SECRET) =>
+  `${COOKIE}=${await encode({ token, secret, salt: COOKIE })}`;
+
+const visit = (path: string, cookie?: string) =>
+  middleware(new NextRequest(`${ORIGIN}${path}`, { headers: cookie ? { cookie } : {} }));
+
+const passedThrough = (response: Response) => response.headers.get("x-middleware-next") === "1";
+
+const github = (accountId: number, claims: Record<string, unknown> = {}) =>
+  sessionCookie({ authSource: "github", id: `github:${accountId}`, sub: `github:${accountId}`, ...claims });
+
+const demo = (id: string, role: string) =>
+  sessionCookie({ authSource: "demo", id, sub: id, role, tenantId: "tenant-default" });
+
+beforeEach(() => {
+  // A production build with the demo flag left on by mistake.
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("AGENCYOS_ENABLE_DEMO_AUTH", "true");
+  vi.stubEnv("AUTH_SECRET", SECRET);
+  vi.stubEnv("AGENCYOS_GITHUB_ADMIN_IDS", "42");
+  vi.stubEnv("AGENCYOS_GITHUB_OPERATOR_IDS", "43");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("the page guard on a production build", () => {
+  it.each(["/dashboard", "/dashboard/policy-gates", "/portal", "/portal/projects/project-1"])(
+    "sends an anonymous visitor from %s to sign-in and remembers the page",
+    async (path) => {
+      const response = await visit(path);
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(
+        `${ORIGIN}/signin?callbackUrl=${encodeURIComponent(path)}`,
+      );
+    },
+  );
+
+  it.each([42, 43])("lets allowlisted GitHub account %i into the dashboard", async (accountId) => {
+    expect(passedThrough(await visit("/dashboard/clients", await github(accountId)))).toBe(true);
+  });
+
+  it("keeps an operator out of the Client portal", async () => {
+    const response = await visit("/portal", await github(42));
+
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/dashboard`);
+  });
+
+  it("stops letting an account in as soon as it leaves the allowlist", async () => {
+    const cookie = await github(42);
+    expect(passedThrough(await visit("/dashboard", cookie))).toBe(true);
+
+    vi.stubEnv("AGENCYOS_GITHUB_ADMIN_IDS", "");
+
+    const response = await visit("/dashboard", cookie);
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/signin?callbackUrl=%2Fdashboard`);
+  });
+
+  it("ignores a role and tenant written into the token", async () => {
+    const outsider = await github(99, { role: "admin", tenantId: "tenant-default" });
+
+    expect(passedThrough(await visit("/dashboard", outsider))).toBe(false);
+  });
+
+  it.each([
+    ["user-admin", "admin", "/dashboard"],
+    ["user-operator", "agent-operator", "/dashboard"],
+    ["user-client", "client", "/portal"],
+  ])("does not let the demo session of %s in", async (id, role, path) => {
+    const response = await visit(path, await demo(id, role));
+
+    expect(response.headers.get("location")).toBe(
+      `${ORIGIN}/signin?callbackUrl=${encodeURIComponent(path)}`,
+    );
+  });
+
+  it("does not accept a session encrypted with another secret", async () => {
+    const cookie = await sessionCookie({ authSource: "github", id: "github:42" }, "another-test-secret");
+
+    expect(passedThrough(await visit("/dashboard", cookie))).toBe(false);
+  });
+});
+
+describe("the page guard in local development with demo sign-in on", () => {
+  beforeEach(() => {
+    vi.stubEnv("NODE_ENV", "development");
+  });
+
+  it("lets the demo Client into the portal and out of the dashboard", async () => {
+    const cookie = await demo("user-client", "client");
+
+    expect(passedThrough(await visit("/portal", cookie))).toBe(true);
+    expect((await visit("/dashboard", cookie)).headers.get("location")).toBe(`${ORIGIN}/portal`);
+  });
+
+  it("lets a demo operator into the dashboard", async () => {
+    expect(passedThrough(await visit("/dashboard", await demo("user-operator", "agent-operator")))).toBe(true);
+  });
+});
+
+describe("what the page guard covers", () => {
+  it.each(["/dashboard", "/dashboard/operator-pilot/lead-1", "/portal", "/portal/projects/project-1"])(
+    "runs for %s",
+    (url) => {
+      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(true);
+    },
+  );
+
+  // These check access themselves; see the route and Server Action tests.
+  it.each(["/api/clients", "/api/auth/session", "/api/webhooks/stripe", "/signin", "/"])(
+    "does not run for %s",
+    (url) => {
+      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+    },
+  );
+});

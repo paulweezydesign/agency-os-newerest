@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 — Figma adapter
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/design-reviews/` (all files).
 

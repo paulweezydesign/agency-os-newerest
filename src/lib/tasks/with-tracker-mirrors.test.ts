@@ -268,9 +268,10 @@ describe("withTrackerMirrors", () => {
     stall.release();
     await request.handed[0];
 
+    // The status did not change after the first push sent it, so the second leaves it out.
     expect(stall.received.map((input) => [input.status, input.assignee])).toEqual([
       ["started", "alice@agency.test"],
-      ["started", "bob@agency.test"],
+      [undefined, "bob@agency.test"],
     ]);
     expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "bob@agency.test" });
     expect(monday.items.get("2000000001")).toMatchObject({

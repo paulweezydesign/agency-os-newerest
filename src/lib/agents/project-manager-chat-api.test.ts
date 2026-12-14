@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthSession } from "@/lib/auth/session-context";
+import { IntegrationNotConfiguredError } from "@/lib/integrations/errors";
 import {
+  AGENT_CHAT_FAILED_MESSAGE,
+  AgentChatUnavailable,
   handleProjectManagerChat,
+  requireAgentChatModel,
+  toAgentChatUnavailable,
+  type ChatStreamOutput,
   type ProjectManagerChatAgent,
 } from "./project-manager-chat-api";
 
@@ -120,5 +126,273 @@ describe("handleProjectManagerChat", () => {
       status: 400,
       body: { error: "Invalid request" },
     });
+  });
+});
+
+// Stands in for an AI SDK API error: its message carries a key and a host.
+class ProviderCallError extends Error {
+  override name = "AI_APICallError";
+}
+const PROVIDER_TEXT = "Incorrect API key provided: test-token at api.example.invalid";
+const providerError = () => new ProviderCallError(PROVIDER_TEXT);
+
+/** Mirrors Mastra: textStream ends normally and the failure is left on `error`. */
+const streamOutput = (
+  chunks: string[],
+  failure?: Error,
+): ChatStreamOutput => {
+  let finished = false;
+  return {
+    textStream: (async function* () {
+      yield* chunks;
+      finished = true;
+    })(),
+    get error() {
+      return finished ? failure : undefined;
+    },
+  };
+};
+
+const agentStreaming = (output: () => ChatStreamOutput): ProjectManagerChatAgent => ({
+  generate: vi.fn(async () => ({ text: "unused" })),
+  stream: vi.fn(async () => output()),
+});
+
+const readAll = async (stream: ReadableStream<Uint8Array>) => {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text;
+    text += decoder.decode(value, { stream: true });
+  }
+};
+
+const streamed = (agent: ProjectManagerChatAgent) =>
+  handleProjectManagerChat({
+    session: operatorSession,
+    body: { message: "List the Tasks", stream: true },
+    headers: new Headers({ "x-correlation-id": "corr-fail" }),
+    agent,
+  });
+
+describe("handleProjectManagerChat when the model call fails", () => {
+  let logged: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    logged.mockRestore();
+  });
+
+  const expectClassOnlyLogged = () => {
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager chat failed: AI_APICallError",
+    );
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("test-token");
+  };
+
+  it("answers 502 with a safe message when generate fails", async () => {
+    const agent: ProjectManagerChatAgent = {
+      generate: vi.fn(async () => {
+        throw providerError();
+      }),
+      stream: vi.fn(),
+    };
+
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "List the Tasks" },
+      agent,
+    });
+
+    expect(result).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(JSON.stringify(result)).not.toContain("test-token");
+    expect(JSON.stringify(result)).not.toContain("example.invalid");
+    expectClassOnlyLogged();
+  });
+
+  it("answers 502 instead of a stream when the first step fails", async () => {
+    const result = await streamed(
+      agentStreaming(() => streamOutput([], providerError())),
+    );
+
+    expect(result).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(result.stream).toBeUndefined();
+    expectClassOnlyLogged();
+  });
+
+  it("answers 502 when agent.stream itself rejects", async () => {
+    const agent: ProjectManagerChatAgent = {
+      generate: vi.fn(),
+      stream: vi.fn(async () => {
+        throw providerError();
+      }),
+    };
+
+    const result = await streamed(agent);
+
+    expect(result).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expectClassOnlyLogged();
+  });
+
+  it("answers 502 when the text stream throws before any text", async () => {
+    const result = await streamed(
+      agentStreaming(() => ({
+        textStream: (async function* () {
+          yield "";
+          throw providerError();
+        })(),
+      })),
+    );
+
+    expect(result).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expectClassOnlyLogged();
+  });
+
+  it("fails the stream with a safe message when the model fails after some text", async () => {
+    const result = await streamed(
+      agentStreaming(() => streamOutput(["Listing ", "Tasks"], providerError())),
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ correlationId: "corr-fail" });
+    if (!result.stream) throw new Error("expected a stream");
+
+    const reader = result.stream.getReader();
+    const decoder = new TextDecoder();
+    let received = "";
+    let failure: unknown;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+      }
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(received).toBe("Listing Tasks");
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe(AGENT_CHAT_FAILED_MESSAGE);
+    expect(String(failure)).not.toContain("test-token");
+    expectClassOnlyLogged();
+  });
+
+  it("streams an empty 200 for a reply that is empty without failing", async () => {
+    const result = await streamed(agentStreaming(() => streamOutput([])));
+
+    expect(result.status).toBe(200);
+    if (!result.stream) throw new Error("expected a stream");
+    expect(await readAll(result.stream)).toBe("");
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty generated reply as a 200", async () => {
+    const agent: ProjectManagerChatAgent = {
+      generate: vi.fn(async () => ({ text: "" })),
+      stream: vi.fn(),
+    };
+
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "List the Tasks" },
+      agent,
+    });
+
+    expect(result).toMatchObject({ status: 200, body: { message: "" } });
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a signed-out caller before calling the agent", async () => {
+    const agent = agentStreaming(() => streamOutput([], providerError()));
+
+    const result = await handleProjectManagerChat({
+      session: null,
+      body: { message: "List the Tasks", stream: true },
+      agent,
+    });
+
+    expect(result).toEqual({ status: 401, body: { error: "Unauthorized" } });
+    expect(agent.stream).not.toHaveBeenCalled();
+  });
+});
+
+describe("requireAgentChatModel", () => {
+  beforeEach(() => {
+    vi.stubEnv("OPENAI_BASE_URL", "");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("refuses with the registry's message while OpenAI is not connected", () => {
+    let refusal: unknown;
+    try {
+      requireAgentChatModel({});
+    } catch (error) {
+      refusal = error;
+    }
+
+    expect(refusal).toBeInstanceOf(IntegrationNotConfiguredError);
+    expect(toAgentChatUnavailable(refusal)).toEqual({
+      status: 503,
+      body: {
+        error:
+          "AI model (OpenAI) is not connected. Set OPENAI_API_KEY in the server environment.",
+      },
+    });
+  });
+
+  it("refuses a custom OpenAI endpoint and says why", () => {
+    let refusal: unknown;
+    try {
+      requireAgentChatModel({
+        OPENAI_API_KEY: "test-token",
+        OPENAI_BASE_URL: "https://proxy.example.invalid/v1",
+      });
+    } catch (error) {
+      refusal = error;
+    }
+
+    expect(refusal).toBeInstanceOf(AgentChatUnavailable);
+    const result = toAgentChatUnavailable(refusal);
+    expect(result?.status).toBe(503);
+    expect(result?.body.error).toContain("OPENAI_BASE_URL");
+    expect(result?.body.error).toContain("another host");
+    expect(result?.body.error).not.toContain("example.invalid");
+    expect(result?.body.error).not.toContain("test-token");
+  });
+
+  it("refuses a custom endpoint set in the process environment", () => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://proxy.example.invalid/v1");
+
+    expect(() =>
+      requireAgentChatModel({ OPENAI_API_KEY: "test-token" }),
+    ).toThrow(AgentChatUnavailable);
+  });
+
+  it("allows chat once the key is set", () => {
+    expect(() =>
+      requireAgentChatModel({ OPENAI_API_KEY: "test-token" }),
+    ).not.toThrow();
+  });
+
+  it("maps no other error to a refusal", () => {
+    expect(toAgentChatUnavailable(new Error("Storage is unavailable"))).toBeNull();
   });
 });

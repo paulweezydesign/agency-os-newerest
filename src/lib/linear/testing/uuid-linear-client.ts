@@ -11,7 +11,9 @@ import {
  * of a missing issue fails the way the adapter reports a deleted issue.
  * `users` maps a Linear user id to the names it is found by. Like the
  * adapter, a create or update asked to assign a name answers the user that
- * name matched, without a findUserId call.
+ * name matched, without a findUserId call. An issue whose status is set to
+ * null is at a state AgencyOS does not map, such as canceled; like the
+ * adapter, an update that sends no status keeps it and answers null.
  */
 export const createUuidLinearClient = (users: Record<string, string[]> = {}) => {
   const issues = new Map<string, LinearIssue>();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useId, useRef } from "react";
 import { recordProjectSpendAction, type SpendActionState } from "./actions";
 
 const initialState: SpendActionState = {};
@@ -12,24 +12,41 @@ type RecordSpendFormProps = {
 export const RecordSpendForm = ({ projectId }: RecordSpendFormProps) => {
   const action = recordProjectSpendAction.bind(null, projectId);
   const [state, formAction, pending] = useActionState(action, initialState);
+  const errorId = useId();
+  const amountRef = useRef<HTMLInputElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
+
+  // The button is disabled while the form is sent, which drops focus.
+  useEffect(() => {
+    if (state === initialState) return;
+    (state.error ? amountRef : submitRef).current?.focus();
+  }, [state]);
 
   return (
     <form action={formAction} className="flex flex-wrap items-end gap-3">
       <label className="flex flex-col gap-1 text-sm text-slate-700">
-        Record spend
+        <span>
+          Record spend<span aria-hidden="true"> (required)</span>
+        </span>
         <input
+          ref={amountRef}
           className="rounded-md border border-slate-300 px-3 py-2"
           name="amount"
           type="number"
           min="0.01"
           step="0.01"
           required
+          aria-invalid={state.error ? true : undefined}
+          aria-describedby={state.error ? errorId : undefined}
         />
       </label>
       {state.error ? (
-        <p className="text-sm text-red-700">{state.error}</p>
+        <p id={errorId} role="alert" className="text-sm text-red-700">
+          {state.error}
+        </p>
       ) : null}
       <button
+        ref={submitRef}
         className="rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 disabled:opacity-60"
         disabled={pending}
         type="submit"

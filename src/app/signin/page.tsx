@@ -13,6 +13,7 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
   const destination = safeSignInReturnPath(params.callbackUrl);
   const githubReady = isGitHubOAuthConfigured(process.env.AUTH_GITHUB_ID, process.env.AUTH_GITHUB_SECRET);
   const demoEnabled = isLocalDemoAuthEnabled(process.env.NODE_ENV, process.env.AGENCYOS_ENABLE_DEMO_AUTH);
+  const credentialsFailed = params.error === "CredentialsSignin";
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 px-6">
@@ -22,7 +23,7 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
         <p className="mt-2 text-base">Private agency access. Approved GitHub accounts only.</p>
       </div>
       {params.error ? (
-        <p role="alert" className="rounded-md border border-pink-500 px-4 py-3">
+        <p id="signin-error" role="alert" className="rounded-md border border-pink-500 px-4 py-3">
           Sign-in was not completed or this GitHub account is not authorized.
         </p>
       ) : null}
@@ -34,7 +35,7 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
         </p>
       )}
       {demoEnabled ? (
-        <form className="flex flex-col gap-4 rounded-xl border p-6" action={async (formData) => {
+        <form aria-labelledby="local-login-title" className="flex flex-col gap-4 rounded-xl border p-6" action={async (formData) => {
           "use server";
           try {
             await signIn("credentials", {
@@ -49,12 +50,22 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
             throw error;
           }
         }}>
-          <p className="text-sm font-semibold">Local development login</p>
-          <label className="flex flex-col gap-1 text-base">Email
-            <input className="rounded-md border px-3 py-3" name="email" type="email" autoComplete="username" required />
+          <p id="local-login-title" className="text-sm font-semibold">Local development login</p>
+          <label className="flex flex-col gap-1 text-base">
+            <span>Email <span className="text-sm">(required)</span></span>
+            <input
+              className="rounded-md border px-3 py-3" name="email" type="email" autoComplete="username" required
+              aria-invalid={credentialsFailed || undefined}
+              aria-describedby={credentialsFailed ? "signin-error" : undefined}
+            />
           </label>
-          <label className="flex flex-col gap-1 text-base">Password
-            <input className="rounded-md border px-3 py-3" name="password" type="password" autoComplete="current-password" required />
+          <label className="flex flex-col gap-1 text-base">
+            <span>Password <span className="text-sm">(required)</span></span>
+            <input
+              className="rounded-md border px-3 py-3" name="password" type="password" autoComplete="current-password" required
+              aria-invalid={credentialsFailed || undefined}
+              aria-describedby={credentialsFailed ? "signin-error" : undefined}
+            />
           </label>
           <button className="rounded-md border border-pink-500 px-4 py-3 font-semibold" type="submit">Sign in to local demo</button>
         </form>

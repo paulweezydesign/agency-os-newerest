@@ -1,5 +1,6 @@
 import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
 import { getGitHubClient } from "@/lib/github/get-github-client";
+import type { EnvSource } from "@/lib/integrations/registry";
 import { getProjectService } from "@/lib/projects/get-project-service";
 import { getTaskService } from "@/lib/tasks/get-task-service";
 import {
@@ -7,10 +8,14 @@ import {
   type ProjectManagerAgent,
 } from "@/mastra/agents/project-manager";
 import { getSpawnService } from "./get-spawn-service";
+import { requireAgentChatModel } from "./project-manager-chat-api";
 
 let cached: ProjectManagerAgent | null = null;
 
-export const getProjectManagerAgent = async (): Promise<ProjectManagerAgent> => {
+export const getProjectManagerAgent = async (
+  env: EnvSource = process.env,
+): Promise<ProjectManagerAgent> => {
+  requireAgentChatModel(env);
   if (cached) {
     return cached;
   }

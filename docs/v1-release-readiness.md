@@ -1,5 +1,7 @@
 # AgencyOS v1 release readiness: November 29, 2026
 
+**For what is left today, see [the ship checklist](ship-checklist.md), updated December 14, 2026.** This report is kept as the record of what was verified on November 29.
+
 **Decision: verified protected demo; not yet cleared for a private operator rollout or production.** This report is evidence, not a deployment authorization. Keep scope to one allowlisted operator and no automated outbound actions.
 
 ## Current hosted acceptance

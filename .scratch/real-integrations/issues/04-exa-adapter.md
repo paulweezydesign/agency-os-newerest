@@ -4,7 +4,7 @@
 
 **Blocked by:** foundation (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/exa/exa-client.ts`, `exa-http-client.ts`, `exa-http-client.test.ts`, `exa-client.fake.ts`, `exa-client.test.ts`, `get-exa-client.ts`, and the Exa fake's import lines in `src/mastra/agents/teammates.test.ts` and `src/mastra/tools/search-tools.test.ts`. Nothing else.
 

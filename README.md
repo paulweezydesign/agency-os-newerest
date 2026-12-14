@@ -4,7 +4,7 @@ Hybrid agency CRM/PM with an internal AI agent workforce (Mastra-in-Next + Mongo
 
 ## Where it stands
 
-A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, OpenAI) has a real adapter but stays disconnected until its server environment variables are set. Until then a requested action fails with a message that names the missing variables, and nothing is sent, charged or opened. None of these adapters has made a live call yet. [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open.
+A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, OpenAI) has a real adapter but stays disconnected until its server environment variables are set. Until then a requested action fails with a message that names the missing variables, and nothing is sent, charged or opened. None of these adapters has made a live call yet. [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open. What is left before the beta goes live, and the steps only the owner can do, are in [the ship checklist](docs/ship-checklist.md).
 
 ## Setup
 
@@ -32,6 +32,19 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run lint` — ESLint
 - `npm run build` — lint, typecheck, tests, then the production build
 - `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
+- `npm run test:access` — only the tests that pin who may call each route, action and page, and the response headers
+
+Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a database of its own and removes it afterwards:
+
+- `npm run prod:check -- --out <folder>` — builds the committed code in production mode and checks it over HTTP: signed out, with sessions it must refuse, and signed in ([what it checks](scripts/prod-check/README.md))
+- `npm run ui:check -- --out <folder>` — the accessibility check of every page state in both themes, on a desktop and a phone viewport ([what it checks](scripts/ui-check/README.md)); `npm run ui:check:self-test` proves the check itself catches known defects
+- `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
+- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
+
+## Checks on GitHub
+
+- **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
+- **CodeQL** (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
 
 ## Docs
 
@@ -39,7 +52,12 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
 - `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
-- `docs/v1-release-readiness.md` — release evidence and the remaining gates
+- `docs/real-integrations-status.md` — the real-services work: what is done, what is left, what waits on the owner
+- `docs/ship-checklist.md` — the private beta: where each release gate stands, the owner's steps in order, and the check to run on the hosted site
+- `docs/private-beta-auth.md` — sign-in, who may call what, and the response headers
+- `docs/data-safety.md` — backups and restore, the database user, secrets
+- `docs/runbooks.md` — failures and what to do, and hosted operations: health check, logs, rollback, stopping access
+- `docs/v1-release-readiness.md` — release evidence as of November 29
 - `docs/operator-pilot.md` — the opt-in, no-send operator pilot
 - `.scratch/agencyos-v1/issues/` — tickets
 

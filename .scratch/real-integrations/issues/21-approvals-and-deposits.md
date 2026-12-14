@@ -4,7 +4,7 @@
 
 **Blocked by:** nothing (20 is committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/policy-gates/` (all files) and their tests; `src/app/dashboard/policy-gates/` (all files) and their tests; `src/lib/project-artifacts/send-sow.ts` and `artifact-service.ts` (only the SOW send request) and their tests; `src/lib/stripe/` (all files) and their tests; `src/app/dashboard/projects/[projectId]/deposit-display.ts`, `deposit-requests.tsx` and their tests; `src/app/(portal)/portal/projects/[projectId]/` (all files) and their tests; a new public route under `src/app/pay/`; a new helper in `src/lib/db/` and its test; and, only to call that helper, `src/lib/webhooks/mongoose-webhook-event-repository.ts`, `src/lib/uat/mongoose-uat-repository.ts` and `src/lib/rag/mongoose-knowledge-base.ts`. Do not edit docs: list every doc line that must change under `outside_ownership`, with the file and the new wording.
 

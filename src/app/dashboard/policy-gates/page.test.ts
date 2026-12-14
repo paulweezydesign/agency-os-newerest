@@ -134,7 +134,7 @@ describe("policy gate queue page", () => {
     expect(deposit).toContain("STRIPE_SECRET_KEY");
     expect(deposit).toContain("AGENCYOS_APP_URL (or AUTH_URL)");
     expect(deposit).toContain("STRIPE_WEBHOOK_SECRET");
-    expect(deposit).toContain(">Approve</button>");
+    expect(deposit).toMatch(/>Approve<span class="sr-only"> invoice_or_deposit [^<]+<\/span><\/button>/);
 
     const sow = cardOf(html, gates.pendingSow.id);
     expect(sow).toContain("owner@client.test");
@@ -143,7 +143,7 @@ describe("policy gate queue page", () => {
     expect(sow).toContain("Approving sends this SOW, exactly as shown, through Resend.");
     const legacySow = cardOf(html, gates.pendingLegacySow.id);
     expect(legacySow).toContain("Deny it and send the SOW again from the Project page.");
-    expect(legacySow).toContain(">Deny</button>");
+    expect(legacySow).toMatch(/>Deny<span class="sr-only"> sow_send [^<]+<\/span><\/button>/);
 
     expect(cardOf(html, gates.pendingDryRun.id)).toContain("Dry run: approving records a receipt");
     const old = cardOf(html, historical.id);

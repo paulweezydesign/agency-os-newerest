@@ -62,6 +62,7 @@ export const DepositRequests = ({
       <ul className="mt-4 grid gap-3">
         {requests.map((request) => {
           const deposit = describeDepositRequest(request, now);
+          const which = ` for the ${deposit.amount} Deposit requested ${formatDateTime(deposit.requestedAt)}`;
           return (
             <li
               key={deposit.id}
@@ -91,7 +92,9 @@ export const DepositRequests = ({
                       className="text-teal-800 underline"
                     >
                       Checkout link
-                      <span className="sr-only"> (opens in a new tab)</span>
+                      <span className="sr-only">
+                        {`${which} (opens in a new tab)`}
+                      </span>
                     </a>
                     {" · "}
                   </>
@@ -101,6 +104,7 @@ export const DepositRequests = ({
                   className="text-teal-800 underline"
                 >
                   Policy gate
+                  <span className="sr-only">{which}</span>
                 </Link>
               </p>
             </li>

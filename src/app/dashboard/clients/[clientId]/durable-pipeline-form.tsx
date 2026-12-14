@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type FormEvent,
@@ -50,7 +51,7 @@ export const WorkflowRunStatus = ({ view }: { view: WorkflowView }) => (
         {view.gates.map((gate) => (
           <li key={gate.id}>
             <Link
-              className="underline"
+              className="inline-block py-1 underline wrap-anywhere"
               href={`/dashboard/policy-gates?gateId=${encodeURIComponent(gate.id)}#gate-${gate.id}`}
             >
               Review gate {gate.id}
@@ -103,6 +104,18 @@ export const DurablePipelineForm = ({
     controller.getSnapshot,
   );
   const [leadScore, setLeadScore] = useState("70");
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const acted = useRef(false);
+  // A pressed button is disabled, or removed, while the run is busy, which drops focus.
+  useEffect(() => {
+    if (view.busy || !acted.current) return;
+    acted.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    actionsRef.current
+      ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+      ?.focus();
+  }, [view.busy]);
   useEffect(() => {
     if (view.result) router.refresh();
   }, [view.result, router]);
@@ -128,7 +141,9 @@ export const DurablePipelineForm = ({
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (syntheticContact) void controller.start(leadScore);
+    if (!syntheticContact) return;
+    acted.current = true;
+    void controller.start(leadScore);
   };
   const button =
     "rounded-md border border-slate-300 px-3 py-2 text-sm disabled:opacity-60";
@@ -149,7 +164,9 @@ export const DurablePipelineForm = ({
         </p>
       )}
       <label className="flex flex-col gap-1 text-sm text-slate-700">
-        Lead score (0–100)
+        <span>
+          Lead score (0–100)<span aria-hidden="true"> (required)</span>
+        </span>
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           type="number"
@@ -177,7 +194,7 @@ export const DurablePipelineForm = ({
       )}
       {!view.ready && <p role="status">Restoring saved run…</p>}
       {view.result && <WorkflowRunStatus view={view.result} />}
-      <div className="flex flex-wrap gap-2">
+      <div ref={actionsRef} className="flex flex-wrap gap-2">
         {(!view.result || view.result.state === "idle") && (
           <button
             className={button}
@@ -192,7 +209,10 @@ export const DurablePipelineForm = ({
             className={button}
             type="button"
             disabled={view.busy}
-            onClick={() => void controller.inspect()}
+            onClick={() => {
+              acted.current = true;
+              void controller.inspect();
+            }}
           >
             Inspect saved run
           </button>
@@ -202,7 +222,10 @@ export const DurablePipelineForm = ({
             className={button}
             type="button"
             disabled={view.busy || !canResumeWorkflow(view.result)}
-            onClick={() => void controller.resume()}
+            onClick={() => {
+              acted.current = true;
+              void controller.resume();
+            }}
           >
             Resume after decision
           </button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import type { Change, LeadView } from "@/lib/operator-pilot/pilot";
 
@@ -16,6 +16,15 @@ const decisionLabel = (outcome: "approved" | "declined") =>
 // Controls stay inactive until hydration, and method="post" backs that up.
 const noSubscription = () => () => undefined;
 const useHydrated = () => useSyncExternalStore(noSubscription, () => true, () => false);
+
+// A button that is disabled while saving, or removed by the result, drops focus to the page.
+// Focus then goes to the message that says what happened.
+const useFocusWhenLost = (target: RefObject<HTMLElement | null>, shown: unknown) => {
+  useEffect(() => {
+    const active = document.activeElement;
+    if (shown && (!active || active === document.body || active.matches(":disabled"))) target.current?.focus();
+  }, [target, shown]);
+};
 
 const requestLead = async (url: string, method: "POST" | "PATCH", payload: object): Promise<LeadView> => {
   const response = await fetch(url, {
@@ -36,6 +45,8 @@ export const NewLeadForm = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<{ key: string; id: string } | null>(null);
+  const errorNote = useRef<HTMLParagraphElement>(null);
+  useFocusWhenLost(errorNote, error);
   const handle = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
@@ -55,10 +66,10 @@ export const NewLeadForm = () => {
   };
   return (
     <form method="post" onSubmit={handle} className={section}>
-      <label className="block">Lead name <input name="name" className={field} required maxLength={160} /></label>
+      <label className="block">Lead name<span aria-hidden="true"> (required)</span> <input name="name" className={field} required maxLength={160} /></label>
       <label className="block">Contact email (optional) <input name="email" type="email" className={field} maxLength={254} /></label>
       <button type="submit" className={button} disabled={!hydrated || busy}>{busy ? "Saving…" : "Save lead"}</button>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert" ref={errorNote} tabIndex={-1}>{error}</p>}
     </form>
   );
 };
@@ -87,6 +98,8 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
   const [busy, setBusy] = useState(false);
   const locked = !useHydrated() || busy;
   const [message, setMessage] = useState<Notice>();
+  const notice = useRef<HTMLParagraphElement>(null);
+  useFocusWhenLost(notice, message);
   const pending = useRef<{ key: string; id: string } | null>(null);
   // State updates land after the handler returns, so a ref stops a second click in the same tick.
   const inFlight = useRef(false);
@@ -122,8 +135,8 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
 
   return (
     <div className="space-y-5">
-      {message && <p role={message.error ? "alert" : "status"}>
-        {message.text} {message.reload && <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a>}
+      {message && <p role={message.error ? "alert" : "status"} ref={notice} tabIndex={-1}>
+        {message.text} {message.reload && <a href={`/dashboard/operator-pilot/${lead.id}`} className="inline-block py-1 underline">Reload lead</a>}
       </p>}
       <section className={section} aria-labelledby="assessment">
         <h2 id="assessment" className="text-xl font-semibold">Assessment</h2>
@@ -137,10 +150,10 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
             ? "Assessment saved. The earlier decision no longer applies, so the saved draft is awaiting review again."
             : "Assessment saved.");
         }}>
-          <label className="block">Score (0–100)
+          <label className="block">Score (0–100)<span aria-hidden="true"> (required)</span>
             <input name="score" type="number" min={0} max={100} step={1} required className={field} defaultValue={lead.assessment?.score ?? ""} />
           </label>
-          <label className="block">Reason or next question
+          <label className="block">Reason or next question<span aria-hidden="true"> (required)</span>
             <textarea name="reason" required maxLength={500} className={field} defaultValue={lead.assessment?.reason ?? ""} />
           </label>
           <button type="submit" className={button} disabled={locked}>Save assessment</button>
@@ -174,7 +187,7 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
               The last AI suggestion did not produce a usable draft. You can ask again or write the draft yourself.
             </p>}
             {lead.suggestion?.state === "requested" && <p>
-              The last AI suggestion has no result yet. <a href={`/dashboard/operator-pilot/${lead.id}`} className="underline">Reload lead</a> in
+              The last AI suggestion has no result yet. <a href={`/dashboard/operator-pilot/${lead.id}`} className="inline-block py-1 underline">Reload lead</a> in
               a moment to check for it before making other changes.
             </p>}
           </div>}
@@ -189,8 +202,8 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
             {suggested && <p className="font-medium">
               Suggested by {suggested.modelId}. Edit it, then save it as a draft revision. It is not saved or sent until you do.
             </p>}
-            <label className="block">Subject <input required name="subject" maxLength={160} className={field} defaultValue={seed.subject} /></label>
-            <label className="block">Message <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={seed.body} /></label>
+            <label className="block">Subject<span aria-hidden="true"> (required)</span> <input required name="subject" maxLength={160} className={field} defaultValue={seed.subject} /></label>
+            <label className="block">Message<span aria-hidden="true"> (required)</span> <textarea required name="body" maxLength={4000} rows={6} className={field} defaultValue={seed.body} /></label>
             <button type="submit" className={button} disabled={locked}>Save draft revision</button>
           </form>
         </>}
@@ -212,13 +225,13 @@ export const LeadForms = ({ initial, aiDraft = false }: { initial: LeadView; aiD
                 : event.outcome === "ready" ? `AI suggestion returned: ${event.subject}` : "AI suggestion returned no usable draft"}
               {" · "}{item.actor} · <time dateTime={item.at}>{item.at}</time>
               {event.kind === "draft" && <details>
-                <summary>Show saved message and revision ID</summary><p className="whitespace-pre-wrap">{event.draft.body}</p><p>Revision: {event.draft.id}</p>
+                <summary>Show saved message and revision ID<span className="sr-only">{`: ${event.draft.subject}`}</span></summary><p className="whitespace-pre-wrap">{event.draft.body}</p><p>Revision: {event.draft.id}</p>
                 {event.draft.basedOn && <p>Started from AI suggestion: {event.draft.basedOn}</p>}
               </details>}
               {event.kind === "decide" && <p>Reviewed revision: {event.decision.draftId}</p>}
               {event.kind === "suggest" && <p>Suggestion: {event.suggestion.id} · Prompt: {event.suggestion.promptVersion}</p>}
               {event.kind === "suggested" && event.outcome === "ready" && <details>
-                <summary>Show suggested message and suggestion ID</summary><p className="whitespace-pre-wrap">{event.body}</p><p>Suggestion: {event.suggestionId}</p>
+                <summary>Show suggested message and suggestion ID<span className="sr-only">{`: ${event.subject}`}</span></summary><p className="whitespace-pre-wrap">{event.body}</p><p>Suggestion: {event.suggestionId}</p>
               </details>}
             </li>;
           })}

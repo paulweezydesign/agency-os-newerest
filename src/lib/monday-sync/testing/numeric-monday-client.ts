@@ -8,10 +8,15 @@ const STATUS_LABELS: Record<MondayItemStatus, string> = {
   done: "Done",
 };
 
+// The label an item with a null status holds: one AgencyOS does not map.
+const UNMAPPED_LABEL = "Stuck";
+
 /**
  * Test-only. Keeps items in memory under numeric ids like Monday.com's, which
  * the mirror needs to treat a Task as linked, and records every call. An
  * update of a missing item fails the way the adapter reports a deleted item.
+ * An item whose status is set to null holds "Stuck"; like the adapter, an
+ * update that sends no status keeps it and answers null.
  */
 export const createNumericMondayClient = (firstId = 2_000_000_001) => {
   const items = new Map<string, MondayItem>();
@@ -29,7 +34,7 @@ export const createNumericMondayClient = (firstId = 2_000_000_001) => {
       calls.push({ method: "readItem", id });
       const item = items.get(id);
       if (!item) throw missing();
-      return { ...item, statusLabel: STATUS_LABELS[item.status] };
+      return { ...item, statusLabel: item.status === null ? UNMAPPED_LABEL : STATUS_LABELS[item.status] };
     },
     createItem: async (input) => {
       calls.push({ method: "createItem" });

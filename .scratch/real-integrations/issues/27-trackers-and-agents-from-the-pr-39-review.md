@@ -4,7 +4,7 @@
 
 **Blocked by:** 20–25 (committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/tasks/mirror-task.ts` and `mirror-task.test.ts`; `src/lib/tasks/with-tracker-mirrors.ts` (comments only) and `with-tracker-mirrors.test.ts`; any other test that mocks `next/server`'s `after` (grep for it); code comments elsewhere that say the mirrors run "after the response" (grep; for example `src/app/api/webhooks/linear/route.ts`), comments only; `src/lib/linear/push-task-to-linear.ts` and `src/lib/monday-sync/push-task-to-monday.ts` (only the error text logged when a create's outcome is unknown) and their tests; `src/lib/tasks/schemas.ts` (the tracker assignee rule and its comment) and its test; `src/mastra/agents/project-manager.ts` (`PROJECT_MANAGER_INSTRUCTIONS`) and `project-manager.test.ts`. Do not edit docs, `CONTEXT.md` or the PR description: list every doc sentence your change makes wrong under `outside_ownership`, with file and line.
 

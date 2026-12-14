@@ -476,12 +476,18 @@ const toMondayItemSnapshot = (
   return { id, title, description, status, statusLabel, assignee };
 };
 
-/** An item AgencyOS just wrote or must write over, which always has a mirrored status. */
+/**
+ * An item AgencyOS just wrote or must write over. When `statusSent`, the item
+ * holds one of the three labels, or Monday.com did not take the label sent,
+ * which is an error. Otherwise the status column was left as it is, and a
+ * label AgencyOS does not map (such as Stuck, or blank) is answered as null.
+ */
 const toMondayItem = (
   value: unknown,
   board: Board,
   operation: string,
   outcome: IntegrationOutcome,
+  statusSent: boolean,
 ): MondayItem => {
   const { id, title, description, status, assignee } = toMondayItemSnapshot(
     value,
@@ -489,7 +495,7 @@ const toMondayItem = (
     operation,
     outcome,
   );
-  if (status === null) {
+  if (status === null && statusSent) {
     throw new MondayClientError(
       `Monday.com ${outcome === "unknown" ? "saved" : "holds"} item ${id}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
       { outcome },
@@ -615,12 +621,13 @@ export const createMondayHttpClient = (
         columnIds: columnIdsOf(board),
       },
     });
-    return toMondayItem(data.create_item, board, "create_item", "unknown");
+    return toMondayItem(data.create_item, board, "create_item", "unknown", true);
   },
 
   updateItem: async (id, input) => {
     const board = readBoard(config);
     requireItemId(id);
+    const statusSent = input.status !== undefined;
     const columnValues = columnValuesFor(board, input);
     if (input.title !== undefined) {
       // The name column takes a plain string under the key "name":
@@ -630,7 +637,7 @@ export const createMondayHttpClient = (
 
     if (Object.keys(columnValues).length === 0) {
       // Nothing to change, so read the item instead of sending an empty update.
-      return toMondayItem(await queryItem(board, deps, id), board, "items", "not_performed");
+      return toMondayItem(await queryItem(board, deps, id), board, "items", "not_performed", statusSent);
     }
 
     // Columns left out keep their values. Not idempotent, so integrationRequest sends it once.
@@ -651,6 +658,7 @@ export const createMondayHttpClient = (
       board,
       "change_multiple_column_values",
       "unknown",
+      statusSent,
     );
   },
 });

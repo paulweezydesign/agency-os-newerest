@@ -56,6 +56,17 @@ describe("pilot failure log", () => {
     ]);
   });
 
+  it("does not let a host name through as a class name or a code", () => {
+    const lines = logged();
+    const host = "cluster0.abcde.example.test";
+    reportPilotFailure("GET lead", Object.assign(new Error("x"), { name: host, code: host, statusCode: `${host}:27017` }));
+    reportPilotFailure("GET lead", Object.assign(new Error("x"), { name: "MongoNetworkError", code: "ECONNRESET", statusCode: 503 }));
+    expect(lines()).toEqual([
+      "[operator-pilot] GET lead: Error",
+      "[operator-pilot] GET lead: MongoNetworkError code ECONNRESET status 503",
+    ]);
+  });
+
   it("gets a safe, specific reason from every pilot database configuration failure", () => {
     const on = { AGENCYOS_OPERATOR_PILOT: "true" };
     const core = "mongodb://localhost:27017/agencyos_core";

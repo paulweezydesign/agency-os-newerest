@@ -110,11 +110,14 @@ export const createMongooseAgentRunRepository = (): AgentRunRepository => {
       if (!run) throw new AgentRunConflict("Run not found");
       if (run.state === "completed") return toRun(run);
       if (run.state !== "task_created" || !run.taskId) throw new AgentRunConflict("No assigned Task");
+      // The filter makes this a change of status, so it moves the Task's status
+      // revision like every such write; otherwise a tracker push creating the
+      // Task's record meanwhile would leave "done" out of every later push.
       const updated = await getTaskModel().updateOne({
         _id: run.taskId, tenantId: run.tenantId, projectId: run.projectId,
         assignee: "tech-lead", status: "in_progress", mondayItemId: null, linearIssueId: null,
         title: run.taskTitle, description: run.taskDescription,
-      }, { $set: { status: "done" } }, { session });
+      }, { $set: { status: "done" }, $inc: { statusRevision: 1 } }, { session });
       if (updated.modifiedCount !== 1) throw new AgentRunConflict("Assigned Task changed");
       const [artifact] = await getProjectArtifactModel().create([{
         tenantId: run.tenantId, projectId: run.projectId, kind: "brief", ...brief,

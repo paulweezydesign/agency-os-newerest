@@ -368,15 +368,24 @@ const assigneeOf = (
   return user.email || user.displayName || user.name;
 };
 
+type IssueAnswer = {
+  requestedAssignee: string | null | undefined;
+  /** Linear has carried out a mutation. */
+  acted: boolean;
+  /** The call asked for a status; otherwise a state AgencyOS does not map is answered as null. */
+  statusSent: boolean;
+};
+
 /**
  * Maps an issue Linear returned to the port. After a mutation Linear has
- * already acted, so anything missing is reported as `unknown`, never as a refusal.
+ * already acted, so anything missing is reported as `unknown`, never as a
+ * refusal. A state AgencyOS does not map is an error only when the call asked
+ * for a status: then Linear holds another one than AgencyOS sent.
  */
 const toLinearIssue = (
   value: unknown,
   operation: string,
-  requestedAssignee: string | null | undefined,
-  acted: boolean,
+  { requestedAssignee, acted, statusSent }: IssueAnswer,
 ): LinearIssue => {
   const outcome = acted ? "unknown" : "not_performed";
   const fail = (what: string) =>
@@ -398,8 +407,8 @@ const toLinearIssue = (
   if (description === undefined) throw fail("the issue description");
   if (stateType === undefined) throw fail("the issue status");
 
-  const status = MIRRORED_STATUSES.find((candidate) => candidate === stateType);
-  if (status === undefined) {
+  const status = MIRRORED_STATUSES.find((candidate) => candidate === stateType) ?? null;
+  if (status === null && statusSent) {
     const label = sanitizeProviderText(readString(value, "identifier") ?? id);
     const kind = STATE_TYPE.test(stateType)
       ? `of type "${stateType}", which AgencyOS does not mirror`
@@ -525,7 +534,7 @@ const findUserId = async (
 const toPayloadIssue = (
   payload: unknown,
   operation: string,
-  requestedAssignee: string | null | undefined,
+  answer: Omit<IssueAnswer, "acted">,
 ): LinearIssue => {
   if (!isRecord(payload) || typeof payload.success !== "boolean") {
     throw new LinearClientError(
@@ -536,7 +545,7 @@ const toPayloadIssue = (
   if (!payload.success) {
     throw new LinearClientError(`Linear did not carry out ${operation}.`);
   }
-  return toLinearIssue(payload.issue, operation, requestedAssignee, true);
+  return toLinearIssue(payload.issue, operation, { ...answer, acted: true });
 };
 
 const requireTitle = (title: string): string => {
@@ -640,7 +649,10 @@ export const createLinearHttpClient = (
           },
         },
       });
-      const issue = toPayloadIssue(data.issueCreate, "issueCreate", input.assignee);
+      const issue = toPayloadIssue(data.issueCreate, "issueCreate", {
+        requestedAssignee: input.assignee,
+        statusSent: true,
+      });
       return withMatch(issue, input.assignee, assignee);
     },
 
@@ -654,22 +666,23 @@ export const createLinearHttpClient = (
       const changes: Record<string, unknown> = {};
       if (input.title !== undefined) changes.title = requireTitle(input.title);
       if (input.description !== undefined) changes.description = input.description;
+      const answer = { requestedAssignee: input.assignee, statusSent: input.status !== undefined };
 
-      let current: Data | undefined;
-      if (input.status !== undefined) {
-        // Moving an issue to the first status of the type it already has would
-        // undo a step taken in Linear, such as In Review back to In Progress.
-        current = await readIssue(id);
-        if (readString(current, "state", "type") !== input.status) {
-          changes.stateId = await stateIdFor(input.status);
-        }
+      // Read first, whatever is given: issueUpdate also acts on an archived
+      // issue (IssueUpdateInput.trashed in schema.graphql), so only this read
+      // tells an issue in the trash, or deleted, from one to write to.
+      const current = await readIssue(id);
+      // Moving an issue to the first status of the type it already has would
+      // undo a step taken in Linear, such as In Review back to In Progress.
+      if (input.status !== undefined && readString(current, "state", "type") !== input.status) {
+        changes.stateId = await stateIdFor(input.status);
       }
       const assignee = input.assignee === undefined ? {} : await assigneeInput(input.assignee);
       Object.assign(changes, assignee);
 
       if (Object.keys(changes).length === 0) {
         // Nothing to change, so answer with the issue instead of sending an empty update.
-        const issue = toLinearIssue(current ?? (await readIssue(id)), "issue", input.assignee, false);
+        const issue = toLinearIssue(current, "issue", { ...answer, acted: false });
         return withMatch(issue, input.assignee, assignee);
       }
 
@@ -681,7 +694,7 @@ export const createLinearHttpClient = (
         document: ISSUE_UPDATE_MUTATION,
         variables: { id, input: changes },
       });
-      const issue = toPayloadIssue(data.issueUpdate, "issueUpdate", input.assignee);
+      const issue = toPayloadIssue(data.issueUpdate, "issueUpdate", answer);
       return withMatch(issue, input.assignee, assignee);
     },
   };

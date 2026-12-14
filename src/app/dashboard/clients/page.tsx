@@ -66,7 +66,7 @@ const ClientsPage = async () => {
               <li key={client.id} className="py-3">
                 <Link
                   href={`/dashboard/clients/${client.id}`}
-                  className="font-medium text-teal-800 hover:underline"
+                  className="inline-block py-1 font-medium text-teal-800 wrap-anywhere hover:underline"
                 >
                   {client.name}
                 </Link>

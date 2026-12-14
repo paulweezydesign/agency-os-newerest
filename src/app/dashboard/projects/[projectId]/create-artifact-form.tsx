@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useId, useRef } from "react";
 import { createArtifactAction, type ArtifactActionState } from "./actions";
 
 const initialState: ArtifactActionState = {};
@@ -12,6 +12,13 @@ type CreateArtifactFormProps = {
 export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
   const action = createArtifactAction.bind(null, projectId);
   const [state, formAction, pending] = useActionState(action, initialState);
+  const errorId = useId();
+  const submitRef = useRef<HTMLButtonElement>(null);
+
+  // The button is disabled while the form is sent, which drops focus.
+  useEffect(() => {
+    if (state !== initialState) submitRef.current?.focus();
+  }, [state]);
 
   return (
     <form action={formAction} className="grid gap-3">
@@ -29,7 +36,9 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
         </select>
       </label>
       <label className="flex flex-col gap-1 text-sm text-slate-700">
-        Title
+        <span>
+          Title<span aria-hidden="true"> (required)</span>
+        </span>
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="title"
@@ -37,7 +46,9 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
         />
       </label>
       <label className="flex flex-col gap-1 text-sm text-slate-700">
-        Body
+        <span>
+          Body<span aria-hidden="true"> (required)</span>
+        </span>
         <textarea
           className="rounded-md border border-slate-300 px-3 py-2"
           name="body"
@@ -46,9 +57,13 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
         />
       </label>
       {state.error ? (
-        <p className="text-sm text-red-700">{state.error}</p>
+        <p id={errorId} role="alert" className="text-sm text-red-700">
+          {state.error}
+        </p>
       ) : null}
       <button
+        ref={submitRef}
+        aria-describedby={state.error ? errorId : undefined}
         className="w-fit rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 disabled:opacity-60"
         disabled={pending}
         type="submit"

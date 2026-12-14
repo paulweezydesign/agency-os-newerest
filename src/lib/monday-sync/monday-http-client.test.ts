@@ -505,15 +505,11 @@ describe("Monday HTTP client readItem", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
-  it("still refuses to read an unmapped status as one when nothing is given to update", async () => {
-    const { monday } = setup([{ json: itemsBody([{ id: "status", text: "Stuck" }]) }], minimalConfig);
+  it("answers an unmapped status as null, never as one of the three, when nothing is given to update", async () => {
+    const { scripted, monday } = setup([{ json: itemsBody([{ id: "status", text: "Stuck" }]) }], minimalConfig);
 
-    const error = await capture(monday.updateItem(ITEM_ID, {}));
-
-    expect(error.message).toBe(
-      `Monday.com holds item ${ITEM_ID}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
-    );
-    expect(error.outcome).toBe("not_performed");
+    await expect(monday.updateItem(ITEM_ID, {})).resolves.toMatchObject({ id: ITEM_ID, status: null });
+    expect(scripted.requests).toHaveLength(1);
   });
 });
 
@@ -711,7 +707,7 @@ describe("Monday HTTP client failures", () => {
     expect(error.outcome).toBe("unknown");
   });
 
-  it("does not guess a status the configured labels do not name", async () => {
+  it("does not guess a status the configured labels do not name, when the status was sent", async () => {
     const { monday } = setup([
       {
         json: itemBody("change_multiple_column_values", {}, [
@@ -722,12 +718,66 @@ describe("Monday HTTP client failures", () => {
       },
     ]);
 
-    const error = await capture(monday.updateItem(ITEM_ID, { title: "Draft homepage" }));
+    const error = await capture(monday.updateItem(ITEM_ID, { title: "Draft homepage", status: "done" }));
 
     expect(error.message).toBe(
       `Monday.com saved item ${ITEM_ID}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
     );
     expect(error.outcome).toBe("unknown");
+  });
+
+  it("does not guess a status the configured labels do not name for a created item, which always sends one", async () => {
+    const { monday } = setup([
+      {
+        json: itemBody("create_item", {}, [
+          { id: "status", text: "Stuck" },
+          { id: "long_text", text: "Scope agreed with the client." },
+          { id: "text", text: "alice@agency.test" },
+        ]),
+      },
+    ]);
+
+    const error = await capture(monday.createItem(input));
+
+    expect(error.message).toBe(
+      `Monday.com saved item ${ITEM_ID}, but its status is not one of the labels in MONDAY_STATUS_LABEL_TODO, MONDAY_STATUS_LABEL_IN_PROGRESS or MONDAY_STATUS_LABEL_DONE.`,
+    );
+    expect(error.outcome).toBe("unknown");
+  });
+
+  it.each([
+    ["a label the configured labels do not name", "Stuck"],
+    ["a blank label", null],
+  ])("leaves %s as it is when the status was not sent, and answers it as null", async (_label, text) => {
+    const { scripted, monday } = setup([
+      {
+        json: itemBody("change_multiple_column_values", {}, [
+          { id: "status", text },
+          { id: "long_text", text: "Scope agreed with the client." },
+          { id: "text", text: "bob@agency.test" },
+        ]),
+      },
+    ]);
+
+    const item = await monday.updateItem(ITEM_ID, {
+      title: "Draft homepage",
+      description: "Scope agreed with the client.",
+      assignee: "bob@agency.test",
+    });
+
+    expect(scripted.requests).toHaveLength(1);
+    expect(columnValuesOf(scripted.requests[0])).toEqual({
+      long_text: { text: "Scope agreed with the client." },
+      text: "bob@agency.test",
+      name: "Draft homepage",
+    });
+    expect(item).toEqual({
+      id: ITEM_ID,
+      title: "Draft homepage",
+      description: "Scope agreed with the client.",
+      status: null,
+      assignee: "bob@agency.test",
+    });
   });
 });
 

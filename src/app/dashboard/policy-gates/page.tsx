@@ -1,4 +1,4 @@
-import { historicalGateBlockReason } from "@/lib/policy-gates/schemas";
+import { historicalGateBlockReason, type PolicyGate } from "@/lib/policy-gates/schemas";
 import { createMongoosePolicyGateRepository } from "@/lib/policy-gates/mongoose-policy-gate-repository";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -14,6 +14,17 @@ import { GateActionSummary, GateConnectionNote, GateOutcomeView } from "./gate-o
 import { RequestClientEmailForm } from "./request-client-email-form";
 
 export const dynamic = "force-dynamic";
+
+// Read after "Approve", "Deny" or "Project", so each control says which gate it acts on.
+const gateName = (gate: PolicyGate): string => {
+  const { subject, to } = gate.payload;
+  return [
+    gate.actionType,
+    gate.dryRun ? "dry run" : undefined,
+    typeof subject === "string" ? `"${subject}"` : undefined,
+    typeof to === "string" ? `to ${to}` : gate.projectId ? `for project ${gate.projectId}` : undefined,
+  ].filter(Boolean).join(" ");
+};
 
 const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateId?: string }> }) => {
   const authSession = toAuthSession(await auth());
@@ -41,7 +52,7 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
 
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-10">
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
@@ -80,28 +91,29 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-medium text-slate-900">
+        <h2 id="pending-gates" className="text-lg font-medium text-slate-900">
           Pending ({pending.length})
         </h2>
         {pending.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">No pending gates.</p>
         ) : (
-          <ul className="mt-4 grid gap-3">
+          <ul className="mt-4 grid gap-3" aria-labelledby="pending-gates">
             {pending.map((gate) => {
               const action = describeGateAction(gate);
               return (
                 <li
                   key={gate.id}
                   id={`gate-${gate.id}`}
-                  className="rounded-md border border-slate-200 px-4 py-3"
+                  tabIndex={-1}
+                  className="min-w-0 rounded-md border border-slate-200 px-4 py-3"
                 >
-                  <p className="font-medium text-slate-900">{gate.actionType}{gate.dryRun ? " · dry run, zero sends" : ""}</p>
+                  <h3 className="font-medium text-slate-900">{gate.actionType}{gate.dryRun ? " · dry run, zero sends" : ""}</h3>
                   <p className="mt-1 text-sm text-slate-600">
                     Requested by {gate.requestedBy}
                     {gate.projectId ? ` · project ${gate.projectId}` : ""}
                   </p>
                   {action ? <GateActionSummary action={action} /> : null}
-                  <pre className="mt-2 overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-700">
+                  <pre className="mt-2 whitespace-pre-wrap wrap-anywhere rounded bg-slate-50 p-2 text-xs text-slate-700">
                     {JSON.stringify(gate.payload, null, 2)}
                   </pre>
                   {historicalGateBlockReason(gate) ? (
@@ -117,6 +129,7 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
                       <div className="mt-3">
                         <PolicyGateDecisionButtons
                           gateId={gate.id}
+                          gateName={gateName(gate)}
                           describedBy={`gate-${gate.id}-connection`}
                         />
                       </div>
@@ -130,18 +143,19 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-medium text-slate-900">Recent decisions</h2>
+        <h2 id="recent-decisions" className="text-lg font-medium text-slate-900">Recent decisions</h2>
         {decided.length === 0 ? (
           <p className="mt-4 text-sm text-slate-600">No decisions yet.</p>
         ) : (
-          <ul className="mt-4 grid gap-2">
+          <ul className="mt-4 grid gap-2" aria-labelledby="recent-decisions">
             {decided.map((gate) => {
               const outcome = describeGateOutcome(gate);
               return (
                 <li
                   key={gate.id}
                   id={`gate-${gate.id}`}
-                  className="rounded-md border border-slate-100 px-3 py-2 text-sm text-slate-700"
+                  tabIndex={-1}
+                  className="min-w-0 rounded-md border border-slate-100 px-3 py-2 text-sm text-slate-700"
                 >
                   <p>
                     <span className="font-medium text-slate-900">
@@ -160,6 +174,7 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
                           className="text-teal-800 underline"
                         >
                           Project
+                          <span className="sr-only">{` of ${gateName(gate)}`}</span>
                         </Link>
                       </>
                     ) : null}
@@ -167,7 +182,7 @@ const PolicyGatesPage = async ({ searchParams }: { searchParams: Promise<{ gateI
                   <GateOutcomeView outcome={outcome} />
                   {outcome.recoverable ? (
                     <div className="mt-2">
-                      <PolicyGateDecisionButtons gateId={gate.id} recovery />
+                      <PolicyGateDecisionButtons gateId={gate.id} gateName={gateName(gate)} recovery />
                     </div>
                   ) : null}
                 </li>

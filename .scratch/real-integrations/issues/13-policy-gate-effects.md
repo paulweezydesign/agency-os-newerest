@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — Resend adapter, 02 — Slack adapter and notifier, 05 — Stripe adapter
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/policy-gates/` (all files), `src/lib/stripe/deposit-service.ts`, `deposit-service.test.ts`, new `src/lib/stripe/deposit-request-*.ts`, `src/lib/project-artifacts/send-sow.ts`, `src/lib/demo/` and every test that imports the demo effect runner.
 

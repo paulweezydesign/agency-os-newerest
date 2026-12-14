@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 — Slack adapter and notifier (done), 07 — Linear adapter (done)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #38, merged December 10)
 
 **Owns:** `src/lib/linear/` except the client files, `src/app/api/webhooks/linear/`, and `src/lib/webhooks/` (all files), where this package builds the webhook event ledger that the Stripe and Monday.com webhooks reuse. In `src/app/api/webhooks/webhook-routes.test.ts`, only the Linear cases.
 

@@ -4,7 +4,7 @@
 
 **Blocked by:** nothing (20 is committed)
 
-**Status:** ready-for-agent
+**Status:** done (pull request #39, merged December 12)
 
 **Owns:** `src/lib/linear/` and `src/lib/monday-sync/` (all files) and their tests; `src/lib/tasks/` (all files) and their tests; `src/lib/slack/notifying-sync-log-repository.ts`, its test and `src/lib/slack/wiring.test.ts`; `src/app/api/webhooks/linear/` and `src/app/api/webhooks/monday/` and their tests; and, only if the after-response mirroring in item 7 needs it, `src/app/api/projects/[projectId]/tasks/route.ts`, `src/app/api/tasks/[taskId]/route.ts`, `src/app/dashboard/projects/[projectId]/actions.ts` and `src/lib/agents/get-project-manager-agent.ts`. Do not edit docs: list every doc line that must change under `outside_ownership`, with the file and the new wording.
 

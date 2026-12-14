@@ -15,7 +15,7 @@ import {
   type LinearIssue,
 } from "./linear-client";
 import { createLinearHttpClient } from "./linear-http-client";
-import type { LinearOutboundIssue } from "./map-task";
+import { mapAgencyTaskToLinear, type LinearOutboundIssue } from "./map-task";
 import { syncTaskToLinear } from "./push-task-to-linear";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import { createUuidLinearClient } from "./testing/uuid-linear-client";
@@ -648,9 +648,10 @@ describe("syncTaskToLinear sends one push at a time", () => {
     held.release();
     await first;
 
+    // The status did not change after the first push sent it, so the second leaves it out.
     expect(held.received.map((input) => [input.status, input.assignee])).toEqual([
       ["started", null],
-      ["started", "bob@agency.test"],
+      [undefined, "bob@agency.test"],
     ]);
     expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "bob@agency.test" });
   });
@@ -1120,5 +1121,202 @@ describe("syncTaskToLinear saves which Linear user the assignee matched", () => 
 
     expect((await first).status).toBe("synced");
     expect(await saved()).toBeNull();
+  });
+});
+
+/**
+ * A linked Task whose status Linear took from AgencyOS in a first push.
+ * `inputs` lists what each later update sent.
+ */
+const pushedSetup = async () => {
+  const context = await linkedSetup();
+  expect((await context.sync(context.task)).status).toBe("synced");
+  context.linear.calls.length = 0;
+  const inputs: Array<Partial<LinearOutboundIssue>> = [];
+  const update = context.linear.client.updateIssue;
+  context.linear.client.updateIssue = (id, input) => {
+    inputs.push(input);
+    return update(id, input);
+  };
+  return { ...context, inputs };
+};
+
+/** As pushedSetup, with the issue then moved in Linear to a state AgencyOS has no equivalent for (null in the double), such as canceled. */
+const canceledSetup = async () => {
+  const context = await pushedSetup();
+  context.linear.issues.set(context.issueId, { ...context.linear.issues.get(context.issueId)!, status: null });
+  return context;
+};
+
+describe("syncTaskToLinear keeps a state AgencyOS has no equivalent for", () => {
+  it("leaves a canceled issue canceled for an assignee-only save, sends the rest and logs success", async () => {
+    const { linear, issueId, sync, save, logs, inputs } = await canceledSetup();
+
+    const saved = await save({ assignee: "bob@agency.test", title: "Ship homepage" });
+    const result = await sync(saved);
+
+    expect(result).toEqual({ status: "synced", task: saved, linearIssueId: issueId });
+    expect(inputs).toEqual([{ title: "Ship homepage", description: "Scope", assignee: "bob@agency.test" }]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: null, title: "Ship homepage", assignee: "bob@agency.test" });
+    const [latest] = await logs();
+    expect(latest).toMatchObject({
+      outcome: "success",
+      linearIssueId: issueId,
+      message: "Updated Linear issue status/assignee from AgencyOS task",
+      details: { mapped: mapAgencyTaskToLinear(saved), statusSent: false },
+    });
+  });
+
+  it("sends a status changed in AgencyOS, which replaces the canceled state", async () => {
+    const { linear, issueId, sync, save, logs, inputs } = await canceledSetup();
+
+    await sync(await save({ status: "done" }));
+
+    expect(inputs.map((input) => input.status)).toEqual(["completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    expect((await logs())[0]?.details).not.toHaveProperty("statusSent");
+  });
+
+  it("sends the status again after it changed and changed back, even though it matches what was last sent", async () => {
+    const { linear, tasks, task, issueId, sync, save, inputs } = await pushedSetup();
+    // Someone moves the issue on in Linear, and Linear's webhook writes it to the Task.
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "started" });
+    await tasks.updateByTenantAndId("tenant-a", task.id, { status: "in_progress" });
+
+    // A user moves the Task back to the status AgencyOS last sent.
+    await sync(await save({ status: "todo" }));
+
+    expect(inputs.map((input) => input.status)).toEqual(["unstarted"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "unstarted" });
+  });
+
+  it.each([
+    ["refused", "not_performed" as const],
+    ["may have been carried out", "unknown" as const],
+  ])("sends a status again on the next save when the push that sent it was %s", async (_label, outcome) => {
+    const { linear, issueId, sync, save, inputs } = await canceledSetup();
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = async (id, input) => {
+      linear.client.updateIssue = update;
+      inputs.push(input);
+      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome });
+    };
+
+    expect((await sync(await save({ status: "done" }))).status).toBe("failed");
+    expect((await sync(await save({ assignee: "bob@agency.test" }))).status).toBe("synced");
+
+    expect(inputs.map((input) => input.status)).toEqual(["completed", "completed"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: "bob@agency.test" });
+  });
+
+  it("keeps the status revision only with the finish of a push Linear carried out that sent the status", async () => {
+    const { linear, tasks, sync, save } = await canceledSetup();
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = async () => {
+      linear.client.updateIssue = update;
+      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome: "unknown" });
+    };
+
+    await sync(await save({ status: "done" }));
+    await sync(await save({ status: "in_progress" }));
+    await sync(await save({ assignee: "bob@agency.test" }));
+
+    const kept = finish.mock.calls.map((call) => call[5]);
+    expect(kept).toEqual([undefined, expect.any(Number), undefined]);
+    expect(finish.mock.calls.every((call) => call[2] === "linearIssueId")).toBe(true);
+  });
+
+  it("does not send an unchanged status again for a save that gave way", async () => {
+    const { linear, issueId, sync, save } = await linkedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ status: "done" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ title: "Ship homepage" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received).toEqual([
+      { title: "Draft homepage", description: "Scope", status: "completed", assignee: null },
+      { title: "Ship homepage", description: "Scope", assignee: null },
+    ]);
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", title: "Ship homepage" });
+  });
+
+  it("sends the status with every create, and not again with the push for a save made while it was created", async () => {
+    const linear = createUuidLinearClient();
+    const held = holdFirst(linear, "createIssue");
+    const { tasks, syncLogs, task } = await setup();
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+    const updates: Array<Partial<LinearOutboundIssue>> = [];
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = (id, input) => {
+      updates.push(input);
+      return update(id, input);
+    };
+
+    const first = sync(task);
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    const later = (await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "bob@agency.test" }))!;
+    expect((await sync(later)).status).toBe("superseded");
+    held.release();
+    await first;
+
+    expect(held.received.map((input) => input.status)).toEqual(["unstarted"]);
+    expect(updates).toEqual([{ title: "Draft homepage", description: "Scope", assignee: "bob@agency.test" }]);
+  });
+});
+
+describe("syncTaskToLinear keeps a canceled state through the Linear adapter", () => {
+  const pushTwice = async (second: ScriptedStep[]) => {
+    const { tasks, syncLogs, task } = await setup({ linearIssueId: ISSUE_ID });
+    const { scripted, linear } = scriptedLinear([
+      // The first push sends the status: the issue already has a state of that type.
+      { json: { data: { issue: issueNode() } } },
+      { json: issueBody("issueUpdate", { title: "Draft homepage" }) },
+      ...second,
+    ]);
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear });
+    expect((await sync(task)).status).toBe("synced");
+    const saved = (await tasks.updateByTenantAndId("tenant-a", task.id, { title: "Ship homepage" }))!;
+    return { scripted, result: await sync(saved), tasks, syncLogs, task };
+  };
+
+  it("adds no request, sends no state, and logs success for an issue canceled in Linear", async () => {
+    const { scripted, result, syncLogs } = await pushTwice([
+      { json: { data: { issue: issueNode({ state: { type: "canceled" } }) } } },
+      { json: issueBody("issueUpdate", { title: "Ship homepage", state: { type: "canceled" } }) },
+    ]);
+
+    expect(result).toMatchObject({ status: "synced", linearIssueId: ISSUE_ID });
+    expect(scripted.remaining()).toBe(0);
+    expect(scripted.requests.map(operationOf)).toEqual(["Issue", "IssueUpdate", "Issue", "IssueUpdate"]);
+    expect((scripted.requests[3]?.json as { variables: { input: object } }).variables.input).toEqual({
+      title: "Ship homepage",
+      description: "Scope",
+      assigneeId: null,
+    });
+    expect((await syncLogs.listByTenant("tenant-a")).map((log) => log.outcome)).toEqual(["success", "success"]);
+  });
+
+  it("still relinks an issue in Linear's trash when the push leaves the status out", async () => {
+    const NEW_ID = "3a7f4d5b-8c2e-4f60-9b1c-1d2e3f4a5b6c";
+    const { scripted, result, tasks, task } = await pushTwice([
+      { json: { data: { issue: issueNode({ trashed: true }) } } },
+      { json: statesBody },
+      { json: issueBody("issueCreate", { id: NEW_ID, identifier: "ENG-124", title: "Ship homepage" }) },
+    ]);
+
+    expect(result).toMatchObject({ status: "synced", linearIssueId: NEW_ID });
+    expect(scripted.remaining()).toBe(0);
+    expect(scripted.requests.map(operationOf)).toEqual([
+      "Issue",
+      "IssueUpdate",
+      "Issue",
+      "TeamWorkflowStates",
+      "IssueCreate",
+    ]);
+    expect((await tasks.getByTenantAndId("tenant-a", task.id))?.linearIssueId).toBe(NEW_ID);
   });
 });

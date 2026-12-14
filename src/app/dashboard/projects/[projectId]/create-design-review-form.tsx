@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 
 export const CreateDesignReviewForm = ({
   projectId,
@@ -13,6 +13,7 @@ export const CreateDesignReviewForm = ({
   const [assetUrl, setAssetUrl] = useState("");
   const [figmaUrl, setFigmaUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -40,7 +41,7 @@ export const CreateDesignReviewForm = ({
   return (
     <form className="flex flex-col gap-3" onSubmit={onSubmit}>
       <label className="text-sm text-slate-700">
-        Title
+        Title<span aria-hidden="true"> (required)</span>
         <input
           className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
           value={title}
@@ -66,9 +67,14 @@ export const CreateDesignReviewForm = ({
           placeholder="https://www.figma.com/file/... or /design/..."
         />
       </label>
-      {error ? <p className="text-sm text-red-700">{error}</p> : null}
+      {error ? (
+        <p id={errorId} role="alert" className="text-sm text-red-700">
+          {error}
+        </p>
+      ) : null}
       <button
         type="submit"
+        aria-describedby={error ? errorId : undefined}
         className="rounded-md bg-teal-800 px-4 py-2 text-sm text-white hover:bg-teal-700"
       >
         Create design review

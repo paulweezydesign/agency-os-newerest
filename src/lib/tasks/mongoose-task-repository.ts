@@ -1,12 +1,14 @@
+import type { UpdateWithAggregationPipeline } from "mongoose";
 import {
   TRACKER_LINK_CLAIM_TTL_MS,
+  type ClaimedTrackerPush,
   type LinearAssigneeMatch,
   type TaskCreateRecord,
   type TaskRepository,
   type TaskUpdateRecord,
   type TrackerLinkField,
 } from "./task-repository";
-import { getTaskModel } from "./task-model";
+import { getTaskModel, type TaskDocument } from "./task-model";
 import type { Task, TaskStatus } from "./schemas";
 
 const toTask = (doc: {
@@ -44,6 +46,11 @@ const CLAIM_PATHS: Record<TrackerLinkField, "mondayLinkClaim" | "linearLinkClaim
   linearIssueId: "linearLinkClaim",
 };
 
+const STATUS_REVISION_PATHS: Record<TrackerLinkField, "mondayStatusRevision" | "linearStatusRevision"> = {
+  mondayItemId: "mondayStatusRevision",
+  linearIssueId: "linearStatusRevision",
+};
+
 type ClaimDrop = { $set?: Record<string, unknown>; $unset: Record<string, 1> };
 
 /**
@@ -55,6 +62,53 @@ const withLinearAssignee = (update: ClaimDrop, match: LinearAssigneeMatch | null
   if (match === undefined) return update;
   if (match === null) return { ...update, $unset: { ...update.$unset, linearAssignee: 1 } };
   return { ...update, $set: { ...update.$set, linearAssignee: { name: match.name, userId: match.userId } } };
+};
+
+/**
+ * Adds the status revision a push sent to the update that drops its claim,
+ * when it is given, so both land in one atomic write.
+ */
+const withStatusRevision = (
+  update: ClaimDrop,
+  field: TrackerLinkField,
+  statusRevision: number | undefined,
+): ClaimDrop =>
+  statusRevision === undefined
+    ? update
+    : { ...update, $set: { ...update.$set, [STATUS_REVISION_PATHS[field]]: statusRevision } };
+
+/**
+ * The one write that applies a patch with a status, as an update pipeline:
+ * only a pipeline can compare the stored status and set the revision from
+ * that comparison in the same atomic write. When the status changes, the
+ * revision moves on; otherwise it stays as it is (a field path to a missing
+ * field is the missing value, so an absent revision stays absent). Mongoose
+ * does not cast a pipeline, so each value is passed as a literal, which also
+ * keeps a value that starts with "$" from being read as a field.
+ * https://www.mongodb.com/docs/manual/tutorial/update-documents-with-aggregation-pipeline/
+ * https://mongoosejs.com/docs/migrating_to_9.html#update-pipelines-disallowed-by-default
+ */
+const statusUpdate = (patch: TaskUpdateRecord, status: TaskStatus): UpdateWithAggregationPipeline => {
+  const changes = { $ne: ["$status", { $literal: status }] };
+  const next = { $add: [{ $ifNull: ["$statusRevision", 0] }, 1] };
+  const values = Object.entries(patch).filter(([, value]) => value !== undefined);
+  return [
+    {
+      $set: {
+        ...Object.fromEntries(values.map(([path, value]) => [path, { $literal: value }])),
+        statusRevision: { $cond: [changes, next, "$statusRevision"] },
+      },
+    },
+  ];
+};
+
+const claimedPush = (doc: TaskDocument, field: TrackerLinkField): ClaimedTrackerPush => {
+  const statusRevision = doc.statusRevision ?? 0;
+  return {
+    task: toTask(doc),
+    statusRevision,
+    statusMirrored: doc[STATUS_REVISION_PATHS[field]] === statusRevision,
+  };
 };
 
 export const createMongooseTaskRepository = (): TaskRepository => ({
@@ -95,14 +149,61 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     return doc ? toTask(doc) : null;
   },
   updateByTenantAndId: async (tenantId, id, patch: TaskUpdateRecord) => {
-    const model = getTaskModel();
     if (!OBJECT_ID.test(id)) {
       return null;
     }
-    const doc = await model
-      .findOneAndUpdate({ _id: id, tenantId }, { $set: patch }, { returnDocument: "after" })
+    const doc = await getTaskModel()
+      .findOneAndUpdate(
+        { _id: id, tenantId },
+        patch.status === undefined ? { $set: patch } : statusUpdate(patch, patch.status),
+        { returnDocument: "after", updatePipeline: patch.status !== undefined },
+      )
       .exec();
     return doc ? toTask(doc) : null;
+  },
+  getStatusRevision: async (tenantId, id, field) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    const kept = STATUS_REVISION_PATHS[field];
+    // https://mongoosejs.com/docs/tutorials/lean.html
+    const doc = await getTaskModel()
+      .findOne({ _id: id, tenantId })
+      .select({ status: 1, statusRevision: 1, [kept]: 1 })
+      .lean()
+      .exec();
+    return doc
+      ? { status: doc.status, statusRevision: doc.statusRevision ?? 0, keptRevision: doc[kept] ?? null }
+      : null;
+  },
+  holdTrackerStatus: async (tenantId, id, field, record, seen) => {
+    if (!OBJECT_ID.test(id)) {
+      return false;
+    }
+    const kept = STATUS_REVISION_PATHS[field];
+    // One compare-and-set on the record that reported and the status,
+    // revision and kept revision the handler read; `null` also matches a
+    // missing field, so a Task stored without a revision reads as 0 and one
+    // with nothing kept as null. A hold is not a change to the Task, so it
+    // leaves `updatedAt` alone.
+    // https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
+    // https://www.mongodb.com/docs/manual/tutorial/query-for-null-fields/
+    // https://mongoosejs.com/docs/timestamps.html#disabling-timestamps
+    const { matchedCount } = await getTaskModel()
+      .updateOne(
+        {
+          _id: id,
+          tenantId,
+          [field]: record,
+          status: seen.status,
+          statusRevision: seen.statusRevision === 0 ? { $in: [0, null] } : seen.statusRevision,
+          [kept]: seen.keptRevision,
+        },
+        { $set: { [kept]: seen.statusRevision } },
+        { timestamps: false },
+      )
+      .exec();
+    return matchedCount === 1;
   },
   claimTrackerPush: async (tenantId, id, field, { token, now }) => {
     if (!OBJECT_ID.test(id)) {
@@ -126,7 +227,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
         { returnDocument: "after", timestamps: false },
       )
       .exec();
-    return doc ? toTask(doc) : null;
+    return doc ? claimedPush(doc, field) : null;
   },
   markTrackerPushPending: async (tenantId, id, field, now) => {
     if (!OBJECT_ID.test(id)) {
@@ -146,7 +247,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       .exec();
     return doc?.[claim]?.at ?? null;
   },
-  finishTrackerPush: async (tenantId, id, field, token, linearAssignee) => {
+  finishTrackerPush: async (tenantId, id, field, token, linearAssignee, statusRevision) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -156,13 +257,13 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        withLinearAssignee({ $unset: { [claim]: 1 } }, linearAssignee),
+        withStatusRevision(withLinearAssignee({ $unset: { [claim]: 1 } }, linearAssignee), field, statusRevision),
         { returnDocument: "before", timestamps: false },
       )
       .exec();
     return doc ? { task: toTask(doc), pending: doc[claim]?.pending === true } : null;
   },
-  completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee) => {
+  completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee, statusRevision) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -170,7 +271,11 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        withLinearAssignee({ $set: { [field]: link }, $unset: { [claim]: 1 } }, linearAssignee),
+        withStatusRevision(
+          withLinearAssignee({ $set: { [field]: link }, $unset: { [claim]: 1 } }, linearAssignee),
+          field,
+          statusRevision,
+        ),
         { returnDocument: "after" },
       )
       .exec();

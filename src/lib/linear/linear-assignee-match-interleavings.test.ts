@@ -170,29 +170,29 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       gated(
         `claim ${field}`,
         () => checked(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim)),
-        (task, push) => {
-          if (task === null || push === undefined || field !== "linearIssueId") return;
+        (claimed, push) => {
+          if (claimed === null || push === undefined || field !== "linearIssueId") return;
           push.claimOrder = linearClaims += 1;
-          push.claimed = task;
+          push.claimed = claimed.task;
           push.linearDone = false;
         },
       ),
     markTrackerPushPending: (tenantId, id, field, now) =>
       gated(`mark ${field}`, () => checked(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now))),
-    finishTrackerPush: (tenantId, id, field, token, match) => {
+    finishTrackerPush: (tenantId, id, field, token, match, statusRevision) => {
       const push = pushContext.getStore();
       return gated(`finish ${field} with ${shown(match)}`, () =>
-        checked(`finish ${field}`, () => stored.finishTrackerPush(tenantId, id, field, token, match), {
+        checked(`finish ${field}`, () => stored.finishTrackerPush(tenantId, id, field, token, match, statusRevision), {
           field,
           match,
           push,
         }),
       );
     },
-    completeTrackerLink: (tenantId, id, field, token, link, match) => {
+    completeTrackerLink: (tenantId, id, field, token, link, match, statusRevision) => {
       const push = pushContext.getStore();
       return gated(`link ${field} with ${shown(match)}`, () =>
-        checked(`link ${field}`, () => stored.completeTrackerLink(tenantId, id, field, token, link, match), {
+        checked(`link ${field}`, () => stored.completeTrackerLink(tenantId, id, field, token, link, match, statusRevision), {
           field,
           match,
           push,
