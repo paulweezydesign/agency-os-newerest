@@ -1,6 +1,8 @@
 # Real integrations: what is done and what is left
 
-Updated December 12, 2026. This covers the work that replaced AgencyOS's in-memory stand-ins with real services ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)), and the fixes after it. Each piece of work has a ticket in `.scratch/real-integrations/issues/`; the ticket's status line says where it stands.
+Updated December 14, 2026. This covers the work that replaced AgencyOS's in-memory stand-ins with real services ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)), and the fixes after it. Each piece of work has a ticket in `.scratch/real-integrations/issues/`; the ticket's status line says where it stands.
+
+The private beta ships with every one of these services switched off. What stands between the code and that beta, and the steps only the owner can do, are in [the ship checklist](ship-checklist.md). Nothing on this page has to be finished first.
 
 ## Done, on `main`
 
@@ -23,7 +25,7 @@ Updated December 12, 2026. This covers the work that replaced AgencyOS's in-memo
 
 ## Waiting on the owner
 
-- **GitHub Actions is locked for an account-level reason.** No job has started since `7db991b`: Verify AgencyOS, CodeQL and the Copilot reviews. Every commit since was checked locally instead (typecheck, lint, the full suite against MongoDB on a clean checkout). Once the account is unlocked, re-run the failed jobs on the open pull request's head.
+- **GitHub Actions is locked for an account-level reason.** No job has started since `7db991b`: Verify AgencyOS, CodeQL and the Copilot reviews. Every commit since was checked locally instead (typecheck, lint and the full suite on a clean checkout; the tests that need MongoDB were run against a local replica set for each change that touches stored data), and every Vercel preview build of the branch that ran to its end passed `npm run build` (lint, typecheck, tests, production build). Once the account is unlocked, re-run the failed jobs on the open pull request's head.
 - **Which service to switch on first.** Recommended: Resend, then Stripe in test mode. The variables for each service are in [Connecting outside services](integrations.md).
 - **Merging the open pull request.** Merging to `main` redeploys Production.
 - **Running ticket 34's query.**
