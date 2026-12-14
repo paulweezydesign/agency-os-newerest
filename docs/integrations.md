@@ -174,6 +174,9 @@ A query ranks only the Tenant's 1,000 most recently ingested or replaced documen
 | --- | --- |
 | `OPENAI_API_KEY` | Required |
 | `AGENCYOS_EMBEDDING_MODEL` | Optional |
+| `OPENAI_BASE_URL` | Must not be set. Agent chat, draft suggestions and synthetic agent runs refuse to run while it is |
+
+**Agent chat while the model is not connected.** Chat with the Project Manager, a seed teammate or a spawned teammate does nothing while `OPENAI_API_KEY` is unset. After the sign-in and role checks, `POST /api/agents/<name>/chat` answers 503 at once with "AI model (OpenAI) is not connected. Set OPENAI_API_KEY in the server environment." No agent is built and nothing is read from MongoDB. It also answers 503 while `OPENAI_BASE_URL` is set, because the OpenAI provider bundled with Mastra would send chat requests and the key to that address. Once the key is set, a model call that fails (a rejected key, a timeout, OpenAI being down) answers 502 "The AI model did not answer. Try again; if it keeps failing, check the server log." If the reply had already started, it is cut off and the page shows an error. The function log gets `[agents] <agent name> chat failed: <error class>` and never OpenAI's own message.
 
 **Connection test.** Retrieves the embedding model (`GET /v1/models/<model>`). A restricted project key without Models read access fails this test even though embeddings would work.
 
