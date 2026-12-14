@@ -348,7 +348,7 @@ export async function checkApprovalQueue(ctx, operator) {
   const blockedBefore = ctx.netBlocked().length;
 
   const deniedItem = await openGate(denied);
-  await deniedItem.getByRole("button", { name: "Deny", exact: true }).click();
+  await deniedItem.getByRole("button", { name: /^Deny / }).click();
   await deniedItem.filter({ hasText: "denied" }).waitFor({ timeout: 30000 }).catch(() => undefined);
   const deniedGate = await gateById(operator, denied);
   const deniedAudit = await auditFor(ctx, denied);
@@ -361,8 +361,8 @@ export async function checkApprovalQueue(ctx, operator) {
   });
 
   const refusedItem = await openGate(refused);
-  await refusedItem.getByRole("button", { name: "Approve", exact: true }).click();
-  const message = refusedItem.locator('[role="status"] p');
+  await refusedItem.getByRole("button", { name: /^Approve / }).click();
+  const message = refusedItem.getByRole("alert");
   const messageText = await message.waitFor({ timeout: 30000 }).then(() => message.innerText(), () => null);
   const refusedGate = await gateById(operator, refused);
   const refusedAudit = await auditFor(ctx, refused);
