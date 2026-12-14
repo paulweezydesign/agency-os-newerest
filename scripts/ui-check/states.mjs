@@ -45,6 +45,29 @@ async function sendChat(page, reply) {
   await page.getByRole("textbox", { name: /^Message / }).fill("List the Tasks of the website Project.");
   await page.getByRole("button", { name: "Send" }).click();
 }
+// Playwright cannot break a response part-way, so the page's own fetch answers the next
+// chat request with a reply that breaks after its first piece, as a dropped stream does.
+async function sendChatCutOff(page) {
+  await page.evaluate(() => {
+    const pageFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith("/chat")) return pageFetch(input, init);
+      window.fetch = pageFetch;
+      let sent = false;
+      const body = new ReadableStream({
+        pull: controller => {
+          if (sent) return controller.error(new TypeError("network error"));
+          sent = true;
+          controller.enqueue(new TextEncoder().encode("The first part of a reply from the UI check."));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    };
+  });
+  await sendChat(page);
+}
+const CHAT_CUT_OFF = "The reply stopped part-way because the AI model call failed.";
+const CHAT_EMPTY_REPLY = { status: 200, contentType: "text/plain; charset=utf-8", body: "" };
 
 const createClient = (world, name, contactEmail) => world.post("/api/clients", { name, ...(contactEmail ? { contactEmail } : {}) });
 const createProject = (world, clientId, name) =>
@@ -103,6 +126,7 @@ export const STATES = [
   { name: "not-found", as: "visitor", path: "/this-page-does-not-exist", ready: text("This page could not be found."), expects: ["/this-page-does-not-exist"] },
 
   { name: "dashboard", as: "operator", path: "/dashboard", ready: h1("Dashboard") },
+  { name: "audit-log-empty", as: "operator", path: "/dashboard/audit-log", ready: text("No audit entries yet.") },
   { name: "clients-empty", as: "operator", path: "/dashboard/clients", ready: text("No clients yet.") },
   {
     name: "clients-form-error", as: "operator", path: "/dashboard/clients",
@@ -123,6 +147,16 @@ export const STATES = [
     act: page => sendChat(page),
     ready: text(CHAT_MODEL_MISSING), expects: ["/api/agents/"],
   },
+  {
+    name: "agent-chat-cut-off", as: "operator", path: "/dashboard/agents/tech-lead",
+    act: sendChatCutOff,
+    ready: page => page.getByRole("alert").filter({ hasText: CHAT_CUT_OFF }),
+  },
+  {
+    name: "agent-chat-empty-reply", as: "operator", path: "/dashboard/agents/tech-lead",
+    act: page => sendChat(page, CHAT_EMPTY_REPLY),
+    ready: text("(No reply)"),
+  },
   { name: "project-manager", as: "operator", path: "/dashboard/agents/project-manager", ready: h1("Project Manager") },
   {
     name: "project-manager-chat-failed", as: "operator", path: "/dashboard/agents/project-manager",
@@ -133,6 +167,16 @@ export const STATES = [
     name: "project-manager-chat-canned-reply", as: "operator", path: "/dashboard/agents/project-manager",
     act: page => sendChat(page, CHAT_REPLIES),
     ready: text("A canned reply from the UI check."),
+  },
+  {
+    name: "project-manager-chat-cut-off", as: "operator", path: "/dashboard/agents/project-manager",
+    act: sendChatCutOff,
+    ready: page => page.getByRole("alert").filter({ hasText: CHAT_CUT_OFF }),
+  },
+  {
+    name: "project-manager-chat-empty-reply", as: "operator", path: "/dashboard/agents/project-manager",
+    act: page => sendChat(page, CHAT_EMPTY_REPLY),
+    ready: text("(No reply)"),
   },
   { name: "pilot-empty", as: "operator", path: "/dashboard/operator-pilot", ready: text("No saved leads.") },
   {
@@ -222,6 +266,17 @@ export const STATES = [
     ready: text("Failed to attach Figma file", { exact: false }), expects: ["/design-reviews"],
   },
   {
+    // The check fails the request in the browser, as a dropped connection does; the app never sees it.
+    name: "project-design-review-unreachable", as: "operator", path: world => `/dashboard/projects/${world.data.project.id}`,
+    act: async page => {
+      await page.route("**/api/projects/*/design-reviews", route => route.abort(), { times: 1 });
+      const form = formWith(page, "Create design review");
+      await form.getByLabel("Title").fill("Pricing page design");
+      await form.getByRole("button", { name: "Create design review" }).click();
+    },
+    ready: page => page.getByRole("alert").filter({ hasText: "AgencyOS could not be reached" }), expects: ["/design-reviews"],
+  },
+  {
     name: "project-sow-queued", as: "operator", path: world => `/dashboard/projects/${world.data.project.id}`,
     act: page => page.getByRole("button", { name: "Send to Client (policy gate)" }).click(),
     ready: page => page.locator('[role="status"] p').first(),
@@ -258,6 +313,36 @@ export const STATES = [
     act: (page, world) => gate(page, world.data.refusedGate).getByRole("button", { name: /^Approve / }).click(),
     ready: (page, world) => gate(page, world.data.refusedGate).getByRole("alert"),
   },
+  {
+    // Writes made through the app above, and more than one page of them.
+    name: "audit-log", as: "operator", path: "/dashboard/audit-log",
+    setup: async world => {
+      const client = await createClient(world, "Audit Example");
+      const project = await createProject(world, client.id, "Audit trail project");
+      for (let index = 1; index <= 50; index++) await world.post(`/api/projects/${project.id}/tasks`, { title: `Audit task ${index}` });
+    },
+    ready: page => page.getByRole("link", { name: "Older entries" }),
+  },
+  {
+    name: "audit-log-older", as: "operator", path: "/dashboard/audit-log",
+    act: page => page.getByRole("link", { name: "Older entries" }).click(),
+    ready: page => page.getByRole("link", { name: "Newest entries" }),
+  },
+  {
+    name: "audit-log-details-open", as: "operator", path: "/dashboard/audit-log",
+    act: page => page.locator("summary").first().click(),
+    ready: page => page.locator("details[open] pre").first(),
+  },
+  {
+    name: "audit-log-filtered", as: "operator", path: "/dashboard/audit-log",
+    act: async page => {
+      const correlationId = await page.locator("dd a[href*='correlationId=']").first().innerText();
+      await page.getByLabel("Correlation id").fill(correlationId);
+      await page.getByRole("button", { name: "Show entries" }).click();
+    },
+    ready: page => page.getByRole("heading", { level: 2, name: /^Entries for correlation id / }),
+  },
+  { name: "audit-log-no-match", as: "operator", path: "/dashboard/audit-log?correlationId=no-such-request", ready: text("No entries match this correlation id.") },
   {
     name: "pilot-list", as: "operator", path: "/dashboard/operator-pilot",
     setup: async world => {

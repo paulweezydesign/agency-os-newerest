@@ -36,7 +36,7 @@ export const RecordSpendForm = ({ projectId }: RecordSpendFormProps) => {
           min="0.01"
           step="0.01"
           required
-          aria-invalid={state.error ? true : undefined}
+          aria-invalid={state.invalid}
           aria-describedby={state.error ? errorId : undefined}
         />
       </label>

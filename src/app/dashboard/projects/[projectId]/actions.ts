@@ -27,10 +27,14 @@ export type TaskActionState = {
 
 export type SpendActionState = {
   error?: string;
+  /** The submitted value was refused, as opposed to a failure that is not the field's. */
+  invalid?: true;
 };
 
 export type GithubBindActionState = {
   error?: string;
+  /** The submitted value was refused, as opposed to a failure that is not the field's. */
+  invalid?: true;
 };
 
 export type ArtifactActionState = {
@@ -122,6 +126,7 @@ export const recordProjectSpendAction = async (
   return {
     error:
       "error" in result.body ? result.body.error : "Unable to record spend",
+    ...(result.status === 400 ? { invalid: true } : {}),
   };
 };
 
@@ -152,6 +157,7 @@ export const bindGithubRepoAction = async (
       "error" in result.body
         ? result.body.error
         : "Unable to bind GitHub repo",
+    ...(result.status === 400 ? { invalid: true } : {}),
   };
 };
 

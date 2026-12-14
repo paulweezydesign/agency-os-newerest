@@ -2,17 +2,12 @@
 
 import { useId, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
-
-type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-};
-
-const createId = () =>
-  typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `msg-${Date.now()}`;
+import {
+  ChatMessageText,
+  createId,
+  sendChatTurn,
+  type ChatMessage,
+} from "../agent-chat";
 
 export const ProjectManagerChat = () => {
   const inputId = useId();
@@ -27,70 +22,25 @@ export const ProjectManagerChat = () => {
       return;
     }
 
-    const userMessage: ChatMessage = {
-      id: createId(),
-      role: "user",
-      content: message,
-    };
     const assistantId = createId();
 
     setInput("");
     setError(null);
     setMessages((prev) => [
       ...prev,
-      userMessage,
-      { id: assistantId, role: "assistant", content: "" },
+      { id: createId(), role: "user", content: message, state: "complete" },
+      { id: assistantId, role: "assistant", content: "", state: "streaming" },
     ]);
 
     startTransition(async () => {
-      try {
-        const response = await fetch("/api/agents/project-manager/chat", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-correlation-id": createId(),
-          },
-          body: JSON.stringify({ message, stream: true }),
-        });
-
-        if (!response.ok) {
-          const body = (await response.json().catch(() => null)) as {
-            error?: string;
-          } | null;
-          throw new Error(body?.error ?? "Chat request failed");
-        }
-
-        if (!response.body) {
-          throw new Error("No response stream");
-        }
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let assistantText = "";
-
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) {
-            break;
-          }
-          assistantText += decoder.decode(value, { stream: true });
-          const snapshot = assistantText;
-          setMessages((prev) =>
-            prev.map((entry) =>
-              entry.id === assistantId
-                ? { ...entry, content: snapshot }
-                : entry,
-            ),
-          );
-        }
-      } catch (err) {
-        const messageText =
-          err instanceof Error ? err.message : "Chat request failed";
-        setError(messageText);
-        setMessages((prev) =>
-          prev.filter((entry) => entry.id !== assistantId),
-        );
-      }
+      setError(
+        await sendChatTurn({
+          url: "/api/agents/project-manager/chat",
+          message,
+          assistantId,
+          setMessages,
+        }),
+      );
     });
   };
 
@@ -121,9 +71,7 @@ export const ProjectManagerChat = () => {
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
                 {entry.role === "user" ? "You" : "Project Manager"}
               </p>
-              <p className="mt-1 whitespace-pre-wrap">
-                {entry.content || (isPending ? "…" : "")}
-              </p>
+              <ChatMessageText message={entry} />
             </div>
           ))
         )}

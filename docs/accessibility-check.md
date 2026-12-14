@@ -42,17 +42,30 @@ needs no app and no database. The smoke test is the browser test of the
 
 ## Result
 
-From the last full run, December 14, 16:05 to 16:11 UTC, on commit `94ad112`
-with the uncommitted changes listed under "Fixed" below, Chromium
-158.0.8127.88. The five portal states were checked again after the last change
-to `src/app/(portal)/layout.tsx` (20 page checks, 0 problems).
+From the last full run, December 14, 17:27 to 17:33 UTC, on commit `b147bdd`
+with the uncommitted beta additions (the audit log page, the error pages, and
+the failure messages of the design review form and both chats), Chromium
+158.0.8127.88.
 
-- 52 page states x 2 themes x 2 sizes = 208 page checks. Every state opened.
-- 0 problems of any impact: no axe violation at level A or AA, no
-  best-practice finding, no sideways overflow at 1280, 390 or 320 px, no small
-  tap target, no console error, no failed or outside request.
-- Keyboard: 1,996 Tab stops. None unreachable, unnamed, stuck or under the
-  theme button. The faintest focus indicator measured 4.32:1 in dark and
+- 63 page states x 2 themes x 2 sizes = 252 page checks. Every state opened.
+- No axe violation at level A or AA, no best-practice finding, no sideways
+  overflow at 1280, 390 or 320 px, no small tap target, no console error, no
+  failed or outside request.
+- One finding, a request left open: on `project-empty` the check saw a
+  request for the previous state's Client page (`/dashboard/clients/<id>?_rsc=…`)
+  still open after 15 seconds while the Project page opened. It is counted
+  once in each of that state's four page checks. It is not a request of the
+  Project page, and nothing tonight changed the Client page. It appeared in
+  all three whole runs, and in three of four runs cut off after
+  `project-empty` that kept the four new chat states before it (the fourth
+  logged every request, which changes the timing). It appeared in none when
+  those chat states were left out or replaced by plain visits of the same
+  pages, nor when only the chat states and `project-empty` were run. It looks like a
+  request of the page being left that `next dev` starts while the next page
+  is compiled, and that the browser never reports as ended; the check counts
+  it against the new page. It is not a WCAG, keyboard or layout problem.
+- Keyboard: 3,900 Tab stops. None unreachable, unnamed, stuck or under the
+  theme button. The faintest focus indicator measured 5.04:1 in dark and
   7.22:1 in light.
 - axe could not decide the contrast of one element, on the four portal states
   that show a Project's timeline: the arrow `→` between the two dates. It is
@@ -67,23 +80,34 @@ to `src/app/(portal)/layout.tsx` (20 page checks, 0 problems).
 | Payment pages | pay-thank-you, pay-cancelled | 0 | 0 | 0 | 0 |
 | Page not found | not-found | 0 | 0 | 0 | 0 |
 | Dashboard | dashboard | 0 | 0 | 0 | 0 |
+| Audit log | audit-log-empty, audit-log, audit-log-older, audit-log-details-open, audit-log-filtered, audit-log-no-match | 0 | 0 | 0 | 0 |
 | Clients list | clients-empty, clients-form-error, clients-list | 0 | 0 | 0 | 0 |
 | Client page | client-new, client, client-pipeline-run, client-form-errors, client-dry-run, client-dry-run-no-contact, client-dry-run-paused, client-dry-run-completed | 0 | 0 | 0 | 0 |
-| Project page | project-empty, project, project-form-errors, project-figma-refused, project-sow-queued, project-sow-refused | 0 | 0 | 0 | 0 |
+| Project page | project-empty, project, project-form-errors, project-figma-refused, project-design-review-unreachable, project-sow-queued, project-sow-refused | 1 | 1 | 1 | 1 |
 | Approval queue (policy gates) | gates-empty, gates-form-error, gates-pending, gates-denied, gates-approval-refused, gates-dry-run-approved | 0 | 0 | 0 | 0 |
 | Connections | connections | 0 | 0 | 0 | 0 |
-| Agents | agents, agent, agent-chat-failed | 0 | 0 | 0 | 0 |
-| Project Manager chat | project-manager, project-manager-chat-failed, project-manager-chat-canned-reply | 0 | 0 | 0 | 0 |
+| Agents | agents, agent, agent-chat-failed, agent-chat-cut-off, agent-chat-empty-reply | 0 | 0 | 0 | 0 |
+| Project Manager chat | project-manager, project-manager-chat-failed, project-manager-chat-canned-reply, project-manager-chat-cut-off, project-manager-chat-empty-reply | 0 | 0 | 0 | 0 |
 | Operator pilot | pilot-empty, pilot-form-error, pilot-list, pilot-lead, pilot-lead-form-error, pilot-lead-draft, pilot-lead-declined, pilot-lead-approved | 0 | 0 | 0 | 0 |
 | Client portal | portal-empty, portal, portal-project, portal-review-rejected, portal-review-error | 0 | 0 | 0 | 0 |
 
 The numbers are problems found in that column, over all the states of the row.
 
+The eleven new states, each in both themes at both sizes, were also run on
+their own with the dashboard and the Project form states (68 page checks,
+0 problems).
+
 ### Checked by hand
 
-- All 208 screenshots of the last run were looked at, dark and light, desktop
-  and phone: no clipped text, overlapping controls, unreadable table or half
-  applied theme was seen.
+- All 208 screenshots of the December 14 run before the beta additions were
+  looked at, dark and light, desktop and phone: no clipped text, overlapping
+  controls, unreadable table or half applied theme was seen. For the new
+  states, the screenshots looked at were the audit log (newest page, older
+  page and an entry opened, dark desktop, light desktop and both phones), a
+  cut-off agent reply (light desktop), an empty Project Manager reply (dark
+  phone) and the design review that could not reach AgencyOS (light desktop):
+  long ids wrap inside their column, the incomplete reply keeps its text above
+  "Incomplete: the reply stopped here.", and nothing scrolls sideways.
 - Contrast of ten text elements picked at random across the dashboard, Client,
   Clients, connections and approval queue pages, in both themes, worked out
   from their computed colours: every one passed, from 6.77:1 (12 px grey
@@ -99,8 +123,30 @@ The numbers are problems found in that column, over all the states of the row.
 
 ### Smoke test
 
-On the same tree: 42 checks, 0 failed. The app's server tried no request to a
+On the same tree, right after the whole run: 42 checks, 0 failed. The app's server tried no request to a
 host other than loopback.
+
+### The error pages
+
+The error pages (`src/app/error.tsx` and `src/app/global-error.tsx`) are not
+in the check, because only a page that fails shows them. They were checked in
+a private copy of the tree with `/pay/cancelled` made to throw and, while a
+cookie was set, the root layout made to throw, in both themes at both sizes:
+no axe, keyboard, focus, layout or heading problem. The only finding was the
+console error of the error thrown on purpose. Focus was on the heading
+"This page could not be shown", and with the cause removed, "Try again"
+brought back the page that had failed (the payment page, and the home page
+after the root layout failed). `next dev` also prints the error, with its
+message, in the browser console and in its own overlay. Next.js documents
+that a production build sends the browser only a generic message and the
+digest; no production build was checked here.
+
+To see them yourself, in a copy of the repository, not in your own checkout:
+add `throw new Error("test")` to the body of a page component (for example
+`src/app/pay/cancelled/page.tsx`) for `error.tsx`, or to `RootLayout` in
+`src/app/layout.tsx` for `global-error.tsx`, then run `npm run dev` and open
+that page at `http://localhost:3000`. Close Next's error overlay to see the
+page under it, or run `npm run build` and `npm start` to see only the page.
 
 ## Fixed
 
@@ -131,6 +177,24 @@ In the last verification (uncommitted when this was written):
   The two chat failure states now show the app's own refusal while no model
   key is set.
 
+In the beta additions (uncommitted when this was written):
+
+- The audit log page: a labelled correlation id field in a plain form, each
+  entry's status in words ("Succeeded" or "Failed"), its time in a `<time>`
+  element, "Input and result" in a native `<details>` whose summary names the
+  entry, and long ids and JSON that wrap at 320 px.
+- The error pages: one `main`, one `h1` that takes focus, and the digest as
+  the only detail of the error.
+- The design review form says when AgencyOS could not be reached or the
+  server answered with an error page, keeps what was typed, and keeps focus
+  on its button while it sends. Both chats keep the text of a reply that was
+  cut off and say in text that it is incomplete, and say "(No reply)" for an
+  empty one.
+- The Record spend and Bind GitHub repo fields are marked invalid only when
+  their value was refused. "Nothing was saved because the audit log could
+  not be written" is still tied to the field and announced, but no longer
+  marks the field invalid.
+
 ## Exceptions
 
 None. No WCAG A or AA problem is left open in the states the check reaches.
@@ -150,11 +214,15 @@ None. No WCAG A or AA problem is left open in the states the check reaches.
     Stripe connected;
   - a connected service and its Test connection button on the connections page;
   - an approval that succeeds or fails at Resend or Stripe;
-  - a real or streamed agent reply and AI draft suggestions: they call a model;
+  - a real agent reply, a reply while it streams, and AI draft suggestions:
+    they call a model. The canned, empty and cut-off replies are made by the
+    check in the browser, and the design review that cannot reach AgencyOS
+    is failed by the check in the browser;
   - the Linear sync log with entries, and a design review with a Figma link;
-  - the operator pilot's "storage is unavailable" messages, Next's error page,
-    and the "Nothing was saved because the audit log could not be written"
-    message: each needs a failing database or a crashing page. The audit
+  - the operator pilot's "storage is unavailable" messages, the app's error
+    pages, and the "Nothing was saved because the audit log could not be
+    written" message: each needs a failing database or a crashing page. The
+    error pages were checked by hand (see "The error pages" above). The audit
     message uses the same error element as the form's other errors, which the
     check covers;
   - the browser's own validation bubbles on required fields;

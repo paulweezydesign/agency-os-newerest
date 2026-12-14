@@ -113,7 +113,7 @@ describe("ui-check page states", () => {
   it("covers the empty lists before the states that create data", () => {
     const names = STATES.map((state) => state.name);
     const firstSetup = STATES.findIndex((state) => state.setup);
-    for (const empty of ["clients-empty", "gates-empty", "pilot-empty"]) expect(names.indexOf(empty)).toBeLessThan(firstSetup);
+    for (const empty of ["audit-log-empty", "clients-empty", "gates-empty", "pilot-empty"]) expect(names.indexOf(empty)).toBeLessThan(firstSetup);
     // The seed Client is created when the client first opens the portal.
     expect(names.indexOf("clients-empty")).toBeLessThan(STATES.findIndex((state) => state.as === "client"));
   });
