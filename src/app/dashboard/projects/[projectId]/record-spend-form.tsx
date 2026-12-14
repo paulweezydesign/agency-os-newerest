@@ -40,11 +40,6 @@ export const RecordSpendForm = ({ projectId }: RecordSpendFormProps) => {
           aria-describedby={state.error ? errorId : undefined}
         />
       </label>
-      {state.error ? (
-        <p id={errorId} role="alert" className="text-sm text-red-700">
-          {state.error}
-        </p>
-      ) : null}
       <button
         ref={submitRef}
         className="rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 disabled:opacity-60"
@@ -53,6 +48,11 @@ export const RecordSpendForm = ({ projectId }: RecordSpendFormProps) => {
       >
         {pending ? "Recording…" : "Add spend"}
       </button>
+      {state.error ? (
+        <p id={errorId} role="alert" className="basis-full text-sm text-red-700">
+          {state.error}
+        </p>
+      ) : null}
     </form>
   );
 };

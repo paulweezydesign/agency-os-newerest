@@ -5,6 +5,11 @@ import { quietPage } from "./checks/dom.mjs";
 import { checkKeyboard } from "./checks/keyboard.mjs";
 import { checkLayout, checkOverflowAt } from "./checks/layout.mjs";
 
+// A full-page screenshot draws a fixed element where the first screen ends, over the
+// content there. The theme button is drawn at the end of the page instead, where it
+// sits once the page is scrolled to the bottom. The layout checks measure it where it is.
+const THEME_BUTTON_AT_END = "body { position: relative !important; } body > button.fixed { position: absolute !important; }";
+
 export const themeButton = page => page.getByRole("button", { name: /^Switch to (light|dark) mode$/ });
 const themeOf = page => page.evaluate(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
 
@@ -35,7 +40,7 @@ export async function checkPage(page, { theme, viewport, screenshot }) {
     window.scrollTo(0, 0);
     await document.fonts.ready;
   });
-  if (screenshot) await page.screenshot({ path: screenshot, fullPage: true, animations: "disabled" });
+  if (screenshot) await page.screenshot({ path: screenshot, fullPage: true, animations: "disabled", style: THEME_BUTTON_AT_END });
   const phone = viewport === "phone";
   const axe = await checkAxe(page);
   const basics = await checkBasics(page);

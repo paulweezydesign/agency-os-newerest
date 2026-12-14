@@ -35,13 +35,14 @@ async function submitInvalid(form, fill, watch = form) {
   throw new Error("The form showed no message after an invalid submit");
 }
 
-// The chat request is answered here and never reaches the server, so no model is called.
-const answerChat = (page, response) => page.route("**/api/agents/*/chat", route => route.fulfill(response), { times: 1 });
-const CHAT_FAILS = { status: 503, contentType: "application/json", body: "{}" };
+// Without OPENAI_API_KEY the app refuses chat with a 503 before it builds an agent, so
+// the failed states send the message to the app. The reply state is answered here in the
+// browser instead; that request never reaches the app. No model is called either way.
+const CHAT_MODEL_MISSING = "Set OPENAI_API_KEY in the server environment.";
 const CHAT_REPLIES = { status: 200, contentType: "text/plain; charset=utf-8", body: "A canned reply from the UI check. No model was called." };
-async function sendChat(page, response) {
-  await answerChat(page, response);
-  await page.getByPlaceholder(/^Message /).fill("List the Tasks of the website Project.");
+async function sendChat(page, reply) {
+  if (reply) await page.route("**/api/agents/*/chat", route => route.fulfill(reply), { times: 1 });
+  await page.getByRole("textbox", { name: /^Message / }).fill("List the Tasks of the website Project.");
   await page.getByRole("button", { name: "Send" }).click();
 }
 
@@ -81,7 +82,7 @@ async function approveDryRunGate(page) {
   const link = page.getByRole("link", { name: /^Review gate/ });
   const found = { id: new URL(await link.getAttribute("href"), page.url()).searchParams.get("gateId") };
   await link.click();
-  await gate(page, found).getByRole("button", { name: "Approve", exact: true }).click();
+  await gate(page, found).getByRole("button", { name: /^Approve / }).click();
   await gate(page, found).filter({ hasText: "approved" }).waitFor();
 }
 
@@ -119,14 +120,14 @@ export const STATES = [
   { name: "agent", as: "operator", path: "/dashboard/agents/tech-lead", ready: h1("tech-lead") },
   {
     name: "agent-chat-failed", as: "operator", path: "/dashboard/agents/tech-lead",
-    act: page => sendChat(page, CHAT_FAILS),
-    ready: text("Chat request failed"), expects: ["/api/agents/"],
+    act: page => sendChat(page),
+    ready: text(CHAT_MODEL_MISSING), expects: ["/api/agents/"],
   },
   { name: "project-manager", as: "operator", path: "/dashboard/agents/project-manager", ready: h1("Project Manager") },
   {
     name: "project-manager-chat-failed", as: "operator", path: "/dashboard/agents/project-manager",
-    act: page => sendChat(page, CHAT_FAILS),
-    ready: text("Chat request failed"), expects: ["/api/agents/"],
+    act: page => sendChat(page),
+    ready: text(CHAT_MODEL_MISSING), expects: ["/api/agents/"],
   },
   {
     name: "project-manager-chat-canned-reply", as: "operator", path: "/dashboard/agents/project-manager",
@@ -248,14 +249,14 @@ export const STATES = [
   {
     name: "gates-denied", as: "operator", path: "/dashboard/policy-gates",
     setup: async world => { world.data.deniedGate = await emailGate(world, "An email to deny"); },
-    act: (page, world) => gate(page, world.data.deniedGate).getByRole("button", { name: "Deny", exact: true }).click(),
+    act: (page, world) => gate(page, world.data.deniedGate).getByRole("button", { name: /^Deny / }).click(),
     ready: (page, world) => gate(page, world.data.deniedGate).filter({ hasText: "denied" }),
   },
   {
     name: "gates-approval-refused", as: "operator", path: "/dashboard/policy-gates",
     setup: async world => { world.data.refusedGate = await emailGate(world, "An email that cannot be sent yet"); },
-    act: (page, world) => gate(page, world.data.refusedGate).getByRole("button", { name: "Approve", exact: true }).click(),
-    ready: (page, world) => gate(page, world.data.refusedGate).locator('[role="status"] p'),
+    act: (page, world) => gate(page, world.data.refusedGate).getByRole("button", { name: /^Approve / }).click(),
+    ready: (page, world) => gate(page, world.data.refusedGate).getByRole("alert"),
   },
   {
     name: "pilot-list", as: "operator", path: "/dashboard/operator-pilot",

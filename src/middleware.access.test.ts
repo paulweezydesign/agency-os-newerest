@@ -113,6 +113,14 @@ describe("the page guard in local development with demo sign-in on", () => {
   it("lets a demo operator into the dashboard", async () => {
     expect(passedThrough(await visit("/dashboard", await demo("user-operator", "agent-operator")))).toBe(true);
   });
+
+  // Next.js writes a loopback address as localhost in nextUrl, so a local run opened at
+  // 127.0.0.1 is redirected to another origin. The browser checks open the app at localhost.
+  it("redirects a visit to 127.0.0.1 to localhost", async () => {
+    const response = await middleware(new NextRequest("http://127.0.0.1:3000/dashboard"));
+
+    expect(response.headers.get("location")).toBe("http://localhost:3000/signin?callbackUrl=%2Fdashboard");
+  });
 });
 
 describe("what the page guard covers", () => {

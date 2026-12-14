@@ -63,7 +63,10 @@ request from the pages outside the local app.
   process that serves requests. `next dev` asks registry.npmjs.org for the
   latest Next version when it starts; the guard refuses that too, and 8.1
   lists it apart from the app's own requests.
-- The browser refuses every request to another origin.
+- The browser refuses every request to another origin. The app listens on
+  `127.0.0.1` and is opened as `http://localhost:<port>`, with `AUTH_URL` on
+  the same address: Next.js writes a `127.0.0.1` address as `localhost` in the
+  page guard's redirects, and the session cookie is not sent across the two.
 - The app, the browser and the database connection are stopped at the end,
   in a `finally` block, so a check that throws does not leave them running.
 

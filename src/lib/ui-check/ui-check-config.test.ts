@@ -60,7 +60,7 @@ describe("ui-check app environment", () => {
 
   it("builds an allowlisted environment without inherited keys, proxies or databases", () => {
     const env = checkEnvironment({ ...input, profile: "standard", parent });
-    expect(env).toMatchObject({ NODE_ENV: "development", AGENCYOS_ENABLE_DEMO_AUTH: "true", AUTH_URL: "http://127.0.0.1:3100", MONGODB_URI: databases.uri, AGENCYOS_OPERATOR_PILOT: "true", AGENCYOS_OPERATOR_PILOT_MONGODB_URI: databases.pilotUri });
+    expect(env).toMatchObject({ NODE_ENV: "development", AGENCYOS_ENABLE_DEMO_AUTH: "true", AUTH_URL: "http://localhost:3100", MONGODB_URI: databases.uri, AGENCYOS_OPERATOR_PILOT: "true", AGENCYOS_OPERATOR_PILOT_MONGODB_URI: databases.pilotUri });
     for (const name of ["OPENAI_API_KEY", "HTTPS_PROXY", "AUTH_GITHUB_SECRET", "AGENCYOS_DRY_RUN_WORKFLOW", "AGENCYOS_OPERATOR_PILOT_AI_DRAFT", "AGENCYOS_OPERATOR_PILOT_REAL_LEADS"]) {
       expect(env).not.toHaveProperty(name);
     }
@@ -123,5 +123,12 @@ describe("ui-check page states", () => {
     expect(portal.length).toBeGreaterThan(1);
     expect(portal.every((name) => name.includes("portal"))).toBe(true);
     expect(() => selectStates(STATES, "no-such-state")).toThrow(/no-such-state/);
+  });
+  it("selects the states that match any part of a comma-separated list", () => {
+    const names = selectStates(STATES, "gates-denied, connections").map((state) => state.name);
+    const expected = STATES.map((state) => state.name).filter((name) => name === "gates-denied" || name.includes("connections"));
+    expect(expected).toContain("gates-denied");
+    expect(expected).toContain("connections");
+    expect(names).toEqual(expected);
   });
 });

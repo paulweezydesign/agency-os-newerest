@@ -2,7 +2,7 @@
 
 **What to build:** Make the browser smoke test run on the address the page guard redirects to, so checks 1.7 and 8.2 test the app rather than this local quirk. The app itself needs no change for the beta; the hosted site is not affected.
 
-**Status:** ready-for-agent (the cause is in Next.js, the hosted site is unaffected, and the local limit is already accepted in `docs/ship-checklist.md:132`; the fix is in the test harness only)
+**Status:** resolved (December 14: the check now opens the app at localhost; the middleware test pins the cause)
 
 **Found:** December 14, during the private-beta readiness work (browser smoke test, checks 1.7 and 8.2).
 
@@ -31,3 +31,8 @@ Alternatives, not recommended: set `__NEXT_NO_MIDDLEWARE_URL_NORMALIZE` (interna
 - Run the smoke test after the harness change: 1.7 and 8.2 pass.
 
 **Not in this ticket.** Choosing the beta's one production address and setting `AUTH_URL` (`docs/ship-checklist.md:42`, `:50`). Removing the local note at `docs/ship-checklist.md:132`, which stays true for anyone who opens `127.0.0.1` by hand.
+
+## Comments
+
+- The UI check and the smoke test open the app at `http://localhost:<port>` with `AUTH_URL` on the same address (`scripts/ui-check/app.mjs`, `scripts/ui-check/config.mjs`); `next dev` still listens on `127.0.0.1`, which `localhost` resolves to here, and the browser still refuses every other origin, `127.0.0.1` included. `src/middleware.access.test.ts` has the case that pins the redirect from `127.0.0.1` to `localhost`.
+- Smoke test on 94ad112 plus these changes: 42 checks, 0 failed (1.7 and 8.2 pass, and 8.1 still finds no request from the app's server to a host other than loopback). The full UI check on the same tree: 208 page checks, 0 findings.

@@ -106,7 +106,7 @@ export function checkEnvironment({ uri, pilotUri, port, secret, fontMock, profil
     ...(parent.SystemRoot ? { SystemRoot: parent.SystemRoot } : {}),
     NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1",
     AGENCYOS_ENABLE_DEMO_AUTH: "true",
-    AUTH_URL: `http://127.0.0.1:${port}`, AUTH_TRUST_HOST: "true", AUTH_SECRET: secret,
+    AUTH_URL: `http://localhost:${port}`, AUTH_TRUST_HOST: "true", AUTH_SECRET: secret,
     MONGODB_URI: uri, NEXT_FONT_GOOGLE_MOCKED_RESPONSES: fontMock,
     ...PROFILES[profile],
     ...(PROFILES[profile].AGENCYOS_OPERATOR_PILOT ? { AGENCYOS_OPERATOR_PILOT_MONGODB_URI: pilotUri } : {}),
@@ -125,14 +125,16 @@ export function parseSeedUsers(source) {
 }
 
 /**
- * The states a run checks: all of them, or those whose name contains `only`.
+ * The states a run checks: all of them, or those whose name contains `only`, or one of its
+ * comma-separated parts.
  * @template {{ name: string }} State
  * @param {State[]} states
  * @param {string} [only]
  * @returns {State[]}
  */
 export function selectStates(states, only) {
-  const selected = only ? states.filter(state => state.name.includes(only)) : states;
+  const parts = only?.split(",").map(part => part.trim()).filter(Boolean) ?? [];
+  const selected = parts.length ? states.filter(state => parts.some(part => state.name.includes(part))) : states;
   if (!selected.length) throw new Error(`No page state has "${only}" in its name. Known: ${states.map(state => state.name).join(", ")}`);
   return selected;
 }

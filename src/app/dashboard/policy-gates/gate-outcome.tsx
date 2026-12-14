@@ -11,7 +11,7 @@ export const VariableNames = ({ names }: { names: string[] }) =>
   names.map((name, index) => (
     <span key={name}>
       {index > 0 ? ", " : null}
-      <code className="break-all rounded bg-slate-100 px-1 text-slate-800">{name}</code>
+      <code className="wrap-anywhere rounded bg-slate-100 px-1 text-slate-800">{name}</code>
     </span>
   ));
 

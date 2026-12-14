@@ -52,7 +52,7 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
         }}>
           <p id="local-login-title" className="text-sm font-semibold">Local development login</p>
           <label className="flex flex-col gap-1 text-base">
-            <span>Email <span className="text-sm">(required)</span></span>
+            <span>Email<span className="text-sm" aria-hidden="true"> (required)</span></span>
             <input
               className="rounded-md border px-3 py-3" name="email" type="email" autoComplete="username" required
               aria-invalid={credentialsFailed || undefined}
@@ -60,7 +60,7 @@ const SignInPage = async ({ searchParams }: SignInPageProps) => {
             />
           </label>
           <label className="flex flex-col gap-1 text-base">
-            <span>Password <span className="text-sm">(required)</span></span>
+            <span>Password<span className="text-sm" aria-hidden="true"> (required)</span></span>
             <input
               className="rounded-md border px-3 py-3" name="password" type="password" autoComplete="current-password" required
               aria-invalid={credentialsFailed || undefined}

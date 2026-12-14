@@ -26,14 +26,18 @@ export async function copyWorkspace(root) {
   return workspace;
 }
 
-/** Starts `next dev` on loopback in its own process group. The caller stops it with cleanupRuntime. */
+/**
+ * Starts `next dev` on loopback in its own process group. The caller stops it with cleanupRuntime.
+ * The app is opened as localhost: Next.js writes a 127.0.0.1 host as localhost in the page
+ * guard's redirects, and a session cookie set for one name is not sent to the other.
+ */
 export function startApp({ root, workspace, env, port, logFile }) {
   const child = spawn(process.execPath, [path.join(root, "node_modules/next/dist/bin/next"), "dev", "--hostname", "127.0.0.1", "--port", String(port)],
     { cwd: workspace, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const log = createWriteStream(logFile);
   child.stdout.pipe(log);
   child.stderr.pipe(log);
-  return { child, group: ownedProcessGroup(child.pid), url: `http://127.0.0.1:${port}`, logFile };
+  return { child, group: ownedProcessGroup(child.pid), url: `http://localhost:${port}`, logFile };
 }
 
 export async function appReady(app, interrupted) {
