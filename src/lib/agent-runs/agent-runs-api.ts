@@ -17,7 +17,8 @@ export const handleAgentRunRequest = async ({
   session: AuthSession; projectId: string; method: "GET" | "POST"; body: unknown; deps?: Deps;
 }) => {
   const access = resolveOperatorApiAccess(session);
-  if (access.status !== "allow") return { status: access.status === "unauthenticated" ? 401 : 403, body: { error: "Unauthorized" } };
+  if (access.status === "unauthenticated") return { status: 401, body: { error: "Unauthorized" } };
+  if (access.status !== "allow") return { status: 403, body: { error: "Forbidden" } };
   try {
     const config = resolveAgentRunConfig(deps.env);
     if (config.tenantId !== access.context.tenantId || config.projectId !== projectId) {

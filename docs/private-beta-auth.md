@@ -141,7 +141,7 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `policy-gates` | GET, POST | Operator | `route.ts:13`, `:30` | `src/lib/policy-gates/policy-gates-api.ts:97`, `:117` |
 | `policy-gates/[gateId]/decision` | POST | Operator | `route.ts:14` | `src/lib/policy-gates/policy-gates-api.ts:165`, `:169`, `:176` |
 | `projects/[projectId]` | GET | Operator | `route.ts:15` | `src/lib/projects/projects-api.ts:123` |
-| `projects/[projectId]/agent-runs` | GET, POST | Operator of the one configured tenant and Project | `src/lib/agent-runs/agent-runs-api.ts:19`, `:23` | `agent-runs-api.ts:28` |
+| `projects/[projectId]/agent-runs` | GET, POST | Operator of the one configured tenant and Project | `src/lib/agent-runs/agent-runs-api.ts:19`, `:24` | `agent-runs-api.ts:29` |
 | `projects/[projectId]/artifacts` | GET, POST | Operator | `route.ts:18`, `:34` | `src/lib/project-artifacts/artifacts-api.ts:74`, `:107` |
 | `projects/[projectId]/artifacts/send-sow` | POST | Operator | `route.ts:14` | `src/lib/project-artifacts/artifacts-api.ts:163` |
 | `projects/[projectId]/budget-alerts` | GET | Operator | `route.ts:15` | `src/lib/projects/projects-api.ts:178`, `:185` |
@@ -223,11 +223,13 @@ None of these changes how AgencyOS's own pages load or run. These were checked b
 
 The Content-Security-Policy has that one directive and no other. A policy that limits scripts needs a nonce on the inline scripts Next.js writes into each page, which takes middleware and dynamic rendering ([Next.js: Content Security Policy](https://nextjs.org/docs/15/app/guides/content-security-policy)). That is later work.
 
+`next.config.ts` also sets `poweredByHeader: false`, so pages do not carry `X-Powered-By: Next.js`.
+
 `Strict-Transport-Security` is not set by the app. Vercel sends it on every deployment: `max-age=63072000` on a custom domain, with `includeSubDomains; preload` added on `*.vercel.app` ([Vercel: Encryption](https://vercel.com/docs/cdn-security/encryption#support-for-hsts)). On another host it would have to be added.
 
 `next.config.ts` imports the list from `./src/lib/http/security-headers`. The config loader in the installed Next.js resolves that path against the working directory, not against the config file (`node_modules/next/dist/build/next-config-ts/require-hook.js`). So `next build`, `next dev` and `next start` must run from the project root. They do: npm runs package scripts from the package's root folder ([npm: scripts](https://docs.npmjs.com/cli/v10/using-npm/scripts)), and Vercel builds with the `build` script. Pointing Next.js at the project from another folder fails with "Cannot find module".
 
-Tests: `src/lib/http/security-headers.test.ts` pins the list and uses Next.js's own matcher to check that pages, API routes and static files all get it. `src/lib/http/next-config-loader.access.test.ts` loads `next.config.ts` with the loader `next build` uses and checks the rule; it fails if the file stops loading that way, which the first test cannot see. Whether the headers arrive in a browser can be checked only on the hosted site.
+Tests: `src/lib/http/security-headers.test.ts` pins the list and uses Next.js's own matcher to check that pages, API routes and static files all get it. `src/lib/http/next-config-loader.access.test.ts` loads `next.config.ts` with the loader `next build` uses and checks the rule and the `poweredByHeader` setting; it fails if the file stops loading that way, which the first test cannot see. Whether the headers arrive in a browser can be checked only on the hosted site.
 
 ## Security verification before release
 

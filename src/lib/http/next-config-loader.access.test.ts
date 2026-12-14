@@ -27,4 +27,10 @@ describe("next.config.ts as next build loads it", () => {
     expect(config.experimental.serverActions).toBeUndefined();
     expect(config.experimental.allowDevelopmentBuild).toBeUndefined();
   });
+
+  it("does not announce the framework in an X-Powered-By header", async () => {
+    const config = await loadConfig(PHASE_PRODUCTION_BUILD, PROJECT_ROOT, { silent: true });
+
+    expect(config.poweredByHeader).toBe(false);
+  });
 });

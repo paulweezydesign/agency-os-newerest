@@ -116,6 +116,9 @@ const sourceFiles = allFiles.filter((file) => SOURCE_FILE.test(file) && !TEST_FI
 const read = (file: string) => readFileSync(path.join(SRC, file), "utf8");
 
 const routeFiles = sourceFiles.filter((file) => /(^|\/)route\.(ts|tsx|js|jsx|mjs)$/.test(file));
+// Next.js also serves these file names under app/ as endpoints, with no route.ts in sight.
+const metadataRouteFiles = sourceFiles.filter((file) =>
+  /^app\/(.*\/)?(sitemap|robots|manifest|opengraph-image|twitter-image|icon|apple-icon)\d*\.(ts|tsx|js|jsx|mjs)$/.test(file));
 const pageFiles = sourceFiles.filter((file) => /(^|\/)page\.(tsx|jsx|ts|js)$/.test(file));
 
 const METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS";
@@ -157,6 +160,10 @@ const urlOf = (pageFile: string) => {
 describe("HTTP routes", () => {
   it("are all listed here with an access rule", () => {
     expect(routeFiles).toEqual(Object.keys(ROUTES).sort());
+  });
+
+  it("include no metadata route: a sitemap, robots, manifest, icon or social image file would be a public endpoint nobody listed", () => {
+    expect(metadataRouteFiles).toEqual([]);
   });
 
   it.each(Object.entries(ROUTES))("%s lists every method it exports", (file, entry) => {

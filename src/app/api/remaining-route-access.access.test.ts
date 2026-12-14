@@ -58,8 +58,6 @@ type Route = {
 
 const standard = { anonymous: "Unauthorized", forbidden: "Forbidden" };
 const pilotWords = { anonymous: "Sign in to continue.", forbidden: "Operator access required." };
-// This handler answers 403 with the word it uses for 401.
-const agentRunWords = { anonymous: "Unauthorized", forbidden: "Unauthorized" };
 
 const routes: Route[] = [
   { label: "/clients/:id/workflow GET", feature: "workflow", method: "GET", handler: workflow.GET, query: `?runId=${RUN_ID}`, refusals: standard },
@@ -68,8 +66,8 @@ const routes: Route[] = [
   { label: "/operator-pilot POST", feature: "pilot", method: "POST", handler: pilot.POST, body: { id: LEAD_ID, name: "Synthetic lead", email: "lead@example.test" }, refusals: pilotWords },
   { label: "/operator-pilot/:id GET", feature: "pilot", method: "GET", handler: pilotLead.GET, refusals: pilotWords },
   { label: "/operator-pilot/:id PATCH", feature: "pilot", method: "PATCH", handler: pilotLead.PATCH, body: { kind: "assess", version: 0, requestId: RUN_ID, score: 70, reason: "Synthetic check" }, refusals: pilotWords },
-  { label: "/projects/:id/agent-runs GET", feature: "agent runs", method: "GET", handler: agentRuns.GET, query: `?runId=${RUN_ID}`, refusals: agentRunWords },
-  { label: "/projects/:id/agent-runs POST", feature: "agent runs", method: "POST", handler: agentRuns.POST, body: { runId: RUN_ID, fixtureId: FIXTURE.id }, refusals: agentRunWords },
+  { label: "/projects/:id/agent-runs GET", feature: "agent runs", method: "GET", handler: agentRuns.GET, query: `?runId=${RUN_ID}`, refusals: standard },
+  { label: "/projects/:id/agent-runs POST", feature: "agent runs", method: "POST", handler: agentRuns.POST, body: { runId: RUN_ID, fixtureId: FIXTURE.id }, refusals: standard },
   { label: "/rag/ingest POST", feature: "knowledge base", method: "POST", handler: ragIngest.POST, body: { sourceId: "synthetic-source", title: "Synthetic note", text: "Synthetic text" }, refusals: standard },
   { label: "/rag/query POST", feature: "knowledge base", method: "POST", handler: ragQuery.POST, body: { query: "synthetic" }, refusals: standard },
 ];
