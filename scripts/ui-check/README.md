@@ -85,8 +85,15 @@ because the app turns the pilot off while the dry-run workflow is on. The
 environment is an allowlist: no provider key or proxy setting from the shell
 reaches the app, so no provider is connected and none is called. With no
 model key the app refuses a chat message with a 503 before it builds an agent;
-the two failed chat states show that refusal. The chat reply state is answered
-by the check in the browser; that request never reaches the app.
+the two failed chat states show that refusal. The chat reply, empty reply and
+cut-off reply states are answered by the check in the browser; those requests
+never reach the app. The design review "unreachable" state fails its request in
+the browser.
+
+A request counts against a page state only if that page sent it. While the
+next page loads, the page being left can still send one (a refresh after a
+form, a prefetch); it ends with that page and is not counted
+(`checks/console.mjs`).
 
 ### Adding a page state
 

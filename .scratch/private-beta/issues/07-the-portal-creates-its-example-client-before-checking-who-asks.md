@@ -25,3 +25,7 @@ In the private beta: no (`docs/ship-checklist.md`: "The client portal works only
 **How to prove it.** In `src/lib/portal/portal-api.test.ts`, add cases that start from an empty Client repository (do not use `setup`'s seed Client): call each handler with `session: null` and with an `agent-operator` session, and assert the result is 401 / 403 and `clients.get(DEFAULT_TENANT_ID, SEED_CLIENT_ID)` is still `null`. Both fail today. If option 2(a) is taken, add a case with a `client` session and the demo flag off that asserts no Client is created.
 
 **Not in this ticket.** Replacing the seed Client link with a real Client-account mapping for the portal. The UAT, change-request and design-review handlers that also use `findSeedClientIdForUser` (they do not create a Client). Ticket 06 (Server Actions).
+
+## Comments
+
+- December 14, after this ticket was written: two first visits to the portal at the same moment both tried to create the example Client, and the second failed with a duplicate-key error and a 500 (seen in the browser check under load). `ensureSeedPortalClient` now returns the Client the other visit created (`src/lib/portal/ensure-seed-client.ts`, with `ensure-seed-client.test.ts`). The fault above is unchanged: the write still comes before the access check.

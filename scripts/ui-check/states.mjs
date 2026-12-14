@@ -465,11 +465,11 @@ export const NOT_COVERED = [
   "A paid, processing, failed or expired Deposit request on the Project page and the client portal: a Deposit request is only stored when a Deposit gate is approved with Stripe connected.",
   "A connected service on the connections page and its Test connection button: a service counts as connected only with its keys set, and then the app would call the provider.",
   "An approval that succeeds or fails at the provider (the Resend or Stripe outcome on the approval queue): needs real credentials.",
-  "A real agent reply, a streamed reply in progress and AI draft suggestions in the operator pilot: they call a model. The chat reply state shows a canned reply supplied by the check.",
+  "A real agent reply, a reply while it streams and AI draft suggestions in the operator pilot: they call a model. The canned, empty and cut-off reply states are made by the check in the browser.",
   "The Linear sync log with entries on the dashboard: needs Linear connected.",
   "A design review with a Figma deep-link: needs Figma connected. The refusal while Figma is not connected is covered.",
   "The GitHub sign-in round trip and the sign-in page as production shows it (GitHub button only, no local sign-in form).",
   "DryRunWorkflowForm (src/app/dashboard/clients/[clientId]/dry-run-workflow-form.tsx): no page renders it.",
   "The browser's own validation bubbles on required fields: they are not part of the page.",
-  "The \"storage is unavailable\" messages of the operator pilot and Next's error page: they need a broken database or a crashing page.",
+  "The \"storage is unavailable\" messages of the operator pilot and the app's error pages (src/app/error.tsx, src/app/global-error.tsx): they need a broken database or a crashing page. docs/accessibility-check.md says how the error pages were checked by hand.",
 ];

@@ -129,6 +129,15 @@ describe.skipIf(!targets)("the app's database work as a readWrite-only user (opt
     const logs = createMongooseAgentActionLogRepository();
     const entries = await Promise.all(writes.map(({ correlationId }) => logs.listByCorrelationId(tenantId, correlationId)));
     expect(entries.map((list) => list.map((entry) => entry.toolName))).toEqual([["clients.create"], ["projects.create"], ["projects.recordSpend"], ["projects.bindGithubRepo"]]);
+
+    // The audit log page's two reads: the newest page, then the page after its cursor.
+    const newest = await logs.listPage({ tenantId, limit: 2 });
+    expect(newest.entries.map((entry) => entry.toolName)).toEqual(["projects.bindGithubRepo", "projects.recordSpend"]);
+    expect(newest.older).not.toBeNull();
+    const older = await logs.listPage({ tenantId, limit: 2, before: newest.older ?? undefined });
+    expect(older.entries.map((entry) => entry.toolName)).toEqual(["projects.create", "clients.create"]);
+    const filtered = await logs.listPage({ tenantId, limit: 2, correlationId: writes[0].correlationId });
+    expect(filtered.entries.map((entry) => entry.toolName)).toEqual(["clients.create"]);
   });
 
   it("answers the health check through the real route handler", async () => {
