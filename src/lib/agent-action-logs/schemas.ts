@@ -11,6 +11,7 @@ export const agentActionLogSchema = z.object({
   correlationId: z.string().min(1),
   projectId: z.string().optional(),
   taskId: z.string().optional(),
+  clientId: z.string().optional(),
   timestamp: z.string().min(1),
 });
 
@@ -26,4 +27,5 @@ export type AgentActionLogCreateInput = {
   correlationId: string;
   projectId?: string;
   taskId?: string;
+  clientId?: string;
 };

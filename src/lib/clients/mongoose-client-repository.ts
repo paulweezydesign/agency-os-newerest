@@ -98,4 +98,14 @@ export const createMongooseClientRepository = (): ClientRepository => ({
     }
     return doc ? toClient(doc) : null;
   },
+  deleteByTenantAndId: async (tenantId, id) => {
+    const model = getClientModel();
+
+    if (!id.match(/^[a-f\d]{24}$/i)) {
+      return false;
+    }
+
+    const result = await model.deleteOne({ _id: id, tenantId }).exec();
+    return result.deletedCount === 1;
+  },
 });

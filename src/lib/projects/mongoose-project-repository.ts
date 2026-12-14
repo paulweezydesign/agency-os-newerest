@@ -105,4 +105,14 @@ export const createMongooseProjectRepository = (): ProjectRepository => ({
     const doc = await model.findOne({ _id: id, tenantId }).exec();
     return doc ? { project: toProject(doc), credited: false } : null;
   },
+  deleteByTenantAndId: async (tenantId, id) => {
+    const model = getProjectModel();
+
+    if (!id.match(/^[a-f\d]{24}$/i)) {
+      return false;
+    }
+
+    const result = await model.deleteOne({ _id: id, tenantId }).exec();
+    return result.deletedCount === 1;
+  },
 });

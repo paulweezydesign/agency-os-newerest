@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
+import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import type { ClientService } from "./client-service";
@@ -8,7 +10,7 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403 | 404; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 503; body: ErrorBody };
 
 type HandlerDeps = {
   session: AuthSession;
@@ -30,11 +32,20 @@ const toAuthError = (
   }
 };
 
+const readCorrelationId = (headers?: Headers): string => {
+  const fromHeader = headers?.get("x-correlation-id")?.trim();
+  return fromHeader && fromHeader.length > 0 ? fromHeader : randomUUID();
+};
+
 export const handleCreateClient = async ({
   session,
   service,
   body,
-}: HandlerDeps & { body: unknown }): Promise<ApiResult<Client>> => {
+  headers,
+}: HandlerDeps & {
+  body: unknown;
+  headers?: Headers;
+}): Promise<ApiResult<Client>> => {
   const access = resolveOperatorApiAccess(session);
 
   switch (access.status) {
@@ -55,12 +66,18 @@ export const handleCreateClient = async ({
       tenantId: access.context.tenantId,
       name: parsed.name,
       contactEmail: parsed.contactEmail,
+      actorName: access.context.role,
+      correlationId: readCorrelationId(headers),
     });
 
     return { status: 201, body: created };
   } catch (error) {
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
+    }
+
+    if (error instanceof AuditEntryNotWrittenError) {
+      return { status: 503, body: { error: error.message } };
     }
 
     throw error;

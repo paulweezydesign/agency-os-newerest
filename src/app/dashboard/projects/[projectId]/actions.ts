@@ -111,6 +111,7 @@ export const recordProjectSpendAction = async (
     body: {
       amount: formData.get("amount"),
     },
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
   });
 
   if (result.status === 200) {
@@ -138,6 +139,7 @@ export const bindGithubRepoAction = async (
     body: {
       githubRepo: String(formData.get("githubRepo") ?? ""),
     },
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
   });
 
   if (result.status === 200) {

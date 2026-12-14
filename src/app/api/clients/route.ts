@@ -27,6 +27,11 @@ export const POST = async (request: Request) => {
   }
   const service = await getClientService();
   const body: unknown = await request.json().catch(() => ({}));
-  const result = await handleCreateClient({ session, service, body });
+  const result = await handleCreateClient({
+    session,
+    service,
+    body,
+    headers: request.headers,
+  });
   return NextResponse.json(result.body, { status: result.status });
 };

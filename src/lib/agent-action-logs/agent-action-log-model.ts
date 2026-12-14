@@ -11,6 +11,7 @@ const agentActionLogSchema = new Schema(
     correlationId: { type: String, required: true, index: true },
     projectId: { type: String },
     taskId: { type: String },
+    clientId: { type: String },
   },
   {
     timestamps: { createdAt: "timestamp", updatedAt: false },

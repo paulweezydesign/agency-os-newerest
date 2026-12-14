@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
@@ -24,6 +25,7 @@ export const createClientAction = async (
       name: String(formData.get("name") ?? ""),
       contactEmail: String(formData.get("contactEmail") ?? "").trim() || undefined,
     },
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
   });
 
   if (result.status === 201) {

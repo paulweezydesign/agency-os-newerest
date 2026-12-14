@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
@@ -28,6 +29,7 @@ export const createProjectAction = async (
       timelineStart: String(formData.get("timelineStart") ?? ""),
       timelineEnd: String(formData.get("timelineEnd") ?? ""),
     },
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
   });
 
   if (result.status === 201) {

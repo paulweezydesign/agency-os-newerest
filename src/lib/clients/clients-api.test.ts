@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryClientRepository } from "./client-repository";
 import { createClientService } from "./client-service";
@@ -25,7 +26,10 @@ const clientRoleSession: AuthSession = {
 };
 
 const createDeps = () => {
-  const service = createClientService(createInMemoryClientRepository());
+  const service = createClientService(
+    createInMemoryClientRepository(),
+    createInMemoryAgentActionLogRepository(),
+  );
   return { service };
 };
 
@@ -193,5 +197,88 @@ describe("clients API handlers", () => {
       status: 404,
       body: { error: "Not found" },
     });
+  });
+});
+
+describe("handleCreateClient audit entry", () => {
+  const createAudited = () => {
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const append = vi.spyOn(actionLogs, "append");
+    const service = createClientService(createInMemoryClientRepository(), actionLogs);
+    return { actionLogs, append, service };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(["agent-operator", "admin"])(
+    "names the %s role as the actor and keeps the caller's correlation id",
+    async (role) => {
+      const { actionLogs, service } = createAudited();
+
+      const created = await handleCreateClient({
+        session: { user: { id: "user-1", role, tenantId: "tenant-default" } },
+        service,
+        body: { name: "Acme Co", contactEmail: "owner@acme.test" },
+        headers: new Headers({ "x-correlation-id": "corr-from-caller" }),
+      });
+
+      if (created.status !== 201) throw new Error("Expected a created Client");
+      expect(
+        await actionLogs.listByCorrelationId("tenant-default", "corr-from-caller"),
+      ).toEqual([
+        expect.objectContaining({
+          tenantId: "tenant-default",
+          agentName: role,
+          toolName: "clients.create",
+          input: { name: "Acme Co", contactEmail: "owner@acme.test" },
+          output: created.body,
+          clientId: created.body.id,
+        }),
+      ]);
+    },
+  );
+
+  it("gives a request without a correlation id a fresh one", async () => {
+    const { append, service } = createAudited();
+
+    await handleCreateClient({ session: operatorSession, service, body: { name: "Acme Co" } });
+
+    expect(append).toHaveBeenCalledWith(
+      expect.objectContaining({ correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/) }),
+    );
+  });
+
+  it.each([
+    ["an anonymous caller", null, { name: "Acme Co" }],
+    ["a Client user", clientRoleSession, { name: "Acme Co" }],
+    ["an invalid body", operatorSession, { name: "" }],
+  ])("writes no entry for %s", async (_who, session, body) => {
+    const { append, service } = createAudited();
+
+    const result = await handleCreateClient({ session, service, body });
+
+    expect(result.status).not.toBe(201);
+    expect(append).not.toHaveBeenCalled();
+    expect(await service.list("tenant-default")).toEqual([]);
+  });
+
+  it("answers 503 and keeps no Client when the entry cannot be written", async () => {
+    const { append, service } = createAudited();
+    append.mockRejectedValueOnce(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await handleCreateClient({
+      session: operatorSession,
+      service,
+      body: { name: "Acme Co" },
+    });
+
+    expect(result).toEqual({
+      status: 503,
+      body: { error: "Nothing was saved because the audit log could not be written. Try again." },
+    });
+    expect(await service.list("tenant-default")).toEqual([]);
   });
 });

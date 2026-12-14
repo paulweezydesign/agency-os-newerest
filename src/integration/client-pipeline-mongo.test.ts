@@ -22,7 +22,7 @@ const uri = process.env.MONGODB_TEST_URI;
 const restartFixture = process.env.AGENCYOS_RESTART_FIXTURE;
 const tenantId = `issue27-test-${randomUUID()}`;
 const session = { user: { id: "synthetic-operator", role: "agent-operator", tenantId } };
-const clients = () => createClientService(createMongooseClientRepository());
+const clients = () => createClientService(createMongooseClientRepository(), logs());
 const logs = () => createMongooseAgentActionLogRepository();
 const noExternalEffect = vi.fn(async () => { throw new Error("External effects are forbidden in this suite"); });
 const noNotification = vi.fn(async () => { throw new Error("External notifications are forbidden in this suite"); });

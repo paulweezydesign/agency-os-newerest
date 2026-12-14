@@ -42,6 +42,7 @@ export const POST = async (request: Request, context: RouteContext) => {
     service,
     clientId,
     body,
+    headers: request.headers,
   });
   return NextResponse.json(result.body, { status: result.status });
 };

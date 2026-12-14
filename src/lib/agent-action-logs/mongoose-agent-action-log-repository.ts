@@ -16,6 +16,7 @@ const toLog = (doc: {
   correlationId: string;
   projectId?: string | null;
   taskId?: string | null;
+  clientId?: string | null;
   timestamp: Date;
 }): AgentActionLog => ({
   id: doc._id.toString(),
@@ -28,6 +29,7 @@ const toLog = (doc: {
   correlationId: doc.correlationId,
   projectId: doc.projectId ?? undefined,
   taskId: doc.taskId ?? undefined,
+  clientId: doc.clientId ?? undefined,
   timestamp: doc.timestamp.toISOString(),
 });
 
@@ -45,6 +47,7 @@ export const createMongooseAgentActionLogRepository =
         correlationId: input.correlationId,
         projectId: input.projectId,
         taskId: input.taskId,
+        clientId: input.clientId,
       });
       await doc.save();
       return toLog(doc);
