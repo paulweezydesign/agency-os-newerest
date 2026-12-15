@@ -41,10 +41,10 @@ Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a d
 - `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
 - `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
 
-## Checks on GitHub
+## Checks
 
-- **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
-- **CodeQL** (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
+- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24).
+- **CodeQL** on GitHub Actions (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
 
 ## Docs
 
