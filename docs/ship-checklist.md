@@ -127,7 +127,7 @@ The first is lint, the typecheck, the tests and the production build, as Vercel 
 
 - **The audit log has no page.** What an operator, an agent or an approval did is stored in the `agentactionlogs` collection and can be read in the database. No screen lists it.
 - **Not tested with a screen reader or on a real phone.** The interface check measures contrast, focus, keyboard order, names and layout in a desktop browser at two sizes. It does not replace a person trying the pages.
-- **A failed form clears what was typed**, and most form errors read only "Invalid request".
+- **Most form errors read only "Invalid request".** A form whose save fails keeps what was typed (passwords excepted) and shows the error.
 - **The client portal works only in local development.** No hosted account can have the Client role.
 - **On a local machine, open the app at `http://localhost:3000`, not at `127.0.0.1`.** The page guard's redirects go to `localhost`, where a session cookie set for `127.0.0.1` is not sent. Step 3 of the ten-minute check shows whether the hosted site keeps its own address.
 - Limits of the outside services, once one is switched on, are in [Real integrations: what is done and what is left](real-integrations-status.md) and [Webhook safety, known gaps](webhook-safety.md#known-gaps).
@@ -138,7 +138,7 @@ The first is lint, the typecheck, the tests and the production build, as Vercel 
 - A page that lists the audit log.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
-- Keeping what was typed when a form fails, and form errors that name the field.
+- Form errors that name the field.
 - Client sign-in for the portal, public lead capture, live payments, more than one tenant.
 
 ## Release record
