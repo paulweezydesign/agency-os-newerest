@@ -122,7 +122,7 @@ The same list, with the test that pins each rule, is in `src/app/access-inventor
 
 ### HTTP routes
 
-Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numbers were last checked on December 15, 2026, on this branch with `main` at `e89ce49` merged in.
+Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numbers were last checked on December 15, 2026, on the code merged to `main` in pull request #48.
 
 | Route | Methods | Who | Checked at | Tenant scope |
 | --- | --- | --- | --- | --- |

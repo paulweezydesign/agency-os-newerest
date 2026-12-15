@@ -2,7 +2,7 @@
 
 Updated December 15, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
 
-Everything under "Where it stands" was checked on a local machine, on the branch `claude/loving-lamport-xa0t6b` at commit `129fa4a`. Pull request #40 took the main readiness work to `main` on December 14. What was finished after that merge is listed under [After the merge](#after-the-merge) and travels with this version of the checklist. On December 15 the branch took in what other pull requests had brought to `main` in the meantime (#43 to #47); [After the merge](#after-the-merge) says which of its items `main` already had and what changed. Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
+Everything under "Where it stands" was checked on a local machine, on the code now on `main`. Pull request #40 took the main readiness work to `main` on December 14, and pull request #48 took the rest on December 15 ([After the merge](#after-the-merge) lists it). Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
 
 ## What ships
 
@@ -26,18 +26,18 @@ A private beta for one operator:
 | Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
 | Audit trail | Done in the code | Tasks, Clients, Projects, approvals, the client pipeline and the agents' tools each write an audit entry. If the entry for a Client or Project write cannot be written, the write is taken back and the operator is told nothing was saved. The browser smoke test creates a Project and finds its entry. Operators read the entries at `/dashboard/audit-log`, newest first, 50 to a page, filtered by correlation id if wanted. [Audit trail](architecture.md#audit-trail) |
 | Keyboard, phone, focus and contrast | Done locally | A browser check of 63 page states in both themes, at a desktop and a phone size, found no WCAG A or AA problem, no sideways scrolling down to 320 px and no control without a visible focus indicator, and the smoke test passes 42 of 42 ([Accessibility check](accessibility-check.md)). Not tested with a screen reader or on a real phone. |
-| Tests | Passing locally | On a clean checkout of commit `129fa4a`, with MongoDB on: the typecheck and lint pass, and the full test suite passes (202 test files, 3,353 tests; 12 tests skipped). The branch's later commits change documents only, until it took in `main` on December 15. CI now runs on CircleCI on every push: lint, typecheck, the full test suite against MongoDB 7.0.50, and the production build on Node 22 and Node 24 (`.circleci/config.yml`). GitHub Actions runs only CodeQL now, and has not run since December 11 (see step 1 below). |
+| Tests | Passing | With MongoDB on, the full test suite passed on the code of pull request #48 (206 test files, 3,420 tests; 13 tests skipped), and the typecheck and lint pass. CircleCI ran the same suite against MongoDB 7.0.50 on #48 and again on `main` after the merge. CI now runs on CircleCI on every push: lint, typecheck, the full test suite against MongoDB 7.0.50, and the production build on Node 22 and Node 24 (`.circleci/config.yml`). GitHub Actions runs only CodeQL now, and has not run since December 11 (see step 1 below). |
 
 ## After the merge
 
-Pull request #40 was merged before these were finished. They are on the branch `claude/loving-lamport-xa0t6b`, each checked by a second agent except tickets 15 and 16, which say so, and the table above describes the code with them in.
+Pull request #40 was merged before these were finished. They reached `main` in pull request #48 on December 15 (merge commit `9e742f1`), each checked by a second agent except tickets 15 and 16, which say so.
 
-Other sessions brought related work to `main` on their own while the branch waited:
+Other sessions brought related work to `main` on their own before #48:
 
 - **Pull request #44** writes an audit entry when a Client or a Project is created, in the API handlers, and adds a page at `/dashboard/audit-log` that shows the latest 100 entries in plain words ("Client created: Acme Co").
-- **Pull request #43** keeps what was typed when a form's save fails, on the seven forms that save through `useActionState`. It is on `main` now and the branch takes it with one change: when the request itself does not go through, the form no longer carries over an earlier answer's invalid mark or success message ([ticket 11](../.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)).
+- **Pull request #43** keeps what was typed when a form's save fails, on the seven forms that save through `useActionState`. #48 kept it, with one change: when the request itself does not go through, the form no longer carries over an earlier answer's invalid mark or success message ([ticket 11](../.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)).
 
-Production was redeployed from `main` after #47, so the operator sees #43 and #44 today. What the branch still adds:
+What #48 added on top of them:
 
 - **An audit entry for every Client and Project write**, not only creation: recording spend and binding a GitHub repo leave one too. The services write the entry, not the handlers, so each write leaves exactly one; with both designs merged as they were, creating a Client or a Project would have left two. If the entry cannot be written, the write is taken back and the operator is told nothing was saved. `main`'s handlers save the record and only then append, with no undo.
 - **One audit log page**, 50 to a page with "Older entries" and "Newest entries" links, a labelled correlation id filter, times in UTC and `main`'s plain-words names. It replaces `main`'s "latest 100" list. Entries `main` already wrote in the hosted database still show, and still link to their Client ([Audit trail](architecture.md#audit-trail)).
@@ -47,7 +47,6 @@ Production was redeployed from `main` after #47, so the operator sees #43 and #4
 - **Two more tests for the agent chat fix**, for behaviours that had none.
 - **Tickets for the smaller faults found on the way** ([Private beta follow-ups](../.scratch/private-beta/spec.md)).
 
-Until that branch is merged, `main` and Production have none of these: there, recording spend or binding a GitHub repo leaves no audit entry, an entry that cannot be written does not undo its write, and a page that fails shows the framework's own error screen.
 
 ## What only the owner can do, in order
 
@@ -56,9 +55,9 @@ Each step says where the detail is. Tick a box only after its "you should see".
 ### Land the code
 
 1. - [ ] **Unlock GitHub Actions for CodeQL.** No job has started on GitHub Actions since commit `7db991b` on December 11, for an account-level reason that only you can fix. Actions now runs only CodeQL (`.github/workflows/codeql.yml`); the verify workflows were removed in pull request #46. Fix it in GitHub's own settings, then re-run the failed CodeQL jobs on the newest commit of `main`. You should see both CodeQL `Analyze` jobs pass. The other checks run on CircleCI (`.circleci/config.yml`, pull request #45) on every push, without this step: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0.50 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts. Before you merge a pull request, see those three jobs pass in CircleCI.
-2. - [ ] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has now. The steps below can come before or after it.
+2. - [x] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has then.
    - [x] Pull request #40, the main readiness work: merged on December 14 (merge commit `cef92a2`).
-   - [ ] The follow-up work on the branch `claude/loving-lamport-xa0t6b` ([After the merge](#after-the-merge)): it needs a pull request of its own, then a merge.
+   - [x] Pull request #48, the follow-up work ([After the merge](#after-the-merge)): merged on December 15 (merge commit `9e742f1`).
 
 ### Set up hosting
 
