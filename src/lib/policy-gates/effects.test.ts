@@ -97,8 +97,19 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
       budget: 5000, timelineStart: "2026-01-01", timelineEnd: "2026-06-01" });
   };
 
-  return { scripted, resend, stripe, gates, actionLogs, clients, artifacts, depositRequests, effects, service,
-    request, approve, decisionLogs, createProject };
+  return { scripted, resend, stripe, gates, actionLogs, clients, projects, artifacts, depositRequests, effects,
+    service, request, approve, decisionLogs, createProject };
+};
+
+// A driver error whose message names the database host.
+const databaseError = () =>
+  Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+
+// Stores every log entry but the error entries.
+const refuseErrorEntries = ({ actionLogs }: ReturnType<typeof setup>) => {
+  const append = actionLogs.append.bind(actionLogs);
+  vi.spyOn(actionLogs, "append").mockImplementation((entry) =>
+    entry.status === "error" ? Promise.reject(databaseError()) : append(entry));
 };
 
 const email = { to: "lead@client.test", subject: "Kickoff", body: "Hello from the studio." };
@@ -275,6 +286,24 @@ describe("client_email effect", () => {
     expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "succeeded" });
     expect(logged).toHaveBeenCalledWith(expect.stringContaining(`gate ${gate.id} is recorded`));
     expect(logged.mock.calls.flat().join(" ")).not.toContain("Database unavailable");
+    logged.mockRestore();
+  });
+
+  it("answers 502 with Resend's refusal when the failure's log entry cannot be written", async () => {
+    const world = setup({ steps: [resendError(422, "validation_error", "The domain example.test is not verified.")] });
+    const gate = await world.request("client_email", email);
+    refuseErrorEntries(world);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toMatchObject({ status: 502, body: { error: expect.stringMatching(
+      /^Nothing left AgencyOS\. .*The domain example\.test is not verified\. The action can be requested again\.$/) } });
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "approved",
+      effectRan: false, effectStatus: "failed", effectError: expect.stringContaining("is not verified") });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id} is recorded, but the policyGates.approve error entry failed: MongoNetworkError`);
+    expect(world.scripted.requests).toHaveLength(1);
     logged.mockRestore();
   });
 
@@ -627,6 +656,51 @@ describe("invoice_or_deposit effect", () => {
     expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "failed", effectRan: false });
     expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
   });
+
+  it("records a Project read that fails after the claim as failed, and sends nothing to Stripe", async () => {
+    const { scripted, stripe, gates, projects, depositRequests, request, approve, decisionLogs, createProject } =
+      setup({ steps: [checkoutSession(125050)] });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+    // Approval reads the Project before the claim, and again after it.
+    const read = projects.getByTenantAndId.bind(projects);
+    vi.spyOn(projects, "getByTenantAndId").mockImplementationOnce(read).mockRejectedValueOnce(databaseError());
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const reason = "AgencyOS could not read the records this action needs.";
+
+    const result = await approve(gate.id);
+
+    expect(result).toEqual({ status: 502,
+      body: { error: `Nothing left AgencyOS. ${reason} The action can be requested again.` } });
+    expect(stripe).not.toHaveBeenCalled();
+    expect(scripted.requests).toHaveLength(0);
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "approved", effectRan: false,
+      effectStatus: "failed", effectError: reason });
+    expect(await depositRequests.listByProject(TENANT, project.id)).toEqual([]);
+    expect(await decisionLogs(gate.correlationId)).toEqual([
+      expect.objectContaining({ status: "error", output: { effectStatus: "failed", error: reason } }),
+    ]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id}: the records its action needs could not be read, so nothing was sent: MongoNetworkError`);
+    expect(await approve(gate.id)).toMatchObject({ status: 409 });
+    logged.mockRestore();
+  });
+
+  it("records a Project deleted after the claim as failed with that reason", async () => {
+    const { scripted, gates, projects, request, approve, createProject } = setup({ steps: [checkoutSession(125050)] });
+    const project = await createProject();
+    const gate = await request("invoice_or_deposit", depositPayload(project.id), project.id);
+    const read = projects.getByTenantAndId.bind(projects);
+    vi.spyOn(projects, "getByTenantAndId").mockImplementationOnce(read).mockResolvedValueOnce(null);
+
+    const result = await approve(gate.id);
+
+    expect(result).toEqual({ status: 502, body: { error:
+      "Nothing left AgencyOS. The Project no longer exists. The action can be requested again." } });
+    expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ effectStatus: "failed",
+      effectError: "The Project no longer exists." });
+    expect(scripted.requests).toHaveLength(0);
+  });
 });
 
 describe("invoice_or_deposit effect when the Deposit request cannot be stored", () => {
@@ -686,6 +760,25 @@ describe("invoice_or_deposit effect when the Deposit request cannot be stored", 
         effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } } }),
     ]);
     expect(log).toBe("");
+  });
+
+  it("answers 503 for the expired session when the failure's log entry cannot be written", async () => {
+    const world = setup({ steps: [checkoutSession(125050), EXPIRED] });
+    vi.spyOn(world.depositRequests, "create").mockRejectedValueOnce(new Error("Database unavailable"));
+    const project = await world.createProject();
+    const gate = await world.request("invoice_or_deposit", depositPayload(project.id), project.id);
+    refuseErrorEntries(world);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await world.approve(gate.id);
+
+    expect(result).toEqual({ status: 503, body: { error: "Effect outcome requires manual reconciliation" } });
+    expect(await world.gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ ...TODAY,
+      effectReference: { provider: "stripe", id: SESSION_ID, url: SESSION_URL, sessionStatus: "expired" } });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id} is recorded, but the policyGates.approve error entry failed: MongoNetworkError`);
+    expect(world.scripted.remaining()).toBe(0);
+    logged.mockRestore();
   });
 
   it("marks a session Stripe had already expired as expired", async () => {

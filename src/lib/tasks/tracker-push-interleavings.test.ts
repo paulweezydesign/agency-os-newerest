@@ -64,10 +64,12 @@ import {
 // another field goes to both trackers with nothing failing, and every tracker
 // must hold the Task's status, unless it holds a status AgencyOS has no
 // equivalent for that AgencyOS held after the Task's last status change, or
-// Linear differs only in values a Linear report held back during a push set on
-// the Task after the last push to Linear, when Linear no longer held them, a
-// known gap (G9). A failure names its seed and lists its steps; set
-// TRACKER_PUSH_SEED to run that seed alone.
+// the tracker differs only in values its reports set on the Task after the
+// last push to it took the claim, when it no longer held them: for Linear a
+// report held back during a push, for Monday.com a report whose item read saw
+// the item as it was before that push wrote it, both known gaps (G9). A
+// failure names its seed and lists its steps; set TRACKER_PUSH_SEED to run
+// that seed alone.
 
 type Fields = { title: string; description: string; status: string; assignee: string | null };
 
@@ -243,9 +245,12 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   // link stores the version of its own write when Linear's answer allows it.
   let linearVersions = 0;
   const storedVersions = new Set<number>();
-  // Fields a Linear report set on the Task to a value Linear no longer held,
-  // since a push to Linear last took the claim.
-  const staleLinearFields = new Set<keyof Fields>();
+  // Fields a tracker's report set on the Task to a value the tracker no longer
+  // held, since a push to that tracker last took the claim.
+  const staleFields: Record<TrackerLinkField, Set<keyof Fields>> = {
+    linearIssueId: new Set(),
+    mondayItemId: new Set(),
+  };
 
   const gated = <T,>(
     label: string,
@@ -318,7 +323,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         if (claimed === null) return;
         if (holders.has(field)) exempt.expired = true;
         holders.set(field, claim.token);
-        if (field === "linearIssueId") staleLinearFields.clear();
+        staleFields[field].clear();
         if (push) {
           push.revision = revisions.get(claimed.task)!;
           push.statusRevision = statusRevisions.get(claimed.task)!;
@@ -647,7 +652,23 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             return updated;
           },
           (updated) => {
-            if (updated === null || target !== linearTracker) return;
+            if (updated === null) return;
+            if (target === mondayTracker) {
+              // A known gap: Monday.com gives AgencyOS no version of its items
+              // (ticket 35), so a report whose item read saw the item as it
+              // was before a later push wrote it can land after that push read
+              // the Task. The Task and Monday.com differ until the next push
+              // to Monday.com.
+              const holding = mondayTracker.records.get(id);
+              const applied = mapAgencyTaskToMonday(updated);
+              for (const name of ["status", "assignee"] as const) {
+                if (holding !== undefined && Object.hasOwn(patch, name) && holding[name] !== applied[name]) {
+                  staleFields.mondayItemId.add(name);
+                  steps.push(`delivery ${delivery} applied ${name} ${String(applied[name])}, which Monday.com no longer holds`);
+                }
+              }
+              return;
+            }
             // G12: no Linear report lands while a push to Linear is under way.
             if (liveNow) problems.push(`G12: delivery ${delivery} changed the Task while a push to Linear held a live claim`);
             // G11: an echo of a push that stored its version never lands.
@@ -662,7 +683,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             const holding = linearTracker.records.get(id);
             for (const name of fields) {
               if (holding !== undefined && Object.hasOwn(patch, name) && holding[name] !== values[name]) {
-                staleLinearFields.add(name);
+                staleFields.linearIssueId.add(name);
                 steps.push(`delivery ${delivery} applied ${name} ${String(values[name])}, which Linear no longer holds`);
               }
             }
@@ -874,8 +895,9 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   // G9: once one more save of another field has reached both trackers with
   // nothing failing, every tracker holds the Task as mapped, except a status
   // AgencyOS has no equivalent for that the tracker holds at the Task's last
-  // status revision by the rule. Every push has returned by now, so a claim
-  // one of them could not drop belongs to no push, and is let expire.
+  // status revision by the rule, and the known gaps of stale reports. Every
+  // push has returned by now, so a claim one of them could not drop belongs to
+  // no push, and is let expire.
   finalRound = true;
   savesLeft = 0;
   changesLeft = 0;
@@ -899,11 +921,11 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const held = record?.status === TRACKER_ONLY_STATUS[target.field] && target.keptAt === statusRevision;
     const due: Fields = held ? { ...expected, status: record.status } : expected;
     if (sameFields(record, due)) continue;
-    // The known gap above: Linear differs only in fields a report set to a
-    // value Linear no longer held, after the last push to Linear took the claim.
+    // The known gaps above: the tracker differs only in fields its report set
+    // to a value it no longer held, after the last push to it took the claim.
     const apart = (["title", "description", "status", "assignee"] as const).filter((name) => record?.[name] !== due[name]);
-    if (target === linearTracker && record !== undefined && apart.every((name) => staleLinearFields.has(name))) {
-      steps.push(`G9: Linear differs in ${apart.join(" and ")}, set on the Task by a stale report, until the next push`);
+    if (record !== undefined && apart.every((name) => staleFields[target.field].has(name))) {
+      steps.push(`G9: ${target.field} differs in ${apart.join(" and ")}, set on the Task by a stale report, until the next push`);
       continue;
     }
     problems.push(
