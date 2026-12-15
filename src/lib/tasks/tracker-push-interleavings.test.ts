@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyLinearIssueUpdate } from "@/lib/linear/apply-linear-webhook";
+import { applyLinearIssueUpdate, LinearPushUnderWayError } from "@/lib/linear/apply-linear-webhook";
 import {
   LinearClientError,
   LinearIssueNotFoundError,
@@ -41,21 +41,33 @@ import {
 // change. The inbound handlers apply the reports in the order each tracker
 // sent them, but a report's Linear lookup, Monday.com item read and storage
 // writes wait on the schedule too, so a report can land after the echo of a
-// later push. Each run checks what the pushes promise: one push in flight per
-// tracker (G1), copies in order and, without reports, each tracker on the
-// Task once its last push succeeded (G2) and that push sending the Task (G3),
-// that everything settles (G4), one record per tracker (G5), no push throwing
-// (G6), a status left out only while the tracker holds it (G7), and that an
-// update sends the status exactly when the tracker has not taken or held the
-// Task's status as claimed, by the rule (G8). A report of a status AgencyOS
-// has no equivalent for asks for a hold, which is made exactly when the Task
-// is still linked to the record that reported it and neither the Task's
-// status nor the revision kept for that tracker has moved since the report
-// arrived (G10). Then one more save of another field goes to both
-// trackers with nothing failing, and every tracker must hold the Task's
-// status, unless it holds a status AgencyOS has no equivalent for that
-// AgencyOS held after the Task's last status change (G9). A failure names its
-// seed and lists its steps; set TRACKER_PUSH_SEED to run that seed alone.
+// later push. Every write to a Linear issue takes the issue's next version,
+// which Linear's answer to a push and its report of the write carry; a Linear
+// report that arrives while a push of the Task to Linear is under way is sent
+// again once that push is done, as Linear's resend a minute later finds it,
+// behind the reports sent meanwhile (with outages, at most three times, and
+// then it is lost). Each run checks what the pushes promise: one push in
+// flight per tracker (G1), copies in order and, without reports, each tracker
+// on the Task once its last push succeeded (G2) and that push sending the Task
+// (G3), that everything settles (G4), one record per tracker (G5), no push
+// throwing (G6), a status left out only while the tracker holds it (G7), and
+// that an update sends the status exactly when the tracker has not taken or
+// held the Task's status as claimed, by the rule (G8). A report of a status
+// AgencyOS has no equivalent for asks for a hold, which is made exactly when
+// the Task is still linked to the record that reported it and neither the
+// Task's status nor the revision kept for that tracker has moved since the
+// report arrived, and, for Linear, no push to it holds a live claim and the
+// report is newer than the version AgencyOS stored (G10). Linear's report of a
+// push's own write never changes the Task once that push stored the version of
+// its write (G11), and no Linear report changes the Task or holds a status
+// while a push to Linear holds a live claim (G12). Then one more save of
+// another field goes to both trackers with nothing failing, and every tracker
+// must hold the Task's status, unless it holds a status AgencyOS has no
+// equivalent for that AgencyOS held after the Task's last status change, or
+// Linear differs only in values a Linear report held back during a push set on
+// the Task after the last push to Linear, when Linear no longer held them, a
+// known gap (G9). A failure names its seed and lists its steps; set
+// TRACKER_PUSH_SEED to run that seed alone.
 
 type Fields = { title: string; description: string; status: string; assignee: string | null };
 
@@ -73,8 +85,22 @@ type Scenario = {
 
 type Step = { push: number; label: string; outcomes: readonly string[]; run: (outcome: string) => void };
 
-/** A change the tracker reports: Linear sends one per change, Monday.com one per column. */
-type Report = { id: string; fields: Array<"status" | "assignee">; values: Fields };
+/**
+ * A change the tracker reports: Linear sends one per change, Monday.com one
+ * per column. `by` is the push that made the change, 0 for a change made in
+ * the tracker; `version` is the Linear issue's version after it. A report
+ * Linear sends again waits for the push it found under way, which holds the
+ * claim with the token `after` until it is done.
+ */
+type Report = {
+  id: string;
+  fields: Array<"status" | "assignee">;
+  values: Fields;
+  by: number;
+  version?: number;
+  resends: number;
+  after?: string;
+};
 
 type Tracker = {
   field: TrackerLinkField;
@@ -112,6 +138,11 @@ type Tracker = {
 
 const TENANT = "tenant-a";
 const NO_FIELDS: Fields = { title: "", description: "", status: "", assignee: null };
+// Linear's versions are its own clock, apart from AgencyOS's.
+const LINEAR_VERSIONS_FROM = Date.parse("2026-12-10T09:00:00.000Z");
+const linearVersion = (version: number) => new Date(LINEAR_VERSIONS_FROM + version);
+// With outages, a Linear report held this many times more is lost.
+const RESENDS = 3;
 const SEEDS = 200;
 const STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "done"];
 const ASSIGNEES = [null, LINEAR_USERS.alice.email, LINEAR_USERS.bob.email];
@@ -178,7 +209,14 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const misjudged: string[] = [];
   const waiting: Step[] = [];
   const stopped = new Set<number>();
-  const exempt = { stopped: false, expired: false, unknownCreate: false, storage: false };
+  const exempt = {
+    stopped: false,
+    expired: false,
+    unknownCreate: false,
+    storage: false,
+    lostReport: false,
+    staleHold: false,
+  };
   // Set for the last round: one more save, with no failures, outages or changes in the trackers.
   let finalRound = false;
 
@@ -201,6 +239,13 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const holders = new Map<TrackerLinkField, string>();
   // The record each tracker's link names, as stored.
   const linkedTo = new Map<TrackerLinkField, string | null>();
+  // Every write to a Linear issue takes the next version; a push's finish or
+  // link stores the version of its own write when Linear's answer allows it.
+  let linearVersions = 0;
+  const storedVersions = new Set<number>();
+  // Fields a Linear report set on the Task to a value Linear no longer held,
+  // since a push to Linear last took the claim.
+  const staleLinearFields = new Set<keyof Fields>();
 
   const gated = <T,>(
     label: string,
@@ -258,15 +303,22 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     if (attempt?.ok && attempt.sent.status !== undefined) target.keptAt = attempt.statusRevision;
   };
 
+  /** Notes the version a push's finish or link stored with it. */
+  const storeVersion = (field: TrackerLinkField, seenAt: Date | undefined) => {
+    if (field === "linearIssueId" && seenAt !== undefined) storedVersions.add(seenAt.getTime() - LINEAR_VERSIONS_FROM);
+  };
+
   const tasks: TaskRepository = {
     ...stored,
     create: async (input) => numbered(await stored.create(input)),
-    updateByTenantAndId: async (tenantId, id, patch) => numbered(await stored.updateByTenantAndId(tenantId, id, patch)),
+    updateByTenantAndId: async (tenantId, id, patch, linearReport) =>
+      numbered(await stored.updateByTenantAndId(tenantId, id, patch, linearReport)),
     claimTrackerPush: (tenantId, id, field, claim) =>
       gated(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim), (claimed, push) => {
         if (claimed === null) return;
         if (holders.has(field)) exempt.expired = true;
         holders.set(field, claim.token);
+        if (field === "linearIssueId") staleLinearFields.clear();
         if (push) {
           push.revision = revisions.get(claimed.task)!;
           push.statusRevision = statusRevisions.get(claimed.task)!;
@@ -276,26 +328,28 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       }),
     markTrackerPushPending: (tenantId, id, field, now) =>
       gated(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now), () => undefined),
-    finishTrackerPush: (tenantId, id, field, token, linearAssignee, sentStatus) =>
+    finishTrackerPush: (tenantId, id, field, token, linearAssignee, sentStatus, linearSeenAt) =>
       gated(
         `finish ${field}`,
-        () => stored.finishTrackerPush(tenantId, id, field, token, linearAssignee, sentStatus),
+        () => stored.finishTrackerPush(tenantId, id, field, token, linearAssignee, sentStatus, linearSeenAt),
         (finished, push) => {
           if (finished === null) return;
           holders.delete(field);
           accept(field, push);
+          storeVersion(field, linearSeenAt);
         },
       ),
-    completeTrackerLink: (tenantId, id, field, token, link, linearAssignee, sentStatus) =>
+    completeTrackerLink: (tenantId, id, field, token, link, linearAssignee, sentStatus, linearSeenAt) =>
       gated(
         `link ${field}`,
-        () => stored.completeTrackerLink(tenantId, id, field, token, link, linearAssignee, sentStatus),
+        () => stored.completeTrackerLink(tenantId, id, field, token, link, linearAssignee, sentStatus, linearSeenAt),
         (task, push) => {
           if (task === null) return;
           numbered(task);
           linkedTo.set(field, task[field]);
           holders.delete(field);
           accept(field, push);
+          storeVersion(field, linearSeenAt);
         },
       ),
   };
@@ -319,12 +373,12 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
           code: "ResourceNotFoundException",
           outcome: "not_performed",
         });
-  const report = (target: Tracker, id: string, before: Fields, after: Fields) => {
+  const report = (target: Tracker, id: string, before: Fields, after: Fields, by: number, version?: number) => {
     if (!scenario.reports) return;
     const fields = (["status", "assignee"] as const).filter((name) => before[name] !== after[name]);
     if (fields.length === 0) return;
-    if (target === linearTracker) target.reports.push({ id, fields: [...fields], values: after });
-    else for (const name of fields) target.reports.push({ id, fields: [name], values: after });
+    if (target === linearTracker) target.reports.push({ id, fields: [...fields], values: after, by, version, resends: 0 });
+    else for (const name of fields) target.reports.push({ id, fields: [name], values: after, by, resends: 0 });
   };
 
   const send = (target: Tracker, kind: "create" | "update", id: string | null, sent: Partial<Fields>) =>
@@ -377,9 +431,17 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             const after: Fields = { ...(before ?? NO_FIELDS), ...sent };
             target.records.set(recordId, after);
             target.applied.push(push.revision);
-            if (before) report(target, recordId, before, after);
+            const version = target === linearTracker ? (linearVersions += 1) : undefined;
+            if (before) report(target, recordId, before, after, push.push, version);
             else target.creates += 1;
-            answer = { ...after, id: recordId };
+            // As the adapters answer: a status AgencyOS does not map is null,
+            // and Linear's answer carries the issue's version.
+            answer = {
+              ...after,
+              id: recordId,
+              ...(after.status === TRACKER_ONLY_STATUS[target.field] ? { status: null } : {}),
+              ...(version === undefined ? {} : { updatedAt: linearVersion(version) }),
+            } as Fields & { id: string };
           }
           if (error === null && outcome === "refused") error = failure(target, "not_performed");
           if (error === null && outcome.startsWith("unknown")) {
@@ -486,7 +548,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     };
     target.records.set(link, after);
     target.lastWrite = clock += 1;
-    report(target, link, before, after);
+    report(target, link, before, after, 0, target === linearTracker ? (linearVersions += 1) : undefined);
     steps.push(`changed in ${target.field}: ${JSON.stringify(after)}`);
   };
 
@@ -498,8 +560,15 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   // status revision the Task had when the report arrived.
   let deliveries = 0;
   const delivered: Array<Promise<unknown>> = [];
-  const deliver = async (target: Tracker) => {
-    const { id, fields, values } = target.reports.shift()!;
+  /** The Linear claim and version as stored now, for a write that counts a claim's age at `at`. */
+  const linearState = (at: Date) => stored.getLinearReportState(TENANT, created.id, at);
+  const newerThan = (reported: Date | null, seenAt: Date | null | undefined) =>
+    reported === null || seenAt === null || seenAt === undefined || seenAt.getTime() < reported.getTime();
+  /** A report is sent, unless it is sent again and the push it found under way still holds the claim. */
+  const deliverable = (report: Report) => report.after === undefined || holders.get("linearIssueId") !== report.after;
+  const deliver = async (target: Tracker, index: number) => {
+    const sent = target.reports.splice(index, 1)[0]!;
+    const { id, fields, values, by, version } = sent;
     const delivery = (deliveries += 1);
     const task = await current();
     if (task[target.field] !== id) {
@@ -508,6 +577,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     }
     const arrivedAt = statusRevision;
     const keptOnArrival = target.keptAt;
+    const reported = version === undefined ? null : linearVersion(version);
     // Linear's report carries the state; Monday.com's handler reads the item.
     let trackerOnly =
       target === linearTracker && fields.includes("status") && values.status === TRACKER_ONLY_STATUS.linearIssueId;
@@ -515,36 +585,91 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const wait = (label: string) => gated(`delivery ${delivery} ${label}`, async () => undefined, () => undefined, ["done"]);
     const inbound: TaskRepository = {
       ...tasks,
-      holdTrackerStatus: (tenantId, taskId, field, record, seen) => {
+      holdTrackerStatus: (tenantId, taskId, field, record, seen, linearReport) => {
         asked = true;
         if (record !== id) problems.push(`G10: delivery ${delivery} held ${field} for ${record}, reported by ${id}`);
+        let atHold: Awaited<ReturnType<typeof linearState>> = null;
+        let liveNow = false;
         return gated(
           `delivery ${delivery} holds ${field} at ${JSON.stringify(seen)}`,
-          () => stored.holdTrackerStatus(tenantId, taskId, field, record, seen),
+          async () => {
+            // Linear's claim and version as stored when the hold lands.
+            const byReport = linearState(linearReport?.now ?? new Date());
+            const current = linearState(new Date());
+            const made = stored.holdTrackerStatus(tenantId, taskId, field, record, seen, linearReport);
+            atHold = await byReport;
+            liveNow = (await current)?.pushLive ?? false;
+            return made;
+          },
           (made) => {
             steps.push(`delivery ${delivery} ${made ? "held" : "could not hold"} ${field}`);
             // G10: a push that finished since may have landed after the
             // tracker was read, and a push that replaced the record links
-            // another, so only a hold with nothing moved is made.
+            // another, so only a hold with nothing moved is made. A Linear
+            // hold also waits for a push under way, and needs a report newer
+            // than the version AgencyOS stored.
+            const linearDue =
+              field !== "linearIssueId" || (atHold !== null && !atHold.pushLive && newerThan(reported, atHold.seenAt));
             const due =
-              statusRevision === arrivedAt && trackerOf(field).keptAt === keptOnArrival && linkedTo.get(field) === id;
+              statusRevision === arrivedAt &&
+              trackerOf(field).keptAt === keptOnArrival &&
+              linkedTo.get(field) === id &&
+              linearDue;
             if (made !== due) {
               problems.push(
-                `G10: delivery ${delivery} ${made ? "held" : "did not hold"} ${field} for ${id} (linked ${String(linkedTo.get(field))}), with status revision ${statusRevision} (${arrivedAt} on arrival) and kept ${String(trackerOf(field).keptAt)} (${String(keptOnArrival)} on arrival)`,
+                `G10: delivery ${delivery} ${made ? "held" : "did not hold"} ${field} for ${id} (linked ${String(linkedTo.get(field))}), with status revision ${statusRevision} (${arrivedAt} on arrival), kept ${String(trackerOf(field).keptAt)} (${String(keptOnArrival)} on arrival), and Linear ${JSON.stringify(atHold)} for version ${String(version)}`,
               );
+            }
+            if (made && field === "linearIssueId" && liveNow) {
+              problems.push(`G12: delivery ${delivery} held a status while a push to Linear held a live claim`);
+            }
+            // A known gap: a report of a state AgencyOS has no equivalent for,
+            // held back and sent again, can be held after a later write
+            // replaced that state in Linear, one AgencyOS keeps no version of
+            // (a change made in Linear, or a push whose answer was lost).
+            if (made && field === "linearIssueId" && linearTracker.records.get(id)?.status !== values.status) {
+              exempt.staleHold = true;
+              steps.push(`delivery ${delivery} held ${values.status}, which Linear no longer holds`);
             }
             if (made) trackerOf(field).keptAt = arrivedAt;
           },
           ["done"],
         );
       },
-      updateByTenantAndId: (tenantId, taskId, patch) =>
-        gated(
+      updateByTenantAndId: (tenantId, taskId, patch, linearReport) => {
+        let liveNow = false;
+        return gated(
           `delivery ${delivery} applies ${JSON.stringify(patch)}`,
-          () => tasks.updateByTenantAndId(tenantId, taskId, patch),
-          () => undefined,
+          async () => {
+            const current = linearState(new Date());
+            const updated = tasks.updateByTenantAndId(tenantId, taskId, patch, linearReport);
+            liveNow = (await current)?.pushLive ?? false;
+            return updated;
+          },
+          (updated) => {
+            if (updated === null || target !== linearTracker) return;
+            // G12: no Linear report lands while a push to Linear is under way.
+            if (liveNow) problems.push(`G12: delivery ${delivery} changed the Task while a push to Linear held a live claim`);
+            // G11: an echo of a push that stored its version never lands.
+            if (by > 0 && version !== undefined && storedVersions.has(version)) {
+              problems.push(`G11: delivery ${delivery} applied push ${by}'s own write, version ${version}, which that push stored`);
+            }
+            // A known gap: a report held back during a push can land after a
+            // later write replaced its value in Linear, one AgencyOS keeps no
+            // version of (a push that sent the Task's assignee over a change
+            // made in Linear and left out a status Linear held otherwise, for
+            // one). The Task and Linear differ until the next push to Linear.
+            const holding = linearTracker.records.get(id);
+            for (const name of fields) {
+              if (holding !== undefined && Object.hasOwn(patch, name) && holding[name] !== values[name]) {
+                staleLinearFields.add(name);
+                steps.push(`delivery ${delivery} applied ${name} ${String(values[name])}, which Linear no longer holds`);
+              }
+            }
+          },
           ["done"],
-        ),
+        );
+      },
     };
     steps.push(`delivery ${delivery}: ${target.field} reports ${JSON.stringify(fields)} of ${JSON.stringify(values)}`);
     const fromLinear = () =>
@@ -559,6 +684,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
               ...(fields.includes("assignee") ? { assigneeId: null } : {}),
             },
             createdAt: new Date().toISOString(),
+            ...(reported === null ? {} : { updatedAt: reported.toISOString() }),
           }),
         ),
         task,
@@ -599,10 +725,24 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         },
       });
     };
-    const result = await (target === linearTracker ? fromLinear() : fromMonday());
+    let result: Awaited<ReturnType<typeof fromLinear | typeof fromMonday>>;
+    try {
+      result = await (target === linearTracker ? fromLinear() : fromMonday());
+    } catch (error) {
+      if (!(error instanceof LinearPushUnderWayError)) throw error;
+      // Linear sends it again later, behind what it sends meanwhile.
+      if (scenario.outages && sent.resends === RESENDS) {
+        exempt.lostReport = true;
+        steps.push(`delivery ${delivery}: a push to Linear is under way, and the report is lost after ${RESENDS} resends`);
+        return;
+      }
+      target.reports.push({ ...sent, resends: sent.resends + 1, after: holders.get("linearIssueId") });
+      steps.push(`delivery ${delivery}: a push to Linear is under way; Linear sends the report again once it is done`);
+      return;
+    }
     steps.push(`delivery ${delivery}: ${result.outcome}, applied ${JSON.stringify(result.patch)}`);
-    // G10: a status AgencyOS has no equivalent for asks for a hold.
-    if (trackerOnly && !asked) {
+    // G10: a status AgencyOS has no equivalent for asks for a hold, unless the report is ignored first.
+    if (trackerOnly && !asked && result.outcome !== "ignored") {
       problems.push(`G10: delivery ${delivery} reported ${values.status} and asked for no hold`);
     }
     if (Object.keys(result.patch).length > 0) start(target === linearTracker ? "mondayItemId" : "linearIssueId", await current());
@@ -643,9 +783,10 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       }
       for (const target of trackers) {
         // A delivery waits on its gated steps, so it runs beside the schedule.
-        if (target.reports.length > 0) {
+        const next = target.reports.findIndex(deliverable);
+        if (next >= 0) {
           moves.push(() => {
-            delivered.push(deliver(target).catch((error: unknown) => problems.push(`a delivery threw ${String(error)}`)));
+            delivered.push(deliver(target, next).catch((error: unknown) => problems.push(`a delivery threw ${String(error)}`)));
           });
         }
         if (scenario.reports && changesLeft > 0 && random() < 0.3) {
@@ -692,7 +833,8 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   // took the claim over, and the pushes after that leave its status out.
   if (!exempt.expired) problems.push(...leftOut, ...misjudged);
 
-  const exempted = exempt.stopped || exempt.expired || exempt.unknownCreate || exempt.storage;
+  // A lost report leaves the Task without a change made in a tracker, like a stopped push.
+  const exempted = exempt.stopped || exempt.expired || exempt.unknownCreate || exempt.storage || exempt.lostReport;
   const settled = await current();
   for (const target of trackers) {
     const expected =
@@ -722,9 +864,12 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       problems.push(`G3: the last push to ${target.field} sent ${JSON.stringify(last.sent)}, the Task maps to ${JSON.stringify(expected)}`);
     }
   }
-  // A stopped push never finishes, and one that outlived its claim can land
-  // after the push that took the claim over (both are known gaps).
-  if (exempt.stopped || exempt.expired || problems.length > 0) return { problems, steps };
+  // A stopped push never finishes, one that outlived its claim can land after
+  // the push that took the claim over, a lost report never lands, and a stale
+  // hold keeps a state Linear no longer holds (all known gaps).
+  if (exempt.stopped || exempt.expired || exempt.lostReport || exempt.staleHold || problems.length > 0) {
+    return { problems, steps };
+  }
 
   // G9: once one more save of another field has reached both trackers with
   // nothing failing, every tracker holds the Task as mapped, except a status
@@ -744,17 +889,26 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   if (waiting.length > 0) problems.push(`G4: still waiting: ${waiting.map((step) => step.label).join(", ")}`);
   await Promise.all([...results, ...delivered]);
   problems.push(...misjudged.slice(judged));
+  // Reports sent before the last save can still be lost or held stale.
+  if (exempt.lostReport || exempt.staleHold) return { problems, steps };
   const final = await current();
   for (const target of trackers) {
     const expected = target.field === "linearIssueId" ? mapAgencyTaskToLinear(final) : mapAgencyTaskToMonday(final);
     const link = final[target.field];
     const record = link ? target.records.get(link) : undefined;
     const held = record?.status === TRACKER_ONLY_STATUS[target.field] && target.keptAt === statusRevision;
-    if (!sameFields(record, held ? { ...expected, status: record.status } : expected)) {
-      problems.push(
-        `G9: ${target.field} holds ${JSON.stringify(record)}, the Task maps to ${JSON.stringify(expected)} (status revision ${statusRevision}, kept ${String(target.keptAt)})`,
-      );
+    const due: Fields = held ? { ...expected, status: record.status } : expected;
+    if (sameFields(record, due)) continue;
+    // The known gap above: Linear differs only in fields a report set to a
+    // value Linear no longer held, after the last push to Linear took the claim.
+    const apart = (["title", "description", "status", "assignee"] as const).filter((name) => record?.[name] !== due[name]);
+    if (target === linearTracker && record !== undefined && apart.every((name) => staleLinearFields.has(name))) {
+      steps.push(`G9: Linear differs in ${apart.join(" and ")}, set on the Task by a stale report, until the next push`);
+      continue;
     }
+    problems.push(
+      `G9: ${target.field} holds ${JSON.stringify(record)}, the Task maps to ${JSON.stringify(expected)} (status revision ${statusRevision}, kept ${String(target.keptAt)})`,
+    );
   }
   return { problems, steps };
 };

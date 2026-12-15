@@ -8,10 +8,11 @@ import {
   createInMemoryTaskRepository,
   TRACKER_LINK_CLAIM_TTL_MS,
   type LinearAssigneeMatch,
+  type LinearReportState,
   type TaskRepository,
   type TrackerLinkField,
 } from "@/lib/tasks/task-repository";
-import { applyLinearIssueUpdate } from "./apply-linear-webhook";
+import { applyLinearIssueUpdate, LinearPushUnderWayError } from "./apply-linear-webhook";
 import {
   LinearClientError,
   LinearIssueNotFoundError,
@@ -26,26 +27,38 @@ import { issueUpdatePayload, LINEAR_USERS } from "./testing/linear-webhook-fixtu
 
 // The Linear assignee match through seeded interleavings of saves, Monday.com
 // events with their push to Linear, changes made in Linear and Linear's report
-// of every assignee change, applied as the webhook applies them. Every storage
-// call of a push or a delivery, every Linear call and every Linear answer
-// waits until the seed's schedule releases it. Each write of the match and
-// each delivery's decision is checked as it happens, against Linear's users,
-// which never change here. A failure names its seed and lists its steps; set
-// LINEAR_MATCH_SEED to run that seed alone.
+// of every assignee change, applied as the webhook applies them. Every write
+// to an issue takes the issue's next version, which Linear's answer and its
+// report of the write carry, and a report that arrives while a push of the
+// Task to Linear is under way is sent again later. Every storage call of a
+// push or a delivery, every Linear call and every Linear answer waits until
+// the seed's schedule releases it. Each write of the match and of Linear's
+// version, and each delivery's decision, is checked as it happens, against
+// Linear's users, which never change here. A failure names its seed and lists
+// its steps; set LINEAR_MATCH_SEED to run that seed alone.
 
 type Scenario = { linked: boolean; linearFailures: boolean; deletions: boolean; outages: boolean };
 
 type Step = { owner: number; label: string; outcomes: readonly string[]; run: (outcome: string) => void };
 
-/** The push a call belongs to: the order and Task of its last claim, and whether Linear carried out its last call. */
-type Push = { push: number; claimOrder: number; claimed: Task | null; linearDone: boolean };
+/**
+ * The push a call belongs to: the order and Task of its last claim, whether
+ * Linear carried out its last call, and the issue's version Linear answered it with.
+ */
+type Push = { push: number; claimOrder: number; claimed: Task | null; linearDone: boolean; answered?: number };
 
 type User = (typeof LINEAR_USERS)[keyof typeof LINEAR_USERS];
 
-type Report = { issueId: string; assigneeId: string | null; previous: string | null };
+/** Linear's report of a write to an issue, at the issue's version after it. */
+type Report = { issueId: string; assigneeId: string | null; previous: string | null; version: number; resends: number };
 
 const TENANT = "tenant-a";
 const SEEDS = 200;
+// With outages, a report held this many times more is lost.
+const RESENDS = 3;
+// Linear's versions are its own clock, apart from AgencyOS's.
+const VERSIONS_FROM = Date.parse("2026-12-10T09:00:00.000Z");
+const versionDate = (version: number) => new Date(VERSIONS_FROM + version);
 const USERS: readonly User[] = [LINEAR_USERS.alice, LINEAR_USERS.bob];
 // Alice is also found by her display name "jdoe"; carol@agency.test is no Linear user.
 const FOUND_BY: Record<string, readonly string[]> = {
@@ -70,6 +83,12 @@ const matchFor = (task: Task): LinearAssigneeMatch | null =>
 
 const shown = (match: LinearAssigneeMatch | null | undefined): string =>
   match === undefined ? "nothing" : JSON.stringify(match);
+
+const shownVersion = (version: Date | null | undefined): string =>
+  version === undefined ? "nothing" : version === null ? "none" : String(version.getTime() - VERSIONS_FROM);
+
+/** Whether a push of `task` that Linear carried out keeps the version: Linear holds the assignee it sent. */
+const keepsVersion = (task: Task): boolean => task.assignee === null || userFor(task.assignee) !== null;
 
 const seeded = (seed: number) => {
   let state = seed >>> 0;
@@ -121,17 +140,72 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       });
     });
 
-  /** Runs a storage call and checks what it did to the match, and that no Task it answers carries one. */
+  const storedVersion = async () =>
+    taskId ? ((await stored.getLinearReportState(TENANT, taskId, new Date()))?.seenAt ?? null) : null;
+
+  /**
+   * G3 for Linear's version: only the push holding the claim writes it, after
+   * Linear carried out its call, with that call's answer when Linear holds
+   * the assignee it sent, and only forward, except that a link to a new
+   * issue replaces it.
+   */
+  const checkVersion = (
+    label: string,
+    write: { field: TrackerLinkField; seenAt?: Date; push?: Push; link: boolean },
+    holder: boolean,
+    before: Date | null,
+    after: Date | null,
+  ) => {
+    const { field, seenAt, push, link } = write;
+    if (seenAt !== undefined) {
+      if (field !== "linearIssueId") problems.push(`G3: ${label} of a push to Monday.com passed version ${shownVersion(seenAt)}`);
+      if (!push?.linearDone) problems.push(`G3: ${label} passed version ${shownVersion(seenAt)} after a Linear call that failed`);
+      if (push?.answered === undefined || seenAt.getTime() !== versionDate(push.answered).getTime()) {
+        problems.push(`G3: ${label} passed version ${shownVersion(seenAt)}, not the ${String(push?.answered)} Linear answered`);
+      }
+      if (push?.claimed && !keepsVersion(push.claimed)) {
+        problems.push(`G3: ${label} passed a version for ${JSON.stringify(push.claimed.assignee)}, whom no single Linear user matches`);
+      }
+    } else if (holder && field === "linearIssueId" && push?.linearDone && push.claimed && keepsVersion(push.claimed)) {
+      problems.push(`G3: ${label} of a push Linear carried out passed no version`);
+    }
+    const expected =
+      !holder || field !== "linearIssueId"
+        ? before
+        : link
+          ? (seenAt ?? null)
+          : seenAt === undefined || (before !== null && before.getTime() >= seenAt.getTime())
+            ? before
+            : seenAt;
+    if (shownVersion(after) !== shownVersion(expected)) {
+      problems.push(`G3: ${label} left Linear's version ${shownVersion(after)} where ${shownVersion(expected)} was due`);
+    }
+  };
+
+  /** Runs a storage call and checks what it did to the match and the version, and that no Task it answers carries one. */
   const checked = async <T,>(
     label: string,
     call: () => Promise<T>,
-    write?: { field: TrackerLinkField; match: LinearAssigneeMatch | null | undefined; push?: Push },
+    write?: {
+      field: TrackerLinkField;
+      match: LinearAssigneeMatch | null | undefined;
+      seenAt?: Date;
+      link?: boolean;
+      push?: Push;
+    },
   ): Promise<T> => {
     const before = taskId ? await stored.getLinearAssigneeMatch(TENANT, taskId) : null;
+    const versionBefore = await storedVersion();
     const result = await call();
     const after = taskId ? await stored.getLinearAssigneeMatch(TENANT, taskId) : null;
-    if (JSON.stringify(result ?? null).includes("linearAssignee")) {
-      problems.push(`G4: ${label} answered a Task carrying its Linear assignee match`);
+    const versionAfter = await storedVersion();
+    if (write) {
+      checkVersion(label, { ...write, link: write.link === true }, result !== null, versionBefore, versionAfter);
+    } else if (shownVersion(versionAfter) !== shownVersion(versionBefore)) {
+      problems.push(`G3: ${label} moved Linear's version from ${shownVersion(versionBefore)} to ${shownVersion(versionAfter)}`);
+    }
+    if (/linearAssignee|linearSeenAt/.test(JSON.stringify(result ?? null))) {
+      problems.push(`G4: ${label} answered a Task carrying its Linear assignee match or version`);
     }
     const holder = write !== undefined && result !== null;
     const match = write?.match;
@@ -164,8 +238,8 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     getByTenantAndId: (tenantId, id) => checked("read", () => stored.getByTenantAndId(tenantId, id)),
     getByMondayItemId: (id) => checked("read by item", () => stored.getByMondayItemId(id)),
     getByLinearIssueId: (id) => checked("read by issue", () => stored.getByLinearIssueId(id)),
-    updateByTenantAndId: (tenantId, id, patch) =>
-      checked("update", () => stored.updateByTenantAndId(tenantId, id, patch)),
+    updateByTenantAndId: (tenantId, id, patch, linearReport) =>
+      checked("update", () => stored.updateByTenantAndId(tenantId, id, patch, linearReport)),
     claimTrackerPush: (tenantId, id, field, claim) =>
       gated(
         `claim ${field}`,
@@ -179,24 +253,24 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       ),
     markTrackerPushPending: (tenantId, id, field, now) =>
       gated(`mark ${field}`, () => checked(`mark ${field}`, () => stored.markTrackerPushPending(tenantId, id, field, now))),
-    finishTrackerPush: (tenantId, id, field, token, match, statusRevision) => {
+    finishTrackerPush: (tenantId, id, field, token, match, statusRevision, seenAt) => {
       const push = pushContext.getStore();
-      return gated(`finish ${field} with ${shown(match)}`, () =>
-        checked(`finish ${field}`, () => stored.finishTrackerPush(tenantId, id, field, token, match, statusRevision), {
-          field,
-          match,
-          push,
-        }),
+      return gated(`finish ${field} with ${shown(match)} and version ${shownVersion(seenAt)}`, () =>
+        checked(
+          `finish ${field}`,
+          () => stored.finishTrackerPush(tenantId, id, field, token, match, statusRevision, seenAt),
+          { field, match, seenAt, push },
+        ),
       );
     },
-    completeTrackerLink: (tenantId, id, field, token, link, match, statusRevision) => {
+    completeTrackerLink: (tenantId, id, field, token, link, match, statusRevision, seenAt) => {
       const push = pushContext.getStore();
-      return gated(`link ${field} with ${shown(match)}`, () =>
-        checked(`link ${field}`, () => stored.completeTrackerLink(tenantId, id, field, token, link, match, statusRevision), {
-          field,
-          match,
-          push,
-        }),
+      return gated(`link ${field} with ${shown(match)} and version ${shownVersion(seenAt)}`, () =>
+        checked(
+          `link ${field}`,
+          () => stored.completeTrackerLink(tenantId, id, field, token, link, match, statusRevision, seenAt),
+          { field, match, seenAt, link: true, push },
+        ),
       );
     },
   };
@@ -204,11 +278,15 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const issues = new Map<string, string | null>();
   const reports: Report[] = [];
   let issueIds = 0;
+  let versions = 0;
   const newIssueId = () => `00000000-0000-4000-8000-${String((issueIds += 1)).padStart(12, "0")}`;
-  const assign = (issueId: string, assigneeId: string | null) => {
+  /** A write to an issue: it takes the next version, and Linear reports a change of assignee. */
+  const assign = (issueId: string, assigneeId: string | null): number => {
     const previous = issues.get(issueId) ?? null;
+    const version = (versions += 1);
     issues.set(issueId, assigneeId);
-    if (assigneeId !== previous) reports.push({ issueId, assigneeId, previous });
+    if (assigneeId !== previous) reports.push({ issueId, assigneeId, previous, version, resends: 0 });
+    return version;
   };
 
   const send = (kind: "create" | "update", id: string | null, input: LinearOutboundIssue) =>
@@ -225,8 +303,9 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
           const matched = input.assignee === null ? undefined : userFor(input.assignee);
           const issueId = id ?? newIssueId();
           const gone = kind === "update" && !issues.has(issueId);
+          let version: number | undefined;
           if (!gone && (outcome === "ok" || outcome === "unknown, applied")) {
-            assign(issueId, input.assignee === null ? null : (matched ?? issues.get(issueId) ?? null));
+            version = assign(issueId, input.assignee === null ? null : (matched ?? issues.get(issueId) ?? null));
           }
           const error = gone
             ? new LinearIssueNotFoundError("Linear issue is in the trash.")
@@ -241,15 +320,19 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             outcomes: ["ok"],
             run: () => {
               push.linearDone = error === null;
+              push.answered = error === null ? version : undefined;
               if (error) {
                 reject(error);
                 return;
               }
+              // Nothing here changes an issue's status, so Linear holds the one AgencyOS sent first.
               resolve({
                 ...input,
                 id: issueId,
+                status: "unstarted",
                 assignee: input.assignee !== null && matched === null ? emailOf(issues.get(issueId) ?? null) : input.assignee,
                 ...(matched === undefined ? {} : { matchedAssigneeId: matched }),
+                updatedAt: versionDate(version!),
               });
             },
           });
@@ -352,13 +435,26 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const task = await tasks.getByTenantAndId(TENANT, taskId);
     if (task === null || task.linearIssueId !== report.issueId) return;
     const user = USERS.find((candidate) => candidate.id === report.assigneeId) ?? null;
+    const version = versionDate(report.version);
     const event = linearIssueUpdateEventSchema.parse(
-      issueUpdatePayload({ issueId: report.issueId, assignee: user, updatedFrom: { assigneeId: report.previous } }),
+      issueUpdatePayload({
+        issueId: report.issueId,
+        assignee: user,
+        updatedFrom: { assigneeId: report.previous },
+        updatedAt: version.toISOString(),
+      }),
     );
     const asked: string[] = [];
     let read: LinearAssigneeMatch | null | undefined;
+    // What the delivery found of Linear's version and claim, read by read.
+    const states: Array<LinearReportState | null> = [];
     const inbound: TaskRepository = {
       ...tasks,
+      getLinearReportState: async (tenantId, id, now) => {
+        const state = await stored.getLinearReportState(tenantId, id, now);
+        states.push(state);
+        return state;
+      },
       getLinearAssigneeMatch: (tenantId, id) => {
         const answer = gated(`delivery ${delivery} reads the match`, () => stored.getLinearAssigneeMatch(tenantId, id));
         answer.then(
@@ -370,19 +466,38 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         return answer;
       },
     };
-    const result = await applyLinearIssueUpdate({
-      event,
-      task,
-      tasks: inbound,
-      syncLogs: linearLogs,
-      findUserId: async (name) => {
-        asked.push(name);
-        return userFor(name);
-      },
-    });
+    let result: Awaited<ReturnType<typeof applyLinearIssueUpdate>>;
+    try {
+      result = await applyLinearIssueUpdate({
+        event,
+        task,
+        tasks: inbound,
+        syncLogs: linearLogs,
+        findUserId: async (name) => {
+          asked.push(name);
+          return userFor(name);
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof LinearPushUnderWayError)) throw error;
+      steps.push(`delivery ${delivery}: a push to Linear is under way; asked Linear ${asked.length} times`);
+      // Linear sends it again later, behind what it sends meanwhile; with outages a resend can be lost.
+      if (!scenario.outages || report.resends < RESENDS) reports.push({ ...report, resends: report.resends + 1 });
+      return;
+    }
     steps.push(
-      `delivery ${delivery}: Linear assigned ${user?.name ?? "no one"} to the Task assigned ${JSON.stringify(task.assignee)}; read ${shown(read)}; asked Linear ${asked.length} times; applied ${JSON.stringify(result.patch)}`,
+      `delivery ${delivery}: Linear assigned ${user?.name ?? "no one"} at version ${report.version} to the Task assigned ${JSON.stringify(task.assignee)}; found ${states.map((state) => shownVersion(state?.seenAt)).join(", ") || "no version read"}; read ${shown(read)}; asked Linear ${asked.length} times; ${result.outcome}, applied ${JSON.stringify(result.patch)}`,
     );
+
+    // G1: a delivery not newer than the version the last push stored is
+    // ignored, asks nothing and reads no match. One the version check refused
+    // later is ignored too, and decides nothing.
+    const [first] = states;
+    const notNewer = first?.seenAt != null && first.seenAt.getTime() >= version.getTime();
+    if (notNewer && (result.outcome !== "ignored" || asked.length > 0 || read !== undefined)) {
+      problems.push(`G1: delivery ${delivery}, no newer than version ${shownVersion(first?.seenAt)}, was ${result.outcome}, asked Linear ${asked.length} times and read ${shown(read)}`);
+    }
+    if (result.outcome === "ignored") return;
 
     const candidate = mapLinearIssueUpdate(event, task).patch.assignee;
     if (typeof candidate === "string" && user !== null && task.assignee !== null) {

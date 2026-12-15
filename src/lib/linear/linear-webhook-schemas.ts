@@ -40,6 +40,10 @@ export const linearIssueUpdateEventSchema = z.object({
     state: linearWebhookStateSchema,
     assigneeId: z.string().nullable().optional(),
     assignee: linearWebhookUserSchema.nullable().optional(),
+    // IssueWebhookPayload.updatedAt, "The time at which the entity was
+    // updated": the issue's version. One that cannot be read leaves the event
+    // without a version, and it is applied as before versions were compared.
+    updatedAt: z.string().max(64).optional().catch(undefined),
   }),
   // "For update actions, an object containing the previous values of all updated properties."
   updatedFrom: z.record(z.string(), z.unknown()),

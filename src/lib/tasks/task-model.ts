@@ -56,6 +56,12 @@ const taskSchema = new Schema(
     // of a Task.
     mondayStatusRevision: { type: Number },
     linearStatusRevision: { type: Number },
+    // Linear's own version of the linked issue (its updatedAt) from the answer
+    // to the newest push Linear carried out whose answer showed the Task's
+    // assignee and status as sent. Written only with that push's finish (only
+    // forward) or link, read only by Linear's webhook, and never part of a
+    // Task. Absent means unknown.
+    linearSeenAt: { type: Date },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

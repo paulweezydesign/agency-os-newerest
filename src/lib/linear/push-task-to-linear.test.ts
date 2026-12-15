@@ -8,6 +8,7 @@ import {
   createInMemoryTaskRepository,
   TRACKER_LINK_CLAIM_TTL_MS,
   TRACKER_PUSH_STALLED_AFTER_MS,
+  type TaskRepository,
 } from "@/lib/tasks/task-repository";
 import {
   LinearClientError,
@@ -1318,5 +1319,185 @@ describe("syncTaskToLinear keeps a canceled state through the Linear adapter", (
       "IssueCreate",
     ]);
     expect((await tasks.getByTenantAndId("tenant-a", task.id))?.linearIssueId).toBe(NEW_ID);
+  });
+});
+
+/** Linear's versions of an issue, one later with every create or update, as its mutations answer them. */
+const versions = () => {
+  let at = Date.parse("2026-12-10T11:00:00.000Z");
+  return () => new Date((at += 1));
+};
+
+/** The version of Linear's issue the Task's last push kept. */
+const keptVersion = async (tasks: TaskRepository, task: Task) =>
+  (await tasks.getLinearReportState(task.tenantId, task.id, new Date()))?.seenAt;
+
+/** A Task linked to an issue the Linear double holds and stamps with versions, pushed once. */
+const versionedSetup = async () => {
+  const linear = createUuidLinearClient({}, { versionAt: versions() });
+  const issue = await linear.client.createIssue({ title: "Draft homepage", description: "Scope", status: "unstarted", assignee: null });
+  linear.calls.length = 0;
+  const { tasks, syncLogs, task } = await setup({ linearIssueId: issue.id });
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const save = async (patch: Parameters<typeof tasks.updateByTenantAndId>[2]) =>
+    (await tasks.updateByTenantAndId("tenant-a", task.id, patch))!;
+  const versionOf = () => linear.issues.get(issue.id)!.updatedAt;
+  return { linear, tasks, syncLogs, task, issueId: issue.id, sync, save, versionOf };
+};
+
+describe("syncTaskToLinear keeps Linear's version of the issue", () => {
+  it("keeps Linear's version with the finish of an update Linear carried out", async () => {
+    const { tasks, task, sync, save, versionOf } = await versionedSetup();
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+
+    const result = await sync(await save({ status: "in_progress" }));
+
+    expect(result.status).toBe("synced");
+    expect(finish).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", expect.any(String), null, 1, versionOf());
+    expect(await keptVersion(tasks, task)).toEqual(versionOf());
+  });
+
+  it("keeps Linear's version of a new issue with its link", async () => {
+    const linear = createUuidLinearClient({}, { versionAt: versions() });
+    const { tasks, syncLogs, task } = await setup();
+    const link = vi.spyOn(tasks, "completeTrackerLink");
+
+    const result = await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client })(task);
+
+    const [issue] = [...linear.issues.values()];
+    expect(result).toMatchObject({ status: "synced", linearIssueId: issue!.id });
+    expect(link).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", expect.any(String), issue!.id, null, 0, issue!.updatedAt);
+    expect(await keptVersion(tasks, task)).toEqual(issue!.updatedAt);
+  });
+
+  it.each([
+    ["refused", "not_performed" as const],
+    ["did not answer", "unknown" as const],
+  ])("keeps no new version after an update Linear %s", async (_label, outcome) => {
+    const { linear, tasks, task, sync, save, versionOf } = await versionedSetup();
+    await sync(await save({ status: "in_progress" }));
+    const kept = versionOf();
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = async (id, input) => {
+      linear.client.updateIssue = update;
+      // Linear may have carried out an update it did not answer.
+      if (outcome === "unknown") await update(id, input);
+      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome });
+    };
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+
+    expect((await sync(await save({ status: "done" }))).status).toBe("failed");
+
+    expect(finish).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", expect.any(String), undefined, undefined, undefined);
+    expect(await keptVersion(tasks, task)).toEqual(kept);
+  });
+
+  it.each([
+    ["Linear refused", "not_performed" as const],
+    ["Linear may have carried out", "unknown" as const],
+  ])("keeps no version after a create %s", async (_label, outcome) => {
+    const { tasks, syncLogs, task } = await setup();
+    const linear = createUuidLinearClient({}, { versionAt: versions() });
+    linear.client.createIssue = async () => {
+      throw new LinearClientError("Linear request failed (502)", { status: 502, outcome });
+    };
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+
+    expect((await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client })(task)).status).toBe("failed");
+
+    expect(finish.mock.calls).toEqual(
+      outcome === "unknown" ? [] : [["tenant-a", task.id, "linearIssueId", expect.any(String), undefined, undefined, undefined]],
+    );
+    expect(await keptVersion(tasks, task)).toBeNull();
+  });
+
+  it("keeps no version for a push whose claim another push took over, or that gave way", async () => {
+    const { linear, tasks, task, sync, save } = await versionedSetup();
+    const held = holdFirst(linear, "updateIssue");
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", {
+      token: "takeover",
+      now: new Date(Date.now() + TRACKER_LINK_CLAIM_TTL_MS),
+    });
+    held.release();
+
+    expect((await first).status).toBe("synced");
+    expect(held.received).toHaveLength(1);
+    expect(await keptVersion(tasks, task)).toBeNull();
+  });
+
+  it("keeps no version when Linear's answer shows a status the push left out that Linear holds otherwise", async () => {
+    const { linear, tasks, task, issueId, sync, save, versionOf } = await versionedSetup();
+    await sync(await save({ status: "in_progress" }));
+    const kept = versionOf();
+    // Someone moves the issue on in Linear; its report has not arrived.
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "completed", updatedAt: new Date(kept!.getTime() + 1) });
+
+    const result = await sync(await save({ title: "Ship homepage" }));
+
+    expect(result.status).toBe("synced");
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", title: "Ship homepage" });
+    expect(await keptVersion(tasks, task)).toEqual(kept);
+  });
+
+  it("keeps the version when the push left the status out and Linear holds a state AgencyOS has no equivalent for", async () => {
+    const { linear, tasks, task, issueId, sync, save, versionOf } = await versionedSetup();
+    await sync(await save({ status: "in_progress" }));
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: null });
+
+    await sync(await save({ title: "Ship homepage" }));
+
+    expect(linear.issues.get(issueId)).toMatchObject({ status: null, title: "Ship homepage" });
+    expect(await keptVersion(tasks, task)).toEqual(versionOf());
+  });
+
+  it("keeps no version when no single Linear user matches the Task's assignee, and saves the null match as before", async () => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "Bob", linearIssueId: ISSUE_ID });
+    const { linear } = scriptedLinear([
+      { json: { data: { issue: issueNode({ assignee: alice }) } } },
+      { json: { data: { users: { nodes: [] } } } },
+      { json: issueBody("issueUpdate", { assignee: alice, updatedAt: "2026-12-10T11:00:00.001Z" }) },
+    ]);
+
+    await syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear })(task);
+
+    expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toEqual({ name: "Bob", userId: null });
+    expect(await keptVersion(tasks, task)).toBeNull();
+  });
+
+  it("keeps the version Linear's answer carries through the adapter, and none when the answer carries none", async () => {
+    const answered = await setup({ assignee: "alice", linearIssueId: ISSUE_ID });
+    const withVersion = scriptedLinear([
+      { json: { data: { issue: issueNode() } } },
+      { json: { data: { users: { nodes: [alice] } } } },
+      { json: issueBody("issueUpdate", { assignee: alice, updatedAt: "2026-12-10T11:00:00.001Z" }) },
+    ]);
+    const silent = await linkedSetup();
+
+    await syncTaskToLinear({ ...answered, getLinear: () => withVersion.linear })(answered.task);
+    await silent.sync(await silent.save({ status: "done" }));
+
+    expect(await keptVersion(answered.tasks, answered.task)).toEqual(new Date("2026-12-10T11:00:00.001Z"));
+    expect(await keptVersion(silent.tasks, silent.task)).toBeNull();
+  });
+
+  it("ends on the version of the push that sent the later save, not of the push it gave way to", async () => {
+    const { linear, tasks, task, sync, save, versionOf } = await versionedSetup();
+    const held = holdFirst(linear, "updateIssue");
+    const finish = vi.spyOn(tasks, "finishTrackerPush");
+
+    const first = sync(await save({ status: "in_progress" }));
+    await vi.waitFor(() => expect(held.started()).toBe(1));
+    expect((await sync(await save({ status: "done" }))).status).toBe("superseded");
+    held.release();
+    await first;
+
+    const kept = finish.mock.calls.map((call) => call[6]);
+    expect(kept).toHaveLength(2);
+    expect(kept[0]!.getTime()).toBeLessThan(kept[1]!.getTime());
+    expect(await keptVersion(tasks, task)).toEqual(versionOf());
   });
 });

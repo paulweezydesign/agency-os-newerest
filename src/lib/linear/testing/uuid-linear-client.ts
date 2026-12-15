@@ -13,9 +13,16 @@ import {
  * adapter, a create or update asked to assign a name answers the user that
  * name matched, without a findUserId call. An issue whose status is set to
  * null is at a state AgencyOS does not map, such as canceled; like the
- * adapter, an update that sends no status keeps it and answers null.
+ * adapter, an update that sends no status keeps it and answers null. With
+ * `versionAt`, every create and update stamps the issue with the next
+ * version as its `updatedAt` and answers it, as Linear's mutations do. With
+ * `assignsOnlyMatchedUsers`, like the adapter, a name no single user matches
+ * leaves the issue's assignee as it is.
  */
-export const createUuidLinearClient = (users: Record<string, string[]> = {}) => {
+export const createUuidLinearClient = (
+  users: Record<string, string[]> = {},
+  { versionAt, assignsOnlyMatchedUsers = false }: { versionAt?: () => Date; assignsOnlyMatchedUsers?: boolean } = {},
+) => {
   const issues = new Map<string, LinearIssue>();
   const calls: Array<{
     method: "findUserId" | "createIssue" | "updateIssue";
@@ -31,6 +38,12 @@ export const createUuidLinearClient = (users: Record<string, string[]> = {}) => 
   };
   const withMatch = (issue: LinearIssue, requested: string | null | undefined): LinearIssue =>
     typeof requested === "string" ? { ...issue, matchedAssigneeId: match(requested) } : issue;
+  const stamped = (issue: LinearIssue): LinearIssue =>
+    versionAt === undefined ? issue : { ...issue, updatedAt: versionAt() };
+  const assigning = <T extends { assignee?: string | null }>(input: T, current: LinearIssue | undefined): T =>
+    assignsOnlyMatchedUsers && typeof input.assignee === "string" && match(input.assignee) === null
+      ? { ...input, assignee: current?.assignee ?? null }
+      : input;
 
   const client: LinearClient = {
     findUserId: async (name) => {
@@ -39,7 +52,7 @@ export const createUuidLinearClient = (users: Record<string, string[]> = {}) => 
     },
     createIssue: async (input) => {
       calls.push({ method: "createIssue" });
-      const issue: LinearIssue = { id: randomUUID(), ...input };
+      const issue = stamped({ id: randomUUID(), ...assigning(input, undefined) });
       issues.set(issue.id, issue);
       return withMatch(issue, input.assignee);
     },
@@ -47,7 +60,7 @@ export const createUuidLinearClient = (users: Record<string, string[]> = {}) => 
       calls.push({ method: "updateIssue", id });
       const current = issues.get(id);
       if (!current) throw new LinearIssueNotFoundError(`Linear has no issue with that id: ${id}`);
-      const updated: LinearIssue = { ...current, ...input, id };
+      const updated = stamped({ ...current, ...assigning(input, current), id });
       issues.set(id, updated);
       return withMatch(updated, input.assignee);
     },

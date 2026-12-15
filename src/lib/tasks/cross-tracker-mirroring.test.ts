@@ -31,15 +31,19 @@ import { mirrorTask } from "./mirror-task";
 import { createInMemoryTaskRepository, type TaskUpdateRecord } from "./task-repository";
 
 // Both trackers connected, each webhook mirroring to the other tracker only.
-// The Task is pushed to both first, unless `onlyLinear`.
-const setup = async ({ onlyLinear = false } = {}) => {
+// The Task is pushed to both first, unless `onlyLinear`. With `versions`,
+// Linear's mutations answer the issue's version, as the adapter reads it.
+const setup = async ({ onlyLinear = false, versions = false } = {}) => {
   const tasks = createInMemoryTaskRepository();
   const mondayLogs = createMondayLogs();
   const linearLogs = createLinearLogs();
   const monday = createNumericMondayClient(1_772_099_344);
-  const linear = createUuidLinearClient({
-    [LINEAR_USERS.bob.id]: ["bob", LINEAR_USERS.bob.name, LINEAR_USERS.bob.email],
-  });
+  let version = Date.parse("2026-12-10T11:00:00.000Z");
+  const nextVersion = () => new Date((version += 1));
+  const linear = createUuidLinearClient(
+    { [LINEAR_USERS.bob.id]: ["bob", LINEAR_USERS.bob.name, LINEAR_USERS.bob.email] },
+    versions ? { versionAt: nextVersion } : {},
+  );
   const toMonday = vi.fn(syncTaskToMonday({ tasks, syncLogs: mondayLogs, getMonday: () => monday.client }));
   const toLinear = vi.fn(syncTaskToLinear({ tasks, syncLogs: linearLogs, getLinear: () => linear.client }));
 
@@ -62,7 +66,8 @@ const setup = async ({ onlyLinear = false } = {}) => {
 
   const linearEvents = createInMemoryWebhookEventRepository();
   const mondayEvents = createInMemoryWebhookEventRepository();
-  const fromLinear = (options: Parameters<typeof issueUpdatePayload>[0]) =>
+  // A wait for a push of the Task to Linear passes at once, unless the test gives it something to do.
+  const fromLinear = (options: Parameters<typeof issueUpdatePayload>[0], sleep = async (_ms: number) => undefined) =>
     handleLinearWebhook({
       ...signedLinearDelivery(issueUpdatePayload({ issueId, ...options })),
       secret: LINEAR_SECRET,
@@ -74,6 +79,7 @@ const setup = async ({ onlyLinear = false } = {}) => {
         findUserId: linear.client.findUserId,
       }),
       mirrorElsewhere: (changed) => mirrorTask(changed, [toMonday]),
+      sleep,
     });
   const fromMonday = (payload: unknown) =>
     handleMondayWebhook({
@@ -102,6 +108,7 @@ const setup = async ({ onlyLinear = false } = {}) => {
     itemId: linked.mondayItemId!,
     fromLinear,
     fromMonday,
+    nextVersion,
     stored: () => tasks.getByTenantAndId("tenant-a", task.id),
   };
 };
@@ -570,10 +577,10 @@ const gate = () => {
   return { reached, released, entered: () => entered(), open: () => open() };
 };
 
-describe("mirroring corrects a tracker's report applied after the echo of a later push, on the next push", () => {
-  it("sends Done back to Linear after Linear's report of Done and Bob lands behind the echo of a push of In Progress", async () => {
-    const mirror = await setup();
-    const { tasks, linear, linearLogs, issueId, toLinear, stored } = mirror;
+describe("mirroring and a tracker's report of a change made while a push was landing", () => {
+  it("waits with Linear's report of Done and Bob, made before a push of In Progress landed, until that push is done, then ignores it, so Linear and the Task agree at once", async () => {
+    const mirror = await setup({ versions: true });
+    const { tasks, linear, issueId, toLinear, fromLinear, nextVersion, stored } = mirror;
     const id = (await stored())!.id;
 
     // AgencyOS: In Progress, assigned to Alice. Its push to Linear is under way.
@@ -584,55 +591,83 @@ describe("mirroring corrects a tracker's report applied after the echo of a late
       await write.released;
       return updateIssue(issue, input);
     };
-    const saved = (await tasks.updateByTenantAndId("tenant-a", id, { status: "in_progress", assignee: "alice@agency.test" }))!;
-    const pushing = toLinear(saved);
+    const pushing = toLinear((await tasks.updateByTenantAndId("tenant-a", id, { status: "in_progress", assignee: "alice@agency.test" }))!);
     await write.reached;
 
     // Linear: someone marks the issue Done and assigns Bob before the push lands.
-    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "completed", assignee: LINEAR_USERS.bob.email });
-    const lookup = gate();
-    const events = createInMemoryWebhookEventRepository();
-    const deliver = (options: Parameters<typeof issueUpdatePayload>[0]) =>
-      handleLinearWebhook({
-        ...signedLinearDelivery(issueUpdatePayload({ issueId, ...options })),
-        secret: LINEAR_SECRET,
-        now: LINEAR_NOW,
-        getRuntime: async () => ({
-          tasks,
-          syncLogs: linearLogs,
-          events,
-          // Linear is asked who Alice is: no match is saved for her yet.
-          findUserId: async (name) => {
-            lookup.entered();
-            await lookup.released;
-            return linear.client.findUserId(name);
-          },
-        }),
-      });
-    const reported = deliver({
-      state: LINEAR_STATES.done,
-      assignee: LINEAR_USERS.bob,
-      updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: null },
-      createdAt: "2026-12-10T11:59:58.000Z",
-    });
-    await lookup.reached;
-
-    // The push lands after that change, finishes, and Linear reports it.
-    write.open();
-    await pushing;
+    const changed = nextVersion();
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "completed", assignee: LINEAR_USERS.bob.email, updatedAt: changed });
+    // Its report arrives while the push is under way, and waits for it.
+    const reported = await fromLinear(
+      {
+        state: LINEAR_STATES.done,
+        assignee: LINEAR_USERS.bob,
+        updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: null },
+        createdAt: "2026-12-10T11:59:58.000Z",
+        updatedAt: changed.toISOString(),
+      },
+      async () => {
+        write.open();
+        await pushing;
+      },
+    );
     linear.client.updateIssue = updateIssue;
+
+    // The push landed after that change, so Linear holds what AgencyOS sent, and so does the Task.
+    expect(reported.body).toMatchObject({ outcome: "ignored", patch: {} });
     expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "alice@agency.test" });
-    const echo = await deliver({
+    expect(await stored()).toMatchObject({ status: "in_progress", assignee: "alice@agency.test" });
+    const echo = await fromLinear({
       state: LINEAR_STATES.inProgress,
       assignee: LINEAR_USERS.alice,
       updatedFrom: { stateId: LINEAR_STATES.done.id, assigneeId: LINEAR_USERS.bob.id },
       createdAt: "2026-12-10T11:59:59.000Z",
+      updatedAt: linear.issues.get(issueId)!.updatedAt!.toISOString(),
     });
     expect(echo.body).toMatchObject({ outcome: "unchanged" });
+  });
 
-    // The first delivery's lookup answers: it applies Done and Bob, which Linear no longer holds.
-    lookup.open();
-    expect((await reported).body).toMatchObject({ outcome: "success", patch: { status: "done", assignee: "bob@agency.test" } });
+  it("without versions from Linear, waits with Linear's report of Done and Bob until the push of In Progress is done, applies it, and the next push corrects Linear", async () => {
+    const mirror = await setup();
+    const { tasks, linear, linearLogs, issueId, toLinear, fromLinear, stored } = mirror;
+    const id = (await stored())!.id;
+
+    const write = gate();
+    const updateIssue = linear.client.updateIssue;
+    linear.client.updateIssue = async (issue, input) => {
+      write.entered();
+      await write.released;
+      return updateIssue(issue, input);
+    };
+    const pushing = toLinear((await tasks.updateByTenantAndId("tenant-a", id, { status: "in_progress", assignee: "alice@agency.test" }))!);
+    await write.reached;
+
+    linear.issues.set(issueId, { ...linear.issues.get(issueId)!, status: "completed", assignee: LINEAR_USERS.bob.email });
+    let echo: Awaited<ReturnType<typeof fromLinear>> | undefined;
+    const reported = await fromLinear(
+      {
+        state: LINEAR_STATES.done,
+        assignee: LINEAR_USERS.bob,
+        updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: null },
+        createdAt: "2026-12-10T11:59:58.000Z",
+      },
+      async () => {
+        // The push lands after that change and finishes; Linear's report of it arrives first.
+        write.open();
+        await pushing;
+        echo ??= await fromLinear({
+          state: LINEAR_STATES.inProgress,
+          assignee: LINEAR_USERS.alice,
+          updatedFrom: { stateId: LINEAR_STATES.done.id, assigneeId: LINEAR_USERS.bob.id },
+          createdAt: "2026-12-10T11:59:59.000Z",
+        });
+      },
+    );
+    linear.client.updateIssue = updateIssue;
+
+    // Nothing tells the report from a newer change, so it is applied, though Linear no longer holds it.
+    expect(echo?.body).toMatchObject({ outcome: "unchanged" });
+    expect(reported.body).toMatchObject({ outcome: "success", patch: { status: "done", assignee: "bob@agency.test" } });
     expect(linear.issues.get(issueId)).toMatchObject({ status: "started" });
 
     // The next save of another field sends the Task's status, so Linear and the Task agree again.
@@ -642,6 +677,52 @@ describe("mirroring corrects a tracker's report applied after the echo of a late
     expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: "bob@agency.test" });
     expect(await lastPush(linearLogs)).toMatchObject({ outcome: "success", details: { mapped: { status: "completed" } } });
     expect(await lastPush(linearLogs)).not.toMatchObject({ details: { statusSent: false } });
+  });
+
+  it("does not let Linear's report of a push that carried a Monday.com change set back a save made during that push", async () => {
+    const mirror = await setup({ versions: true });
+    const { monday, linear, issueId, itemId, fromLinear, fromMonday, stored } = mirror;
+
+    // Linear applies the first push at once and answers it only when the test says.
+    const applied = gate();
+    const answer = gate();
+    const updateIssue = linear.client.updateIssue;
+    let updates = 0;
+    linear.client.updateIssue = async (issue, input) => {
+      const result = await updateIssue(issue, input);
+      if ((updates += 1) === 1) {
+        applied.entered();
+        await answer.released;
+      }
+      return result;
+    };
+    // Monday.com: someone moves the item to Working on it, and AgencyOS sends that on to Linear.
+    monday.items.set(itemId, { ...monday.items.get(itemId)!, status: "working_on_it" });
+    const working = fromMonday(statusChangeEvent({ itemId, label: "Working on it", triggerUuid: "h1" }));
+    await applied.reached;
+    const pushed = linear.issues.get(issueId)!.updatedAt!;
+    // AgencyOS: Done, saved while that push waits for Linear's answer. Its push to Linear gives way.
+    await saveInAgencyOs(mirror, { status: "done" });
+    // Linear's report of the first push arrives before Linear answers it, and waits for the push.
+    const reported = await fromLinear(
+      {
+        state: LINEAR_STATES.inProgress,
+        assignee: null,
+        updatedFrom: { stateId: LINEAR_STATES.todo.id },
+        updatedAt: pushed.toISOString(),
+      },
+      async () => {
+        answer.open();
+        await working;
+      },
+    );
+    linear.client.updateIssue = updateIssue;
+
+    expect((await working).body).toMatchObject({ outcome: "success", patch: { status: "in_progress" } });
+    expect(reported.body).toMatchObject({ outcome: "ignored", patch: {} });
+    expect(await stored()).toMatchObject({ status: "done" });
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
+    expect(monday.items.get(itemId)).toMatchObject({ status: "done" });
   });
 
   it("sends Done back to Monday.com after a read of Done answers behind the echo of a push of Working on it", async () => {
@@ -738,7 +819,7 @@ describe("mirroring holds a tracker-only status only for the record the Task is 
     return { hold, claim };
   };
 
-  it("sends In Progress to the Linear issue that replaced a deleted one, when the deleted issue's Canceled is held after the link", async () => {
+  it("ignores the deleted Linear issue's Canceled once it waited for the push that replaced the issue, and the new issue gets In Progress", async () => {
     const mirror = await setup();
     const { tasks, linear, linearLogs, issueId, toLinear, fromLinear, stored } = mirror;
     const id = (await stored())!.id;
@@ -760,19 +841,17 @@ describe("mirroring holds a tracker-only status only for the record the Task is 
       status: "superseded",
     });
 
-    // The deleted issue's Canceled arrives; its hold is slow to reach storage.
-    const { hold, claim } = slowHoldAndClaim(tasks, "linearIssueId");
-    const canceled = fromLinear({ state: LINEAR_STATES.canceled, assignee: null, updatedFrom: { stateId: LINEAR_STATES.todo.id } });
-    await hold.reached;
-    // The new issue is linked, then the hold lands before the push the link sends on claims.
-    create.open();
-    await claim.reached;
-    hold.open();
-    expect((await canceled).body).toMatchObject({ outcome: "conflict" });
-    claim.open();
-    await pushing;
+    // The deleted issue's Canceled arrives while that push is under way, and waits for it.
+    const canceled = await fromLinear(
+      { state: LINEAR_STATES.canceled, assignee: null, updatedFrom: { stateId: LINEAR_STATES.todo.id } },
+      async () => {
+        create.open();
+        await pushing;
+      },
+    );
     linear.client.createIssue = createIssue;
 
+    expect(canceled.body).toMatchObject({ outcome: "ignored", message: "No AgencyOS task is linked to this Linear issue" });
     const linked = (await stored())!;
     expect(linked).toMatchObject({ status: "in_progress", title: "Ship homepage" });
     expect(linked.linearIssueId).not.toBe(issueId);
