@@ -16,11 +16,12 @@ The private beta ships with every one of these services switched off. What stand
 ## Built, not yet on `main`
 
 - **Ticket 35, the Linear half** (December 15). A push Linear carried out keeps the issue's `updatedAt` from Linear's answer, beside the Task, when that answer shows the Task's assignee and status as pushed. Linear's webhook ignores a change that is not newer than it (200 `ignored`, no sync-log entry), and holds a change back while a push of the Task to Linear is under way: up to 2 seconds, then 503 so that Linear sends it again. A change no version can decide (no readable `updatedAt`, or a Task whose assignee matches no single Linear user) is applied at once, as before. This closes the lost save, the late retry of a change older than AgencyOS's last push, the flicker, and the second of ticket 31's two races, for Linear. It was built test first, reviewed for correctness and for concurrency, and fixed after the reviews. The full suite passes against MongoDB (3,540 tests), with typecheck and lint. What remains is in [Webhook safety, known gaps](webhook-safety.md#known-gaps).
+- **The combined review of tickets 30 to 33 and 35** (December 15) found no blocker. Fixed with it: an approved gate whose records cannot be read after the claim is recorded failed, with nothing sent, instead of unknown; an approval whose error entry cannot be written still answers 502 or 503 and keeps its recorded outcome; the seeded tracker test exempts the known Monday.com echo gap at G9, which had failed 15 of 40,000 seeds of one scenario.
 - **Ticket 35, the Monday.com half, is not built.** Monday.com's documentation gives no version AgencyOS can compare ([Tracker mirror: Monday.com](integrations.md#tracker-mirror-mondaycom)). It waits on live checks and an owner decision (below).
 
 ## Left to do
 
-1. **One combined review** of everything since Copilot's last review: tickets 30 to 33, ticket 31, ticket 35 and CodeQL. Fix what it confirms.
+1. **Tickets 36 to 39**, from the combined review, each an owner decision: 36, a Linear state AgencyOS has no status for, set just before a push of another field, is ignored with nothing logged; 37, a Task save whose audit entry cannot be written reaches neither tracker; 38, a gate request whose log entry cannot be written answers 500 for a stored gate, and a retried Deposit request stores a second gate; 39, `POST /api/policy-gates` queues Deposits and emails that only approval refuses.
 2. **Ticket 34.** One read-only query on Production for knowledge documents an operator stored under a `research:` sourceId before #39. The expected result is none; the ticket holds the query.
 3. **Ticket 35's Monday.com half**, once the owner's live checks and decision below are in.
 

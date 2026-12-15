@@ -165,8 +165,8 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 
 ## Later work
 
-- Ticket 35 (recognise a tracker's echo by version): its Linear half is built and waits on your decisions and Linear's live checks before Linear is switched on; its Monday.com half waits on Monday.com's live checks. Also one combined review of tickets 30 to 33 and 35, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
-- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. Two belong before a service is switched on: ticket 08 before Stripe, and ticket 17 before the AI model key is set (it covers the model and embedding calls that ticket 10, now resolved, did not).
+- Ticket 35 (recognise a tracker's echo by version): its Linear half is built and waits on your decisions and Linear's live checks before Linear is switched on; its Monday.com half waits on Monday.com's live checks. Also tickets 36 to 39 from the combined review of tickets 30 to 33 and 35, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
+- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. One belongs before a service is switched on: ticket 08 before Stripe. Tickets 10 and 17, which keep OpenAI's errors out of the function log once the AI model key is set, are resolved.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
 - Form errors that name the field.
