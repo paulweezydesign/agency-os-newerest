@@ -1,4 +1,6 @@
 import { Agent } from "@mastra/core/agent";
+import type { MastraModelConfig } from "@mastra/core/llm";
+import { noopLogger } from "@mastra/core/logger";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
 import {
@@ -16,6 +18,7 @@ import { createTeammateTools } from "../tools/teammate-tools";
 export type TeammateAgentDeps = {
   actionLogs: AgentActionLogRepository;
   research?: Omit<ResearchToolDeps, "actionLogs">;
+  model?: MastraModelConfig;
 };
 
 export type SpawnedTeammateOptions = {
@@ -99,13 +102,18 @@ export const createTeammateAgent = (
         }
       : baseTools;
 
-  return new Agent({
+  const agent = new Agent({
     id: role,
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role),
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools,
   });
+  // Provider failures can contain request data; reportChatFailure logs the
+  // error's class only. As a primitive the logger also reaches Mastra's model
+  // wrapper, which logs a broken response stream with a logger of its own.
+  agent.__registerPrimitives({ logger: noopLogger });
+  return agent;
 };
 
 export type TeammateAgent = ReturnType<typeof createTeammateAgent>;
@@ -136,16 +144,21 @@ Operate through tools only:
 
 Prefer short, actionable replies.`;
 
-  return new Agent({
+  const agent = new Agent({
     id: options.id,
     name: options.specialization,
     instructions,
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools: createTeammateTools({
       actionLogs: deps.actionLogs,
       agentName: options.id,
     }),
   });
+  // Provider failures can contain request data; reportChatFailure logs the
+  // error's class only. As a primitive the logger also reaches Mastra's model
+  // wrapper, which logs a broken response stream with a logger of its own.
+  agent.__registerPrimitives({ logger: noopLogger });
+  return agent;
 };
 
 export type SpawnedTeammateAgent = ReturnType<typeof createSpawnedTeammateAgent>;

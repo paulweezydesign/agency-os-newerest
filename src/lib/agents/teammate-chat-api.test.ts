@@ -1,5 +1,15 @@
+import {
+  APICallError,
+  type LanguageModelV2,
+  type LanguageModelV2StreamPart,
+} from "@ai-sdk/provider-v5";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
+import {
+  createSpawnedTeammateAgent,
+  createTeammateAgent,
+} from "@/mastra/agents/teammates";
 import {
   AGENT_CHAT_FAILED_MESSAGE,
   type ChatStreamOutput,
@@ -136,4 +146,94 @@ describe("handleTeammateChat", () => {
     expect(await drain(result.stream)).toEqual({ text: "", failure: undefined });
     expect(logged).not.toHaveBeenCalled();
   });
+});
+
+// A model that fails the way OpenAI does, without the network: every field Mastra could print carries the marker.
+const MARKER = "provider-marker-3f9a";
+type ModelFailure = "refused" | "dropped";
+const failingModel = (failure: ModelFailure): LanguageModelV2 => {
+  const refuse = async () => {
+    throw new APICallError({
+      message: `Incorrect API key provided: ${MARKER}`,
+      url: `https://${MARKER}.example.invalid/v1/chat/completions`,
+      requestBodyValues: { model: MARKER },
+      statusCode: 401,
+      responseHeaders: { "x-request-id": MARKER },
+      responseBody: JSON.stringify({ error: { message: MARKER } }),
+    });
+  };
+  // The connection drops once the response has begun: Node's fetch errors the body with a TypeError.
+  const drop = async () => ({
+    stream: new ReadableStream<LanguageModelV2StreamPart>({
+      start: (controller) => {
+        controller.enqueue({ type: "stream-start", warnings: [] });
+        controller.error(
+          new TypeError("terminated", {
+            cause: new Error(`read ECONNRESET ${MARKER}`),
+          }),
+        );
+      },
+    }),
+  });
+  return {
+    specificationVersion: "v2",
+    provider: "stand-in",
+    modelId: "stand-in-model",
+    supportedUrls: {},
+    doGenerate: refuse,
+    doStream: failure === "refused" ? refuse : drop,
+  };
+};
+
+const realTeammates = {
+  research: (failure: ModelFailure) =>
+    createTeammateAgent("research", {
+      actionLogs: createInMemoryAgentActionLogRepository(),
+      model: failingModel(failure),
+    }),
+  "spawned:synthetic": (failure: ModelFailure) =>
+    createSpawnedTeammateAgent(
+      {
+        id: "spawned:synthetic",
+        specialization: "motion-design",
+        justification: "Need trailer motion",
+      },
+      {
+        actionLogs: createInMemoryAgentActionLogRepository(),
+        model: failingModel(failure),
+      },
+    ),
+};
+
+describe("a real teammate agent when its model call fails", () => {
+  const methods = ["debug", "error", "info", "log", "trace", "warn"] as const;
+  let consoleCalls: () => unknown[][];
+  beforeEach(() => {
+    const spies = methods.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    consoleCalls = () => spies.flatMap((spy) => spy.mock.calls);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in tests"));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["research", "refused", false, "AI_APICallError"],
+    ["research", "refused", true, "AI_APICallError"],
+    ["research", "dropped", true, "TypeError"],
+    ["spawned:synthetic", "refused", false, "AI_APICallError"],
+    ["spawned:synthetic", "refused", true, "AI_APICallError"],
+    ["spawned:synthetic", "dropped", true, "TypeError"],
+  ] as const)(
+    "logs only the error's class (%s, %s, stream: %s)",
+    async (name, failure, stream, errorClass) => {
+      const result = await chat(realTeammates[name](failure), stream, name);
+
+      expect(result).toEqual({ status: 502, body: { error: AGENT_CHAT_FAILED_MESSAGE } });
+      expect(consoleCalls()).toEqual([[`[agents] ${name} chat failed: ${errorClass}`]]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
 });

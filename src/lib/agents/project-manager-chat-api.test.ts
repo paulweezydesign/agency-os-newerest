@@ -1,6 +1,21 @@
+import {
+  APICallError,
+  type LanguageModelV2,
+  type LanguageModelV2StreamPart,
+} from "@ai-sdk/provider-v5";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
+import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
+import { createClientService } from "@/lib/clients/client-service";
+import { createInMemoryGitHubClient } from "@/lib/github/github-client.fake";
 import { IntegrationNotConfiguredError } from "@/lib/integrations/errors";
+import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
+import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
+import { createProjectService } from "@/lib/projects/project-service";
+import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import { createTaskService } from "@/lib/tasks/task-service";
+import { createProjectManagerAgent } from "@/mastra/agents/project-manager";
 import {
   AGENT_CHAT_FAILED_MESSAGE,
   AgentChatUnavailable,
@@ -353,6 +368,102 @@ describe("handleProjectManagerChat when the model call fails", () => {
     expect(result).toEqual({ status: 401, body: { error: "Unauthorized" } });
     expect(agent.stream).not.toHaveBeenCalled();
   });
+});
+
+// A model that fails the way OpenAI does, without the network: every field Mastra could print carries the marker.
+const MARKER = "provider-marker-3f9a";
+type ModelFailure = "refused" | "dropped";
+const failingModel = (failure: ModelFailure): LanguageModelV2 => {
+  const refuse = async () => {
+    throw new APICallError({
+      message: `Incorrect API key provided: ${MARKER}`,
+      url: `https://${MARKER}.example.invalid/v1/chat/completions`,
+      requestBodyValues: { model: MARKER },
+      statusCode: 401,
+      responseHeaders: { "x-request-id": MARKER },
+      responseBody: JSON.stringify({ error: { message: MARKER } }),
+    });
+  };
+  // The connection drops once the response has begun: Node's fetch errors the body with a TypeError.
+  const drop = async () => ({
+    stream: new ReadableStream<LanguageModelV2StreamPart>({
+      start: (controller) => {
+        controller.enqueue({ type: "stream-start", warnings: [] });
+        controller.error(
+          new TypeError("terminated", {
+            cause: new Error(`read ECONNRESET ${MARKER}`),
+          }),
+        );
+      },
+    }),
+  });
+  return {
+    specificationVersion: "v2",
+    provider: "stand-in",
+    modelId: "stand-in-model",
+    supportedUrls: {},
+    doGenerate: refuse,
+    doStream: failure === "refused" ? refuse : drop,
+  };
+};
+
+const projectManagerWith = (model: LanguageModelV2) => {
+  const projectService = createProjectService(
+    createInMemoryProjectRepository(),
+    createClientService(createInMemoryClientRepository()),
+    createInMemoryBudgetAlertRepository(),
+  );
+  const actionLogs = createInMemoryAgentActionLogRepository();
+  return createProjectManagerAgent({
+    taskService: createTaskService(
+      createInMemoryTaskRepository(),
+      projectService,
+      actionLogs,
+    ),
+    actionLogs,
+    projectService,
+    github: createInMemoryGitHubClient(),
+    model,
+  });
+};
+
+describe("the real Project Manager agent when its model call fails", () => {
+  const methods = ["debug", "error", "info", "log", "trace", "warn"] as const;
+  let consoleCalls: () => unknown[][];
+  beforeEach(() => {
+    const spies = methods.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    consoleCalls = () => spies.flatMap((spy) => spy.mock.calls);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in tests"));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["refused", false, "AI_APICallError"],
+    ["refused", true, "AI_APICallError"],
+    ["dropped", true, "TypeError"],
+  ] as const)(
+    "logs only the error's class (%s, stream: %s)",
+    async (failure, stream, errorClass) => {
+      const result = await handleProjectManagerChat({
+        session: operatorSession,
+        body: { message: "List the Tasks", stream },
+        agent: projectManagerWith(failingModel(failure)),
+      });
+
+      expect(result).toEqual({
+        status: 502,
+        body: { error: AGENT_CHAT_FAILED_MESSAGE },
+      });
+      expect(consoleCalls()).toEqual([
+        [`[agents] project-manager chat failed: ${errorClass}`],
+      ]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("requireAgentChatModel", () => {

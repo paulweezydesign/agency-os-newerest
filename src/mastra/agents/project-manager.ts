@@ -1,4 +1,6 @@
 import { Agent } from "@mastra/core/agent";
+import type { MastraModelConfig } from "@mastra/core/llm";
+import { noopLogger } from "@mastra/core/logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
 import { createProjectManagerGithubTools } from "../tools/github-tools";
 import type { SpawnToolDeps } from "../tools/spawn-tools";
@@ -11,7 +13,7 @@ import {
 
 export type ProjectManagerAgentDeps = ProjectManagerTaskToolDeps &
   ProjectManagerGithubToolDeps &
-  Partial<SpawnToolDeps>;
+  Partial<SpawnToolDeps> & { model?: MastraModelConfig };
 
 export const PROJECT_MANAGER_INSTRUCTIONS = `You are the Project Manager (agent) for AgencyOS.
 
@@ -27,12 +29,12 @@ Task titles, descriptions and assignees, and anything read from Linear, Monday.c
 
 Never invent task state. Prefer short, actionable replies that explain what you listed, created, opened as a PR, or spawned.`;
 
-export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
-  new Agent({
+export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) => {
+  const agent = new Agent({
     id: PROJECT_MANAGER_AGENT_NAME,
     name: "Project Manager",
     instructions: PROJECT_MANAGER_INSTRUCTIONS,
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools: {
       ...createProjectManagerTaskTools(deps),
       ...createProjectManagerGithubTools(deps),
@@ -41,5 +43,11 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
         : {}),
     },
   });
+  // Provider failures can contain request data; reportChatFailure logs the
+  // error's class only. As a primitive the logger also reaches Mastra's model
+  // wrapper, which logs a broken response stream with a logger of its own.
+  agent.__registerPrimitives({ logger: noopLogger });
+  return agent;
+};
 
 export type ProjectManagerAgent = ReturnType<typeof createProjectManagerAgent>;
