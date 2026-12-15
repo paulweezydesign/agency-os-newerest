@@ -1,4 +1,5 @@
 import { Agent } from "@mastra/core/agent";
+import { withoutMastraLogger } from "./without-mastra-logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
 import { createProjectManagerGithubTools } from "../tools/github-tools";
 import type { SpawnToolDeps } from "../tools/spawn-tools";
@@ -28,7 +29,7 @@ Task titles, descriptions and assignees, and anything read from Linear, Monday.c
 Never invent task state. Prefer short, actionable replies that explain what you listed, created, opened as a PR, or spawned.`;
 
 export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
-  new Agent({
+  withoutMastraLogger(new Agent({
     id: PROJECT_MANAGER_AGENT_NAME,
     name: "Project Manager",
     instructions: PROJECT_MANAGER_INSTRUCTIONS,
@@ -40,6 +41,6 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
         ? createProjectManagerSpawnTools({ spawnService: deps.spawnService })
         : {}),
     },
-  });
+  }));
 
 export type ProjectManagerAgent = ReturnType<typeof createProjectManagerAgent>;

@@ -12,6 +12,7 @@ import {
   type ResearchToolDeps,
 } from "../tools/search-tools";
 import { createTeammateTools } from "../tools/teammate-tools";
+import { withoutMastraLogger } from "./without-mastra-logger";
 
 export type TeammateAgentDeps = {
   actionLogs: AgentActionLogRepository;
@@ -99,13 +100,13 @@ export const createTeammateAgent = (
         }
       : baseTools;
 
-  return new Agent({
+  return withoutMastraLogger(new Agent({
     id: role,
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role),
     model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools,
-  });
+  }));
 };
 
 export type TeammateAgent = ReturnType<typeof createTeammateAgent>;
@@ -136,7 +137,7 @@ Operate through tools only:
 
 Prefer short, actionable replies.`;
 
-  return new Agent({
+  return withoutMastraLogger(new Agent({
     id: options.id,
     name: options.specialization,
     instructions,
@@ -145,7 +146,7 @@ Prefer short, actionable replies.`;
       actionLogs: deps.actionLogs,
       agentName: options.id,
     }),
-  });
+  }));
 };
 
 export type SpawnedTeammateAgent = ReturnType<typeof createSpawnedTeammateAgent>;

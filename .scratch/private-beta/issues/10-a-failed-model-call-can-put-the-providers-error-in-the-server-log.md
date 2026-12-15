@@ -2,7 +2,7 @@
 
 **What to build:** Silence Mastra's own logger on the chat agents (Project Manager, seed teammates, spawned teammates), as the bounded agents already do, so a failed model call leaves only AgencyOS's one-line `[agents] … chat failed: <class>` entry in the server log. **Do this before an OpenAI key is set.**
 
-**Status:** ready-for-agent (the fix copies a pattern already in the code; no decision needed)
+**Status:** done (December 15, 2026). The Project Manager, seed teammates and spawned teammates are built through `withoutMastraLogger` (`src/mastra/agents/without-mastra-logger.ts`); `without-mastra-logger.test.ts` pins it. Optional step 2 below not done.
 
 **Found:** December 14, during the private-beta readiness work (audit entries, money and logs check).
 
