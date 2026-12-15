@@ -2,7 +2,7 @@
 
 **What to build:** Send every Auth.js sign-in error to AgencyOS's sign-in page, which already shows one plain message for any failed sign-in, instead of Auth.js's built-in error page.
 
-**Status:** ready-for-agent (one config line and three test expectations; the message itself is already written and pinned)
+**Status:** resolved (December 15: every Auth.js error page now redirects to `/signin`)
 
 **Found:** December 14, during the private-beta readiness work (sign-in and access check).
 
@@ -26,3 +26,7 @@ In the private beta: yes. Anyone who opens the hosted site and signs in with a G
 - On the hosted site: sign in with a GitHub account that is not on the allowlist and see the AgencyOS sign-in page with the alert and the "Continue with GitHub" button.
 
 **Not in this ticket.** Telling a refused person how to get added (contact, account id); the page deliberately says the same thing for every failure. After the fix, a GET to `/api/auth/error` typed by hand also redirects to `/signin?error=…` (`node_modules/@auth/core/lib/pages/index.js:120-126`); nothing links to it. `src/lib/prod-check/prod-check-checks.test.ts:61` uses the old URL in a scripted stand-in server; the prod check itself only asks whether a session cookie was issued (`scripts/prod-check/checks.mjs:59-65`), so neither needs to change. Note that `src/app/signin/page.tsx` has uncommitted edits from other work in progress (labels only); do not touch them.
+
+## Comments
+
+- December 15: `src/auth.ts:58` now sets `pages: { signIn: "/signin", error: "/signin" }`, so a refused GitHub account, a callback without its PKCE cookie and a seed password on a production build land on `/signin?error=<code>`, which shows the one message "Sign-in was not completed or this GitHub account is not authorized." Pinned by `src/auth.access.test.ts` ("issues no session to a GitHub account that is not on the allowlist", "does not start without the CSRF token, and asks GitHub nothing without the PKCE cookie", "does not accept the seed password of …"), whose expected `location` changed from `/api/auth/error?error=…` to `/signin?error=…`; those five cases failed before the config change. `src/app/signin/sign-in-page.access.test.ts` is unchanged and passes. `src/app/signin/page.tsx` had no uncommitted edits when this was built, and was not touched. Still to do by hand on the hosted site: the refused-account sign-in in `docs/ship-checklist.md`.
