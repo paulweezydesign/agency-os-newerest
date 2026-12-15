@@ -2,7 +2,7 @@ import {
   APICallError,
   type LanguageModelV2,
   type LanguageModelV2StreamPart,
-} from "@ai-sdk/provider-v5";
+} from "@ai-sdk/provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
