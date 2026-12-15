@@ -37,7 +37,9 @@ For every page state, theme and viewport:
    on purpose (a form sent with invalid values). Requests to any other origin
    are refused and reported.
 6. **Screenshots.** One full-page screenshot per page state, theme and
-   viewport.
+   viewport. The fixed theme button is drawn at the end of the page, where it
+   sits once the page is scrolled to the bottom, so that it does not hide the
+   content where the first screen ends.
 
 Next's development indicator (the "N" button in `nextjs-portal`) is not part
 of the app and is left out of every check.
@@ -73,15 +75,25 @@ of the app and is left out of every check.
 It reuses `assertLocalContext` from `scripts/workflow-demo/config.mjs` and the
 process and browser helpers from `scripts/workflow-demo/lifecycle.mjs`.
 
-The app runs from a copy of the source in a temporary folder, on
-`127.0.0.1` and a free port, with local demo sign-in (`NODE_ENV=development`,
+The app runs from a copy of the source in a temporary folder. It listens on
+`127.0.0.1` and a free port and is opened as `http://localhost:<port>`,
+because Next.js writes a `127.0.0.1` address as `localhost` in the page
+guard's redirects. It runs with local demo sign-in (`NODE_ENV=development`,
 `AGENCYOS_ENABLE_DEMO_AUTH=true`) and the local font mock. It is started
 twice: once with the operator pilot on, once with the dry-run workflow on,
 because the app turns the pilot off while the dry-run workflow is on. The
 environment is an allowlist: no provider key or proxy setting from the shell
-reaches the app, so no provider is connected and none is called. The agent
-chat answers come from the check, in the browser; the request never reaches
-the server and no model is called.
+reaches the app, so no provider is connected and none is called. With no
+model key the app refuses a chat message with a 503 before it builds an agent;
+the two failed chat states show that refusal. The chat reply, empty reply and
+cut-off reply states are answered by the check in the browser; those requests
+never reach the app. The design review "unreachable" state fails its request in
+the browser.
+
+A request counts against a page state only if that page sent it. While the
+next page loads, the page being left can still send one (a refresh after a
+form, a prefetch); it ends with that page and is not counted
+(`checks/console.mjs`).
 
 ### Adding a page state
 
@@ -123,7 +135,9 @@ MONGODB_TEST_URI=mongodb://127.0.0.1:27017/agencyos_test \
 Options:
 
 - `--out <folder>`: where the report goes. Required, except for `--self-test`.
-- `--only <text>`: check only the page states whose name contains the text.
+- `--only <text>`: check only the page states whose name contains the text. Give
+  several, separated by commas, to check the states that match any of them
+  (`--only gates,connections`).
   The data they need is still created.
 - `--themes=dark,light` and `--viewports=desktop,phone`: limit the run.
 - `--chromium=<path>`: the Chromium to use instead of Playwright's own.

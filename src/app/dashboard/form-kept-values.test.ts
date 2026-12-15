@@ -101,6 +101,24 @@ describe("a form whose save failed keeps what was typed and shows the error", ()
   });
 });
 
+describe("the Record spend and Bind GitHub fields keep the text and blame it only when it was refused", () => {
+  it.each([
+    { form: RecordSpendForm, field: "amount", typed: "-5" },
+    { form: BindGithubForm, field: "githubRepo", typed: "not a repo" },
+  ])("$field", ({ form, field, typed }) => {
+    const input = (html: string) => html.match(new RegExp(`<input[^>]*name="${field}"[^>]*>`))![0];
+    formState = { error: "Invalid request", invalid: true, values: { [field]: typed } };
+    const refused = input(render(form, { projectId: "p1" }));
+    formState = { error: "The save did not go through.", values: { [field]: typed } };
+    const notSent = input(render(form, { projectId: "p1" }));
+
+    expect(refused).toContain(`value="${typed}"`);
+    expect(refused).toContain('aria-invalid="true"');
+    expect(notSent).toContain(`value="${typed}"`);
+    expect(notSent).not.toContain("aria-invalid");
+  });
+});
+
 describe("before any save, the forms show their usual defaults", () => {
   it("keeps the email subject, artifact kind and bound repo defaults", () => {
     expect(render(RequestClientEmailForm)).toContain('value="AgencyOS update"');

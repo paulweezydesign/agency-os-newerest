@@ -33,6 +33,8 @@ export type ClientRepository = {
     id: string,
     input: UpdateClientPipelineRecordInput,
   ) => Promise<Client | null>;
+  /** Only takes back a create whose audit entry could not be written. */
+  deleteByTenantAndId: (tenantId: string, id: string) => Promise<boolean>;
 };
 
 export const createInMemoryClientRepository = (): ClientRepository => {
@@ -79,6 +81,17 @@ export const createInMemoryClientRepository = (): ClientRepository => {
         client.contactEmail = input.contactEmail;
       }
       return client;
+    },
+    deleteByTenantAndId: async (tenantId, id) => {
+      const index = clients.findIndex(
+        (client) => client.tenantId === tenantId && client.id === id,
+      );
+      if (index === -1) {
+        return false;
+      }
+
+      clients.splice(index, 1);
+      return true;
     },
   };
 };

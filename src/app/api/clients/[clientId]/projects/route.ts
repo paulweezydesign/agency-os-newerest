@@ -1,4 +1,3 @@
-import { getAgentActionLogRepository } from "@/lib/agent-action-logs/get-agent-action-log-repository";
 import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
@@ -41,7 +40,6 @@ export const POST = async (request: Request, context: RouteContext) => {
   const result = await handleCreateProject({
     session,
     service,
-    actionLogs: await getAgentActionLogRepository(),
     clientId,
     body,
     headers: request.headers,

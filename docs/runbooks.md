@@ -33,7 +33,9 @@ The Stripe, Linear and Monday.com webhook routes answer 503 until their signing 
 
 ## Correlation IDs
 
-Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Query AgentActionLog by `tenantId` + `correlationId` when debugging a failed approval effect or Figma attach.
+Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. The Client, Project, Task and client pipeline handlers read it in one place, `src/lib/agent-action-logs/correlation-id.ts`, and use a new UUID when it is missing. The dashboard's Client, Project, Task and artifact actions send a new one on every submit.
+
+To follow one request, open `/dashboard/audit-log`, type its correlation id into the "Correlation id" field and press Show entries (or open `/dashboard/audit-log?correlationId=<id>`). You can also click the correlation id under any entry. The page lists every entry of that request in your tenant, newest first, 50 to a page; "Older entries" and "Newest entries" keep the filter, and "Show all entries" clears it. Each entry's heading is a plain-words name such as "Client created: Acme Co", "Spend recorded: Website" or "GitHub repo bound: Website". The tool name this runbook uses (`clients.create`, `projects.recordSpend`, `policyGates.approve`, ...) is on the "Action" line under it; an action with no plain-words name uses its tool name as the heading. Under it are the time in UTC, who acted, whether it succeeded, the Client and Project it concerns, and, behind "Input and result", its input and result.
 
 ## Common failures
 
@@ -56,7 +58,7 @@ Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. Qu
 ## Incident checklist
 
 1. Capture `correlationId` from the failing request.
-2. List AgentActionLog entries for that id.
+2. Open `/dashboard/audit-log?correlationId=<id>` to list that request's entries.
 3. Confirm which outside service failed (Resend, Stripe, Slack, Figma, a tracker) and whether it is connected on `/dashboard/connections`.
 4. Retry only idempotent writes; do not re-approve already decided gates. Resolve an `unknown` gate against the provider's own records first.
 
@@ -117,18 +119,22 @@ What AgencyOS writes there. All of it goes to the error output, so Vercel files 
 | `[linear-sync]`, `[monday-sync]` | A sync log entry could not be recorded |
 | `[slack-notifier]` | The record of a Slack notice could not be written |
 | `[operator-pilot]` | An operator pilot failure ([operator pilot](operator-pilot.md)) |
+| `[audit]` | A Client or Project write whose audit entry could not be written. The line names the action, the record and the correlation id, and ends `undone` or `kept`, then the error class. `undone`: nothing was saved and the operator was told so; they can try again. `kept`: the record exists without its entry, because taking it back failed too; check the record before the operator repeats the action |
+| `[agents]` | A model call for agent chat failed. Agent name and error class only. Mastra writes its own line for the same failure, with the provider's whole error ([Connecting outside services](integrations.md), OpenAI) |
 | `[auth][error]`, `[auth][warn]` | Written by Auth.js itself, for example `JWTSessionError` when a session cookie cannot be read. After an error it writes the error's message and stack on the lines that follow |
 
 For a database failure the AgencyOS lines hold the error's class, not its message. Vercel marks every request answered with a 5xx status as an error, whether or not a line was written for it.
 
-The function log is not the audit trail. What an agent or an approval did is in MongoDB: AgentActionLog (collection `agentactionlogs`), the gates (collection `policygates`), and the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`).
+The function log is not the audit trail. What an operator, an agent or an approval did is in MongoDB: AgentActionLog (collection `agentactionlogs`, shown at `/dashboard/audit-log`), the gates (collection `policygates`), and the sync logs (`/api/sync-logs`, `/api/monday-sync-logs`).
+
+When a page fails to render, the operator sees AgencyOS's error page ("This page could not be shown") with a "Reference to quote if you report this". That reference is the error's digest, which Next.js gives so the failure can be matched in the server's log ([Next.js: error handling](https://nextjs.org/docs/app/api-reference/file-conventions/error#errordigest)): search the function log for it. The page never shows the error itself.
 
 Following one request:
 
 1. Note the time in UTC, the path and the status of the request that failed.
 2. Find its row in **Logs** with those filters and open it. Read its Log Messages and keep the Request Id.
 3. The function log lines do not carry the correlation id. Get it from the gate: a `[policy-gates] gate <id>` line or the approval queue gives the gate id, and the gate's document holds `correlationId`. An agent chat response carries it in its `x-correlation-id` header.
-4. List the AgentActionLog entries for that `tenantId` and `correlationId` ([Correlation IDs](#correlation-ids)).
+4. Open `/dashboard/audit-log?correlationId=<id>` ([Correlation IDs](#correlation-ids)). Times on the page are in UTC, as in Vercel's logs.
 
 ### Rolling back a deployment
 
@@ -172,7 +178,7 @@ To stop all sign-ins while the site keeps running:
 
 1. Delete `AGENCYOS_GITHUB_ADMIN_IDS` and `AGENCYOS_GITHUB_OPERATOR_IDS`, or leave them empty, and redeploy as above. No account can sign in and every existing session stops working. The webhook routes keep accepting signed events.
 2. To sign everyone out but let listed operators sign in again, replace `AUTH_SECRET` with a new random value and redeploy. Session cookies encrypted with the old secret can no longer be read.
-3. Removing `AUTH_GITHUB_ID` or `AUTH_GITHUB_SECRET` is not enough. It stops new sign-ins, but a session that already exists keeps working while its id is listed, for up to 30 days without use (the Auth.js default; the app sets no other).
+3. Removing `AUTH_GITHUB_ID` or `AUTH_GITHUB_SECRET` is not enough. It stops new sign-ins, but a session that already exists keeps working while its id is listed. For the operator using the app that is until 30 days after sign-in: the app never renews a session, used or not (the Auth.js default lifetime; the app sets no other). A copy of the session cookie can be kept alive for longer with a request to `/api/auth/session`, which issues a fresh 30 days each time. Only steps 1 and 2 end such a copy. `docs/private-beta-auth.md` ("Removing an account") has the detail, and `.scratch/private-beta/issues/02-how-long-a-session-lasts-and-what-ends-it.md` is the ticket for a hard limit.
 
 ### After an incident
 

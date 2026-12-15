@@ -302,6 +302,29 @@ describe("handleProjectManagerChat when the model call fails", () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
+  it("stops the model's text stream when the reader cancels", async () => {
+    const stopped = vi.fn();
+    const result = await streamed(
+      agentStreaming(() => ({
+        textStream: (async function* () {
+          try {
+            yield "Listing ";
+            yield "Tasks";
+          } finally {
+            stopped();
+          }
+        })(),
+      })),
+    );
+    if (!result.stream) throw new Error("expected a stream");
+
+    const reader = result.stream.getReader();
+    await reader.read();
+    await reader.cancel();
+
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
   it("returns an empty generated reply as a 200", async () => {
     const agent: ProjectManagerChatAgent = {
       generate: vi.fn(async () => ({ text: "" })),

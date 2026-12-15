@@ -55,7 +55,8 @@ export const keepValuesOnError = <S extends FormActionState>(
       next = await action(prevState as S, formData);
     } catch (error) {
       if (isNavigationSignal(error)) throw error;
-      return { ...(prevState as S), error: SAVE_FAILED_MESSAGE, values: keptValuesFrom(formData) };
+      // Nothing from the earlier answer, such as `invalid` or `success`, is true of this one.
+      return { error: SAVE_FAILED_MESSAGE, values: keptValuesFrom(formData) } as WithKeptValues<S>;
     }
     return next.error ? { ...next, values: keptValuesFrom(formData) } : next;
   };

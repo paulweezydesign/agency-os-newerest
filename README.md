@@ -39,12 +39,16 @@ Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a d
 - `npm run prod:check -- --out <folder>` — builds the committed code in production mode and checks it over HTTP: signed out, with sessions it must refuse, and signed in ([what it checks](scripts/prod-check/README.md))
 - `npm run ui:check -- --out <folder>` — the accessibility check of every page state in both themes, on a desktop and a phone viewport ([what it checks](scripts/ui-check/README.md)); `npm run ui:check:self-test` proves the check itself catches known defects
 - `npm run ui:smoke -- --out <folder>` — the private beta's acceptance list on the real pages in a browser ([what it checks](scripts/ui-check/smoke/README.md))
-- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md))
+- `npm run backup -- <command> <folder>` — back up, check, restore and verify one database ([Data safety](docs/data-safety.md)). Unlike the others it does not use `MONGODB_TEST_URI` and removes nothing: it reads the database from `AGENCYOS_BACKUP_SOURCE_URI` or `AGENCYOS_RESTORE_TARGET_URI`
+
+One more release check starts a database of its own, with access control on, so it needs a MongoDB 8.0 `mongod` binary instead of `MONGODB_TEST_URI`:
+
+- `npm run check:db-roles -- --mongod=<path to mongod> --out <folder>` — proves that the app, the operator pilot and the backup tool work with the smallest database roles, and that each role is refused everything else ([Prove the role](docs/data-safety.md#prove-the-role))
 
 ## Checks
 
-- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24).
-- **CodeQL** on GitHub Actions (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
+- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0.50, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts.
+- **CodeQL** on GitHub Actions (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning. It is the only workflow left on GitHub Actions, which is still locked for an account-level reason.
 
 ## Docs
 

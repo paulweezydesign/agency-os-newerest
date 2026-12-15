@@ -1,5 +1,5 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
-import { describe, expect, it } from "vitest";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -11,6 +11,7 @@ import {
   handleCreateProject,
   handleGetProject,
   handleListProjectsForClient,
+  handleRecordProjectSpend,
 } from "./projects-api";
 
 const operatorSession: AuthSession = {
@@ -30,18 +31,21 @@ const clientRoleSession: AuthSession = {
 };
 
 const createDeps = async () => {
+  const actionLogs = createInMemoryAgentActionLogRepository();
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
     createInMemoryProjectRepository(),
     clients,
     createInMemoryBudgetAlertRepository(),
+    undefined,
+    actionLogs,
   );
   const client = await clients.create({
     tenantId: "tenant-default",
     name: "Acme Co",
   });
 
-  return { clients, projects, client };
+  return { actionLogs, clients, projects, client };
 };
 
 const projectBody = {
@@ -56,7 +60,6 @@ describe("projects API handlers", () => {
     const { projects, client } = await createDeps();
 
     const created = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: operatorSession,
       service: projects,
       clientId: client.id,
@@ -88,7 +91,6 @@ describe("projects API handlers", () => {
   it("allows an operator to get a project by id", async () => {
     const { projects, client } = await createDeps();
     const created = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: operatorSession,
       service: projects,
       clientId: client.id,
@@ -116,7 +118,6 @@ describe("projects API handlers", () => {
     const { projects, client } = await createDeps();
 
     const created = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: null,
       service: projects,
       clientId: client.id,
@@ -151,7 +152,6 @@ describe("projects API handlers", () => {
     const { projects, client } = await createDeps();
 
     const created = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: clientRoleSession,
       service: projects,
       clientId: client.id,
@@ -186,7 +186,6 @@ describe("projects API handlers", () => {
     const { projects } = await createDeps();
 
     const result = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: operatorSession,
       service: projects,
       clientId: "missing-client",
@@ -217,7 +216,6 @@ describe("projects API handlers", () => {
   it("binds a GitHub repo for an operator", async () => {
     const { projects, client } = await createDeps();
     const created = await handleCreateProject({
-      actionLogs: createInMemoryAgentActionLogRepository(),
       session: operatorSession,
       service: projects,
       clientId: client.id,
@@ -244,13 +242,11 @@ describe("projects API handlers", () => {
 
   describe("audit entries", () => {
     it("writes a projects.create entry tied to the new Project", async () => {
-      const { projects, client } = await createDeps();
-      const actionLogs = createInMemoryAgentActionLogRepository();
+      const { actionLogs, projects, client } = await createDeps();
 
       const created = await handleCreateProject({
         session: operatorSession,
         service: projects,
-        actionLogs,
         clientId: client.id,
         body: projectBody,
         headers: new Headers({ "x-correlation-id": "corr-project-1" }),
@@ -273,26 +269,138 @@ describe("projects API handlers", () => {
     });
 
     it("writes no entry when the Client is missing or the body is invalid", async () => {
-      const { projects, client } = await createDeps();
-      const actionLogs = createInMemoryAgentActionLogRepository();
+      const { actionLogs, projects, client } = await createDeps();
 
       const missing = await handleCreateProject({
         session: operatorSession,
         service: projects,
-        actionLogs,
         clientId: "missing-client",
         body: projectBody,
       });
       const invalid = await handleCreateProject({
         session: operatorSession,
         service: projects,
-        actionLogs,
         clientId: client.id,
         body: { ...projectBody, name: "" },
       });
 
       expect([missing.status, invalid.status]).toEqual([404, 400]);
-      expect(await actionLogs.listByTenant("tenant-default", 10)).toEqual([]);
+      expect(
+        (await actionLogs.listPage({ tenantId: "tenant-default", limit: 10 })).entries,
+      ).toEqual([]);
     });
+  });
+});
+
+describe("project write handlers audit entries", () => {
+  const createAudited = async () => {
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const append = vi.spyOn(actionLogs, "append");
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(
+      createInMemoryProjectRepository(),
+      clients,
+      createInMemoryBudgetAlertRepository(),
+      undefined,
+      actionLogs,
+    );
+    const client = await clients.create({ tenantId: "tenant-default", name: "Acme Co" });
+    const project = await projects.create({
+      tenantId: "tenant-default",
+      clientId: client.id,
+      ...projectBody,
+    });
+    return { actionLogs, append, projects, client, project };
+  };
+
+  const correlated = (id: string) => new Headers({ "x-correlation-id": id });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("passes the operator's role and the caller's correlation id to every write", async () => {
+    const { actionLogs, projects, client, project } = await createAudited();
+
+    const created = await handleCreateProject({
+      session: operatorSession, service: projects, clientId: client.id,
+      body: projectBody, headers: correlated("corr-create"),
+    });
+    await handleRecordProjectSpend({
+      session: operatorSession, service: projects, projectId: project.id,
+      body: { amount: "120" }, headers: correlated("corr-spend"),
+    });
+    await handleBindGithubRepo({
+      session: operatorSession, service: projects, projectId: project.id,
+      body: { githubRepo: "acme/website" }, headers: correlated("corr-bind"),
+    });
+
+    if (created.status !== 201) throw new Error("Expected a created Project");
+    const logged = async (correlationId: string) =>
+      actionLogs.listByCorrelationId("tenant-default", correlationId);
+    expect(await logged("corr-create")).toEqual([expect.objectContaining({
+      agentName: "agent-operator", toolName: "projects.create",
+      input: { clientId: client.id, ...projectBody },
+      projectId: created.body.id, clientId: client.id,
+    })]);
+    expect(await logged("corr-spend")).toEqual([expect.objectContaining({
+      agentName: "agent-operator", toolName: "projects.recordSpend",
+      input: { projectId: project.id, amount: 120 }, projectId: project.id,
+    })]);
+    expect(await logged("corr-bind")).toEqual([expect.objectContaining({
+      agentName: "agent-operator", toolName: "projects.bindGithubRepo",
+      input: { projectId: project.id, githubRepo: "acme/website" }, projectId: project.id,
+    })]);
+  });
+
+  it.each([
+    ["an anonymous caller", null],
+    ["a Client user", clientRoleSession],
+  ])("writes no entry for %s", async (_who, session) => {
+    const { append, projects, client, project } = await createAudited();
+
+    await handleCreateProject({ session, service: projects, clientId: client.id, body: projectBody });
+    await handleRecordProjectSpend({ session, service: projects, projectId: project.id, body: { amount: 5 } });
+    await handleBindGithubRepo({ session, service: projects, projectId: project.id, body: { githubRepo: "acme/site" } });
+
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("writes no entry for an invalid body or a Project in another tenant", async () => {
+    const { append, projects, client, project } = await createAudited();
+    const otherTenant: AuthSession = {
+      user: { id: "user-other", role: "admin", tenantId: "tenant-other" },
+    };
+
+    await handleCreateProject({ session: operatorSession, service: projects, clientId: client.id, body: { name: "" } });
+    await handleRecordProjectSpend({ session: operatorSession, service: projects, projectId: project.id, body: { amount: 0 } });
+    await handleBindGithubRepo({ session: operatorSession, service: projects, projectId: project.id, body: { githubRepo: "x" } });
+    await handleCreateProject({ session: otherTenant, service: projects, clientId: client.id, body: projectBody });
+    await handleRecordProjectSpend({ session: otherTenant, service: projects, projectId: project.id, body: { amount: 5 } });
+
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 and stores nothing when the entry cannot be written", async () => {
+    const { append, projects, client, project } = await createAudited();
+    append.mockRejectedValue(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const refused = {
+      status: 503,
+      body: { error: "Nothing was saved because the audit log could not be written. Try again." },
+    };
+
+    expect(await handleCreateProject({
+      session: operatorSession, service: projects, clientId: client.id, body: projectBody,
+    })).toEqual(refused);
+    expect(await handleRecordProjectSpend({
+      session: operatorSession, service: projects, projectId: project.id, body: { amount: 5 },
+    })).toEqual(refused);
+    expect(await handleBindGithubRepo({
+      session: operatorSession, service: projects, projectId: project.id, body: { githubRepo: "acme/site" },
+    })).toEqual(refused);
+
+    expect(await projects.listByClient("tenant-default", client.id)).toEqual([project]);
+    expect(await projects.get("tenant-default", project.id)).toMatchObject({ spend: 0, githubRepo: null });
   });
 });

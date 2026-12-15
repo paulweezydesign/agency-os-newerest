@@ -1,6 +1,6 @@
 import { ZodError } from "zod";
-import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
+import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import {
@@ -21,7 +21,7 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403 | 404; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 503; body: ErrorBody };
 
 type HandlerDeps = {
   session: AuthSession;
@@ -60,19 +60,16 @@ const requireOperator = (session: AuthSession) => {
 };
 
 /**
- * Creates a Project under a Client and writes a `projects.create` audit entry
- * for it. The entry is written after the save, as Task audits are, so a failed
- * save leaves none.
+ * Creates a Project under a Client. The service writes its `projects.create`
+ * audit entry, and undoes the save when that entry cannot be written (503).
  */
 export const handleCreateProject = async ({
   session,
   service,
-  actionLogs,
   clientId,
   body,
   headers,
 }: HandlerDeps & {
-  actionLogs: Pick<AgentActionLogRepository, "append">;
   clientId: string;
   body: unknown;
   headers?: Headers;
@@ -88,17 +85,8 @@ export const handleCreateProject = async ({
       tenantId: access.context.tenantId,
       clientId,
       ...parsed,
-    });
-
-    await actionLogs.append({
-      tenantId: access.context.tenantId,
-      agentName: access.context.role,
-      toolName: "projects.create",
-      input: { clientId, ...parsed },
-      output: created,
-      status: "success",
       correlationId: readCorrelationId(headers),
-      projectId: created.id,
+      actorName: access.context.role,
     });
 
     return { status: 201, body: created };
@@ -109,6 +97,10 @@ export const handleCreateProject = async ({
 
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
+    }
+
+    if (error instanceof AuditEntryNotWrittenError) {
+      return { status: 503, body: { error: error.message } };
     }
 
     throw error;
@@ -156,9 +148,11 @@ export const handleRecordProjectSpend = async ({
   service,
   projectId,
   body,
+  headers,
 }: HandlerDeps & {
   projectId: string;
   body: unknown;
+  headers?: Headers;
 }): Promise<ApiResult<RecordSpendResult>> => {
   const access = requireOperator(session);
   if (!access.ok) {
@@ -171,6 +165,8 @@ export const handleRecordProjectSpend = async ({
       tenantId: access.context.tenantId,
       projectId,
       ...parsed,
+      correlationId: readCorrelationId(headers),
+      actorName: access.context.role,
     });
 
     return { status: 200, body: result };
@@ -181,6 +177,10 @@ export const handleRecordProjectSpend = async ({
 
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
+    }
+
+    if (error instanceof AuditEntryNotWrittenError) {
+      return { status: 503, body: { error: error.message } };
     }
 
     throw error;
@@ -215,9 +215,11 @@ export const handleBindGithubRepo = async ({
   service,
   projectId,
   body,
+  headers,
 }: HandlerDeps & {
   projectId: string;
   body: unknown;
+  headers?: Headers;
 }): Promise<ApiResult<Project>> => {
   const access = requireOperator(session);
   if (!access.ok) {
@@ -230,6 +232,8 @@ export const handleBindGithubRepo = async ({
       tenantId: access.context.tenantId,
       projectId,
       ...parsed,
+      correlationId: readCorrelationId(headers),
+      actorName: access.context.role,
     });
 
     return { status: 200, body: project };
@@ -240,6 +244,10 @@ export const handleBindGithubRepo = async ({
 
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
+    }
+
+    if (error instanceof AuditEntryNotWrittenError) {
+      return { status: 503, body: { error: error.message } };
     }
 
     throw error;

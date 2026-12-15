@@ -35,15 +35,39 @@ async function submitInvalid(form, fill, watch = form) {
   throw new Error("The form showed no message after an invalid submit");
 }
 
-// The chat request is answered here and never reaches the server, so no model is called.
-const answerChat = (page, response) => page.route("**/api/agents/*/chat", route => route.fulfill(response), { times: 1 });
-const CHAT_FAILS = { status: 503, contentType: "application/json", body: "{}" };
+// Without OPENAI_API_KEY the app refuses chat with a 503 before it builds an agent, so
+// the failed states send the message to the app. The reply state is answered here in the
+// browser instead; that request never reaches the app. No model is called either way.
+const CHAT_MODEL_MISSING = "Set OPENAI_API_KEY in the server environment.";
 const CHAT_REPLIES = { status: 200, contentType: "text/plain; charset=utf-8", body: "A canned reply from the UI check. No model was called." };
-async function sendChat(page, response) {
-  await answerChat(page, response);
-  await page.getByPlaceholder(/^Message /).fill("List the Tasks of the website Project.");
+async function sendChat(page, reply) {
+  if (reply) await page.route("**/api/agents/*/chat", route => route.fulfill(reply), { times: 1 });
+  await page.getByRole("textbox", { name: /^Message / }).fill("List the Tasks of the website Project.");
   await page.getByRole("button", { name: "Send" }).click();
 }
+// Playwright cannot break a response part-way, so the page's own fetch answers the next
+// chat request with a reply that breaks after its first piece, as a dropped stream does.
+async function sendChatCutOff(page) {
+  await page.evaluate(() => {
+    const pageFetch = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith("/chat")) return pageFetch(input, init);
+      window.fetch = pageFetch;
+      let sent = false;
+      const body = new ReadableStream({
+        pull: controller => {
+          if (sent) return controller.error(new TypeError("network error"));
+          sent = true;
+          controller.enqueue(new TextEncoder().encode("The first part of a reply from the UI check."));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    };
+  });
+  await sendChat(page);
+}
+const CHAT_CUT_OFF = "The reply stopped part-way because the AI model call failed.";
+const CHAT_EMPTY_REPLY = { status: 200, contentType: "text/plain; charset=utf-8", body: "" };
 
 const createClient = (world, name, contactEmail) => world.post("/api/clients", { name, ...(contactEmail ? { contactEmail } : {}) });
 const createProject = (world, clientId, name) =>
@@ -81,7 +105,7 @@ async function approveDryRunGate(page) {
   const link = page.getByRole("link", { name: /^Review gate/ });
   const found = { id: new URL(await link.getAttribute("href"), page.url()).searchParams.get("gateId") };
   await link.click();
-  await gate(page, found).getByRole("button", { name: "Approve", exact: true }).click();
+  await gate(page, found).getByRole("button", { name: /^Approve / }).click();
   await gate(page, found).filter({ hasText: "approved" }).waitFor();
 }
 
@@ -102,6 +126,7 @@ export const STATES = [
   { name: "not-found", as: "visitor", path: "/this-page-does-not-exist", ready: text("This page could not be found."), expects: ["/this-page-does-not-exist"] },
 
   { name: "dashboard", as: "operator", path: "/dashboard", ready: h1("Dashboard") },
+  { name: "audit-log-empty", as: "operator", path: "/dashboard/audit-log", ready: text("No audit entries yet.") },
   { name: "clients-empty", as: "operator", path: "/dashboard/clients", ready: text("No clients yet.") },
   {
     name: "clients-form-error", as: "operator", path: "/dashboard/clients",
@@ -119,19 +144,39 @@ export const STATES = [
   { name: "agent", as: "operator", path: "/dashboard/agents/tech-lead", ready: h1("tech-lead") },
   {
     name: "agent-chat-failed", as: "operator", path: "/dashboard/agents/tech-lead",
-    act: page => sendChat(page, CHAT_FAILS),
-    ready: text("Chat request failed"), expects: ["/api/agents/"],
+    act: page => sendChat(page),
+    ready: text(CHAT_MODEL_MISSING), expects: ["/api/agents/"],
+  },
+  {
+    name: "agent-chat-cut-off", as: "operator", path: "/dashboard/agents/tech-lead",
+    act: sendChatCutOff,
+    ready: page => page.getByRole("alert").filter({ hasText: CHAT_CUT_OFF }),
+  },
+  {
+    name: "agent-chat-empty-reply", as: "operator", path: "/dashboard/agents/tech-lead",
+    act: page => sendChat(page, CHAT_EMPTY_REPLY),
+    ready: text("(No reply)"),
   },
   { name: "project-manager", as: "operator", path: "/dashboard/agents/project-manager", ready: h1("Project Manager") },
   {
     name: "project-manager-chat-failed", as: "operator", path: "/dashboard/agents/project-manager",
-    act: page => sendChat(page, CHAT_FAILS),
-    ready: text("Chat request failed"), expects: ["/api/agents/"],
+    act: page => sendChat(page),
+    ready: text(CHAT_MODEL_MISSING), expects: ["/api/agents/"],
   },
   {
     name: "project-manager-chat-canned-reply", as: "operator", path: "/dashboard/agents/project-manager",
     act: page => sendChat(page, CHAT_REPLIES),
     ready: text("A canned reply from the UI check."),
+  },
+  {
+    name: "project-manager-chat-cut-off", as: "operator", path: "/dashboard/agents/project-manager",
+    act: sendChatCutOff,
+    ready: page => page.getByRole("alert").filter({ hasText: CHAT_CUT_OFF }),
+  },
+  {
+    name: "project-manager-chat-empty-reply", as: "operator", path: "/dashboard/agents/project-manager",
+    act: page => sendChat(page, CHAT_EMPTY_REPLY),
+    ready: text("(No reply)"),
   },
   { name: "pilot-empty", as: "operator", path: "/dashboard/operator-pilot", ready: text("No saved leads.") },
   {
@@ -221,6 +266,17 @@ export const STATES = [
     ready: text("Failed to attach Figma file", { exact: false }), expects: ["/design-reviews"],
   },
   {
+    // The check fails the request in the browser, as a dropped connection does; the app never sees it.
+    name: "project-design-review-unreachable", as: "operator", path: world => `/dashboard/projects/${world.data.project.id}`,
+    act: async page => {
+      await page.route("**/api/projects/*/design-reviews", route => route.abort(), { times: 1 });
+      const form = formWith(page, "Create design review");
+      await form.getByLabel("Title").fill("Pricing page design");
+      await form.getByRole("button", { name: "Create design review" }).click();
+    },
+    ready: page => page.getByRole("alert").filter({ hasText: "AgencyOS could not be reached" }), expects: ["/design-reviews"],
+  },
+  {
     name: "project-sow-queued", as: "operator", path: world => `/dashboard/projects/${world.data.project.id}`,
     act: page => page.getByRole("button", { name: "Send to Client (policy gate)" }).click(),
     ready: page => page.locator('[role="status"] p').first(),
@@ -248,15 +304,45 @@ export const STATES = [
   {
     name: "gates-denied", as: "operator", path: "/dashboard/policy-gates",
     setup: async world => { world.data.deniedGate = await emailGate(world, "An email to deny"); },
-    act: (page, world) => gate(page, world.data.deniedGate).getByRole("button", { name: "Deny", exact: true }).click(),
+    act: (page, world) => gate(page, world.data.deniedGate).getByRole("button", { name: /^Deny / }).click(),
     ready: (page, world) => gate(page, world.data.deniedGate).filter({ hasText: "denied" }),
   },
   {
     name: "gates-approval-refused", as: "operator", path: "/dashboard/policy-gates",
     setup: async world => { world.data.refusedGate = await emailGate(world, "An email that cannot be sent yet"); },
-    act: (page, world) => gate(page, world.data.refusedGate).getByRole("button", { name: "Approve", exact: true }).click(),
-    ready: (page, world) => gate(page, world.data.refusedGate).locator('[role="status"] p'),
+    act: (page, world) => gate(page, world.data.refusedGate).getByRole("button", { name: /^Approve / }).click(),
+    ready: (page, world) => gate(page, world.data.refusedGate).getByRole("alert"),
   },
+  {
+    // Writes made through the app above, and more than one page of them.
+    name: "audit-log", as: "operator", path: "/dashboard/audit-log",
+    setup: async world => {
+      const client = await createClient(world, "Audit Example");
+      const project = await createProject(world, client.id, "Audit trail project");
+      for (let index = 1; index <= 50; index++) await world.post(`/api/projects/${project.id}/tasks`, { title: `Audit task ${index}` });
+    },
+    ready: page => page.getByRole("link", { name: "Older entries" }),
+  },
+  {
+    name: "audit-log-older", as: "operator", path: "/dashboard/audit-log",
+    act: page => page.getByRole("link", { name: "Older entries" }).click(),
+    ready: page => page.getByRole("link", { name: "Newest entries" }),
+  },
+  {
+    name: "audit-log-details-open", as: "operator", path: "/dashboard/audit-log",
+    act: page => page.locator("summary").first().click(),
+    ready: page => page.locator("details[open] pre").first(),
+  },
+  {
+    name: "audit-log-filtered", as: "operator", path: "/dashboard/audit-log",
+    act: async page => {
+      const correlationId = await page.locator("dd a[href*='correlationId=']").first().innerText();
+      await page.getByLabel("Correlation id").fill(correlationId);
+      await page.getByRole("button", { name: "Show entries" }).click();
+    },
+    ready: page => page.getByRole("heading", { level: 2, name: /^Entries for correlation id / }),
+  },
+  { name: "audit-log-no-match", as: "operator", path: "/dashboard/audit-log?correlationId=no-such-request", ready: text("No entries match this correlation id.") },
   {
     name: "pilot-list", as: "operator", path: "/dashboard/operator-pilot",
     setup: async world => {
@@ -379,11 +465,11 @@ export const NOT_COVERED = [
   "A paid, processing, failed or expired Deposit request on the Project page and the client portal: a Deposit request is only stored when a Deposit gate is approved with Stripe connected.",
   "A connected service on the connections page and its Test connection button: a service counts as connected only with its keys set, and then the app would call the provider.",
   "An approval that succeeds or fails at the provider (the Resend or Stripe outcome on the approval queue): needs real credentials.",
-  "A real agent reply, a streamed reply in progress and AI draft suggestions in the operator pilot: they call a model. The chat reply state shows a canned reply supplied by the check.",
+  "A real agent reply, a reply while it streams and AI draft suggestions in the operator pilot: they call a model. The canned, empty and cut-off reply states are made by the check in the browser.",
   "The Linear sync log with entries on the dashboard: needs Linear connected.",
   "A design review with a Figma deep-link: needs Figma connected. The refusal while Figma is not connected is covered.",
   "The GitHub sign-in round trip and the sign-in page as production shows it (GitHub button only, no local sign-in form).",
   "DryRunWorkflowForm (src/app/dashboard/clients/[clientId]/dry-run-workflow-form.tsx): no page renders it.",
   "The browser's own validation bubbles on required fields: they are not part of the page.",
-  "The \"storage is unavailable\" messages of the operator pilot and Next's error page: they need a broken database or a crashing page.",
+  "The \"storage is unavailable\" messages of the operator pilot and the app's error pages (src/app/error.tsx, src/app/global-error.tsx): they need a broken database or a crashing page. docs/accessibility-check.md says how the error pages were checked by hand.",
 ];

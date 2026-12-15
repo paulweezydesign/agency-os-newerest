@@ -16,7 +16,8 @@ const storage = vi.hoisted(() => {
     get: (_target, method) =>
       method === "then" ? undefined : (...args: unknown[]) => operation(method, ...args),
   });
-  // The audit log records separately, so each test still sees one write.
+  // The Client and Project services write their own audit entries. An action
+  // that appended one beside them would leave two, and would show up here.
   const append = vi.fn();
   return { operation, service, append };
 });
@@ -70,19 +71,20 @@ const form = () => {
   return data;
 };
 
-type Action = { name: string; writes: string; audits?: string; run: () => Promise<unknown> };
+/** `audited`: the service writes this action's audit entry, so it must be told who is acting. */
+type Action = { name: string; writes: string; audited?: true; run: () => Promise<unknown> };
 
 const actions: Action[] = [
-  { name: "createClientAction", writes: "create", audits: "clients.create", run: () => createClientAction({}, form()) },
-  { name: "createProjectAction", writes: "create", audits: "projects.create", run: () => createProjectAction("client-synthetic", {}, form()) },
+  { name: "createClientAction", writes: "create", audited: true, run: () => createClientAction({}, form()) },
+  { name: "createProjectAction", writes: "create", audited: true, run: () => createProjectAction("client-synthetic", {}, form()) },
   { name: "requestClientEmailGateAction", writes: "request", run: () => requestClientEmailGateAction({}, form()) },
   { name: "decidePolicyGateAction (approve)", writes: "approve", run: () => decidePolicyGateAction("gate-synthetic", "approve") },
   { name: "decidePolicyGateAction (deny)", writes: "deny", run: () => decidePolicyGateAction("gate-synthetic", "deny") },
   { name: "decidePolicyGateAction (recover)", writes: "recover", run: () => decidePolicyGateAction("gate-synthetic", "recover") },
   { name: "createTaskAction", writes: "create", run: () => createTaskAction("project-synthetic", {}, form()) },
   { name: "updateTaskStatusAction", writes: "update", run: () => updateTaskStatusAction("project-synthetic", "task-synthetic", "done") },
-  { name: "recordProjectSpendAction", writes: "recordSpend", run: () => recordProjectSpendAction("project-synthetic", {}, form()) },
-  { name: "bindGithubRepoAction", writes: "bindGithubRepo", run: () => bindGithubRepoAction("project-synthetic", {}, form()) },
+  { name: "recordProjectSpendAction", writes: "recordSpend", audited: true, run: () => recordProjectSpendAction("project-synthetic", {}, form()) },
+  { name: "bindGithubRepoAction", writes: "bindGithubRepo", audited: true, run: () => bindGithubRepoAction("project-synthetic", {}, form()) },
   { name: "createArtifactAction", writes: "createProjectBrief", run: () => createArtifactAction("project-synthetic", {}, form()) },
   { name: "sendSowAction", writes: "sendSowToClient", run: () => sendSowAction("project-synthetic", "artifact-synthetic") },
 ];
@@ -120,10 +122,11 @@ describe.each(actions)("$name", (action) => {
 
     expect(storage.operation).toHaveBeenCalledTimes(1);
     expect(storage.operation).toHaveBeenCalledWith(action.writes, expect.objectContaining({ tenantId: TENANT }));
-    if (action.audits) {
-      expect(storage.append).toHaveBeenCalledTimes(1);
-      expect(storage.append).toHaveBeenCalledWith(
-        expect.objectContaining({ tenantId: TENANT, toolName: action.audits, agentName: role }),
+    expect(storage.append).not.toHaveBeenCalled();
+    if (action.audited) {
+      expect(storage.operation).toHaveBeenCalledWith(
+        action.writes,
+        expect.objectContaining({ tenantId: TENANT, actorName: role, correlationId: expect.any(String) }),
       );
     }
   });

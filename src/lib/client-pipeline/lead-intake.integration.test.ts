@@ -15,8 +15,9 @@ const operator: AuthSession = {
 };
 
 const makeFixture = () => {
-  const clients = createClientService(createInMemoryClientRepository());
   const actionLogs = createInMemoryAgentActionLogRepository();
+  const appended = vi.spyOn(actionLogs, "append");
+  const clients = createClientService(createInMemoryClientRepository(), actionLogs);
   // No external integrations: only record if an effect was incorrectly run.
   const runEffect = vi.fn(async () => ({ dryRun: true }));
   const policyGates = createPolicyGateService(
@@ -25,7 +26,7 @@ const makeFixture = () => {
     runEffect,
   );
   const pipeline = createClientPipelineService({ clients, policyGates });
-  return { clients, actionLogs, policyGates, pipeline, runEffect };
+  return { clients, actionLogs, appended, policyGates, pipeline, runEffect };
 };
 
 describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
@@ -35,6 +36,7 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
       clientId: "reserved-client",
       body: { leadScore: 39 },
       service: { run: async () => { throw new ClientWorkflowReservedError(); } },
+      actionLogs: createInMemoryAgentActionLogRepository(),
     });
     expect(result.status).toBe(409);
     expect(result.body).toEqual({ error: "Client is reserved by a workflow; resume its existing run" });
@@ -44,8 +46,8 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     const created = await handleCreateClient({
       session: operator,
       service: clients,
-      actionLogs,
       body: { name: "Example Test Agency", contactEmail: " contact@example.test " },
+      headers: new Headers({ "x-correlation-id": "corr-intake" }),
     });
 
     expect(created.status).toBe(201);
@@ -53,11 +55,22 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     expect((await clients.get("tenant-a", created.body.id))?.contactEmail)
       .toBe("contact@example.test");
 
+    expect(await actionLogs.listByCorrelationId("tenant-a", "corr-intake")).toEqual([
+      expect.objectContaining({
+        toolName: "clients.create",
+        agentName: "agent-operator",
+        clientId: created.body.id,
+        input: { name: "Example Test Agency", contactEmail: "contact@example.test" },
+      }),
+    ]);
+
     const run = await handleRunClientPipeline({
       session: operator,
       service: pipeline,
+      actionLogs,
       clientId: created.body.id,
       body: { leadScore: "45" },
+      headers: new Headers({ "x-correlation-id": "corr-run" }),
     });
 
     expect(run.status).toBe(200);
@@ -65,6 +78,21 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     expect(run.body.branch).toBe("nurture");
     expect(run.body.client.pipelineStage).toBe("nurture");
     expect(run.body.pendingEmailGates).toHaveLength(1);
+    const runLogs = await actionLogs.listByCorrelationId("tenant-a", "corr-run");
+    expect(runLogs.filter((log) => log.toolName === "clientPipeline.run")).toEqual([
+      expect.objectContaining({
+        tenantId: "tenant-a",
+        agentName: "agent-operator",
+        status: "success",
+        clientId: created.body.id,
+        input: { clientId: created.body.id, leadScore: 45 },
+        output: {
+          branch: "nurture",
+          client: expect.objectContaining({ pipelineStage: "nurture", leadScore: 45 }),
+          pendingEmailGateIds: [run.body.pendingEmailGates[0]!.id],
+        },
+      }),
+    ]);
 
     const pendingGate = run.body.pendingEmailGates[0]!;
     expect(pendingGate).toMatchObject({
@@ -125,6 +153,7 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     const result = await handleRunClientPipeline({
       session: operator,
       service: pipeline,
+      actionLogs: createInMemoryAgentActionLogRepository(),
       clientId: client.id,
       body: { leadScore: score },
     });
@@ -139,10 +168,10 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
   });
 
   it("does not queue an email without a contact address", async () => {
-    const { clients, pipeline, runEffect } = makeFixture();
+    const { clients, actionLogs, pipeline, runEffect } = makeFixture();
     const client = await clients.create({ tenantId: "tenant-a", name: "No Contact" });
     const result = await handleRunClientPipeline({
-      session: operator, service: pipeline, clientId: client.id,
+      session: operator, service: pipeline, actionLogs, clientId: client.id,
       body: { leadScore: 70 },
     });
     expect(result.status).toBe(200);
@@ -155,17 +184,18 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
   it.each([null, "", "   ", "not-a-score", true, -1, 101, 40.5])(
     "rejects invalid score %s before changing data",
     async (score) => {
-      const { clients, pipeline, policyGates, runEffect } = makeFixture();
+      const { clients, actionLogs, appended, pipeline, policyGates, runEffect } = makeFixture();
       const client = await clients.create({
         tenantId: "tenant-a", name: "Needs Valid Score",
       });
       const result = await handleRunClientPipeline({
-        session: operator, service: pipeline, clientId: client.id,
+        session: operator, service: pipeline, actionLogs, clientId: client.id,
         body: { leadScore: score },
       });
       expect(result).toEqual({
         status: 400, body: { error: "Invalid request" },
       });
+      expect(appended).not.toHaveBeenCalled();
       expect((await clients.get("tenant-a", client.id))?.pipelineStage).toBe("lead");
       expect(await policyGates.listPending("tenant-a")).toHaveLength(0);
       expect(runEffect).not.toHaveBeenCalled();
@@ -173,11 +203,11 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
   );
 
   it("rejects anonymous, client-role, and cross-tenant pipeline requests", async () => {
-    const { clients, pipeline, policyGates, runEffect } = makeFixture();
+    const { clients, actionLogs, appended, pipeline, policyGates, runEffect } = makeFixture();
     const client = await clients.create({
       tenantId: "tenant-a", name: "Private Lead",
     });
-    const input = { service: pipeline, clientId: client.id, body: { leadScore: 70 } };
+    const input = { service: pipeline, actionLogs, clientId: client.id, body: { leadScore: 70 } };
     const anonymous = await handleRunClientPipeline({ ...input, session: null });
     expect(anonymous.status).toBe(401);
 
@@ -194,6 +224,23 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     expect(isolated.status).toBe(404);
     expect((await clients.get("tenant-a", client.id))?.pipelineStage).toBe("lead");
     expect(await policyGates.listPending("tenant-a")).toHaveLength(0);
+    expect(appended).not.toHaveBeenCalled();
     expect(runEffect).not.toHaveBeenCalled();
+  });
+
+  it("reports a run whose entry could not be written as kept, not as a success", async () => {
+    const { clients, actionLogs, pipeline } = makeFixture();
+    const client = await clients.create({ tenantId: "tenant-a", name: "Unlogged Lead" });
+    vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await handleRunClientPipeline({
+      session: operator, service: pipeline, actionLogs, clientId: client.id,
+      body: { leadScore: 39 },
+    });
+
+    expect(result).toEqual({ status: 503, body: { error: expect.stringContaining("was saved") } });
+    expect((await clients.get("tenant-a", client.id))?.pipelineStage).toBe("disqualified");
+    quiet.mockRestore();
   });
 });

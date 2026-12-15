@@ -1,54 +1,100 @@
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
-import type { AgentActionLogRepository } from "./agent-action-log-repository";
+import {
+  InvalidAgentActionLogCursorError,
+  type AgentActionLogCursor,
+  type AgentActionLogRepository,
+} from "./agent-action-log-repository";
 import type { AgentActionLog } from "./schemas";
 
-type ErrorBody = { error: string };
+export const AUDIT_LOG_PAGE_SIZE = 50;
 
-export type ApiResult<T> =
-  | { status: 200; body: T }
-  | { status: 401 | 403; body: ErrorBody };
+type SearchValue = string | string[] | undefined;
 
-/** How many entries the audit log shows when no correlation ID is asked for. */
-export const AUDIT_LOG_PAGE_SIZE = 100;
+/** The page's query string, as Next.js hands it over. */
+export type AuditLogQuery = { before?: SearchValue; correlationId?: SearchValue };
+
+export type AuditLogView = {
+  entries: AgentActionLog[];
+  correlationId?: string;
+  /** Whether this is the newest page: no cursor, or one that was refused. */
+  newest: boolean;
+  /** The `before` value of the next, older page, or null when there is none. */
+  olderCursor: string | null;
+};
+
+export type AuditLogResult =
+  | { status: 200; body: AuditLogView }
+  | { status: 401 | 403; body: { error: string } };
+
+const CURSOR = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)_([A-Za-z0-9-]{1,64})$/;
+
+export const formatAuditLogCursor = ({ timestamp, id }: AgentActionLogCursor): string =>
+  `${timestamp}_${id}`;
+
+/** A cursor this page wrote, or undefined for anything else. */
+export const parseAuditLogCursor = (value: string | undefined): AgentActionLogCursor | undefined => {
+  const match = value?.match(CURSOR);
+  if (!match) return undefined;
+  const [, timestamp, id] = match;
+  const at = new Date(timestamp!);
+  return !Number.isNaN(at.getTime()) && at.toISOString() === timestamp
+    ? { timestamp: timestamp!, id: id! }
+    : undefined;
+};
+
+// A repeated parameter is not one this page wrote.
+const single = (value: SearchValue): string | undefined =>
+  typeof value === "string" ? value : undefined;
 
 /**
- * Lists the operator's tenant's audit entries, newest first: the latest
- * {@link AUDIT_LOG_PAGE_SIZE}, or every entry that shares one correlation ID.
+ * One page of the audit log of the session's tenant, newest first. Only an
+ * admin or agent operator may read it. A cursor that is not valid shows the
+ * newest page instead of an error.
  */
 export const handleListAuditLog = async ({
   session,
   actionLogs,
-  correlationId,
+  query,
 }: {
   session: AuthSession;
-  actionLogs: Pick<AgentActionLogRepository, "listByTenant" | "listByCorrelationId">;
-  correlationId?: string;
-}): Promise<ApiResult<AgentActionLog[]>> => {
+  actionLogs: Pick<AgentActionLogRepository, "listPage">;
+  query: AuditLogQuery;
+}): Promise<AuditLogResult> => {
   const access = resolveOperatorApiAccess(session);
-
-  switch (access.status) {
-    case "unauthenticated":
-      return { status: 401, body: { error: "Unauthorized" } };
-    case "forbidden":
-      return { status: 403, body: { error: "Forbidden" } };
-    case "allow":
-      break;
-    default: {
-      const _exhaustive: never = access;
-      return _exhaustive;
-    }
+  if (access.status === "unauthenticated") {
+    return { status: 401, body: { error: "Unauthorized" } };
+  }
+  if (access.status === "forbidden") {
+    return { status: 403, body: { error: "Forbidden" } };
   }
 
-  const { tenantId } = access.context;
-  const wanted = correlationId?.trim();
-  const entries = wanted
-    ? await actionLogs.listByCorrelationId(tenantId, wanted)
-    : await actionLogs.listByTenant(tenantId, AUDIT_LOG_PAGE_SIZE);
+  const correlationId = single(query.correlationId)?.trim() || undefined;
+  const read = (before?: AgentActionLogCursor) =>
+    actionLogs.listPage({
+      tenantId: access.context.tenantId,
+      limit: AUDIT_LOG_PAGE_SIZE,
+      correlationId,
+      before,
+    });
 
-  // Newest first whichever list answered, so the page reads the same way.
-  const newestFirst = [...entries].sort((a, b) =>
-    b.timestamp.localeCompare(a.timestamp),
-  );
-  return { status: 200, body: newestFirst };
+  let before = parseAuditLogCursor(single(query.before));
+  let page;
+  try {
+    page = await read(before);
+  } catch (error) {
+    if (!(error instanceof InvalidAgentActionLogCursorError)) throw error;
+    before = undefined;
+    page = await read();
+  }
+
+  return {
+    status: 200,
+    body: {
+      entries: page.entries,
+      correlationId,
+      newest: before === undefined,
+      olderCursor: page.older ? formatAuditLogCursor(page.older) : null,
+    },
+  };
 };

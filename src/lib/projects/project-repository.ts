@@ -32,8 +32,10 @@ export type ProjectRepository = {
   updateGithubRepoByTenantAndId: (
     tenantId: string,
     id: string,
-    githubRepo: string,
+    githubRepo: string | null,
   ) => Promise<Project | null>;
+  /** Only takes back a create whose audit entry could not be written. */
+  deleteByTenantAndId: (tenantId: string, id: string) => Promise<boolean>;
   /**
    * Adds a paid Checkout Session's amount to the Deposit total in one atomic
    * update, at most once per session. `credited` is false when the session was
@@ -114,6 +116,18 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
       creditedSessionIds.set(project.id, credited);
       project.depositTotal += amount;
       return { project, credited: true };
+    },
+    deleteByTenantAndId: async (tenantId, id) => {
+      const index = projects.findIndex(
+        (project) => project.tenantId === tenantId && project.id === id,
+      );
+      if (index === -1) {
+        return false;
+      }
+
+      projects.splice(index, 1);
+      creditedSessionIds.delete(id);
+      return true;
     },
   };
 };

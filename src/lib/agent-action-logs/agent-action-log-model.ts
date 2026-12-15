@@ -11,14 +11,16 @@ const agentActionLogSchema = new Schema(
     correlationId: { type: String, required: true, index: true },
     projectId: { type: String },
     taskId: { type: String },
+    clientId: { type: String },
   },
   {
     timestamps: { createdAt: "timestamp", updatedAt: false },
   },
 );
 
-agentActionLogSchema.index({ tenantId: 1, correlationId: 1 });
-agentActionLogSchema.index({ tenantId: 1, timestamp: -1 });
+// The audit log page reads a tenant's entries newest first, all or for one correlation id.
+agentActionLogSchema.index({ tenantId: 1, timestamp: -1, _id: -1 });
+agentActionLogSchema.index({ tenantId: 1, correlationId: 1, timestamp: -1, _id: -1 });
 
 export type AgentActionLogDocument = InferSchemaType<
   typeof agentActionLogSchema

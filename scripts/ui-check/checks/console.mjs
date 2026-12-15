@@ -12,16 +12,29 @@ export async function watchPage(page, origin) {
   const add = event => events.push(event);
   const inFlight = new Set();
   let lastChange = Date.now();
+  // The request for the next document, from when it is sent until that document replaces this one.
+  let nextDocument = null;
   const track = (request, busy) => {
     if (devServer(request.url())) return;
-    // A new document ends the old one's requests, but the browser does not always report them as ended.
-    if (busy && request.isNavigationRequest() && request.frame() === page.mainFrame()) inFlight.clear();
+    if (busy && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      // A new document ends the old one's requests, but the browser does not always report them as ended.
+      inFlight.clear();
+      nextDocument = request;
+    } else if (busy && nextDocument) {
+      // Sent by the document being left while the next one loads (next dev can take seconds to
+      // compile it). It ends with that document, unreported, and is not the next page's request.
+      return;
+    }
+    if (!busy && request === nextDocument) nextDocument = null;
     if (busy) inFlight.add(request); else inFlight.delete(request);
     lastChange = Date.now();
   };
   page.on("request", request => track(request, true));
   page.on("requestfinished", request => track(request, false));
   page.on("requestfailed", request => track(request, false));
+  page.on("framenavigated", frame => {
+    if (frame === page.mainFrame()) nextDocument = null;
+  });
   page.on("console", message => {
     // The browser logs every error response; the response handler below has the status.
     if (message.type() !== "error" || message.text().startsWith("Failed to load resource")) return;

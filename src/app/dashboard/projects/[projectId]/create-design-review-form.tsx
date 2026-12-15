@@ -3,6 +3,52 @@
 import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent } from "react";
 
+export type DesignReviewFields = {
+  title: string;
+  assetUrl: string;
+  figmaUrl: string;
+};
+
+export const DESIGN_REVIEW_UNREACHABLE =
+  "The design review was not created: AgencyOS could not be reached. Check your connection and try again. What you typed is still here.";
+
+export const designReviewServerError = (status: number) =>
+  `The design review was not created: the server answered with an error (HTTP ${status}). Try again. What you typed is still here.`;
+
+/** Sends the form. Resolves with the message to show, or null once the review is created; it never throws. */
+export const createDesignReview = async (
+  projectId: string,
+  { title, assetUrl, figmaUrl }: DesignReviewFields,
+): Promise<string | null> => {
+  let response: Response;
+  try {
+    response = await fetch(`/api/projects/${projectId}/design-reviews`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        ...(assetUrl ? { assetUrl } : {}),
+        ...(figmaUrl ? { figmaUrl } : {}),
+      }),
+    });
+  } catch {
+    return DESIGN_REVIEW_UNREACHABLE;
+  }
+  if (response.ok) {
+    return null;
+  }
+  // A proxy in front of the app can answer with an HTML page instead of the app's JSON.
+  const body = (await response.json().catch(() => null)) as {
+    error?: unknown;
+  } | null;
+  if (body === null) {
+    return designReviewServerError(response.status);
+  }
+  return typeof body.error === "string" && body.error
+    ? body.error
+    : "Failed to create design review";
+};
+
 export const CreateDesignReviewForm = ({
   projectId,
 }: {
@@ -13,26 +59,24 @@ export const CreateDesignReviewForm = ({
   const [assetUrl, setAssetUrl] = useState("");
   const [figmaUrl, setFigmaUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const errorId = useId();
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (pending) {
+      return;
+    }
     setError(null);
-    const response = await fetch(
-      `/api/projects/${projectId}/design-reviews`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          ...(assetUrl ? { assetUrl } : {}),
-          ...(figmaUrl ? { figmaUrl } : {}),
-        }),
-      },
-    );
-    const body = (await response.json()) as { error?: string };
-    if (!response.ok) {
-      setError(body.error ?? "Failed to create design review");
+    setPending(true);
+    const failure = await createDesignReview(projectId, {
+      title,
+      assetUrl,
+      figmaUrl,
+    });
+    setPending(false);
+    if (failure) {
+      setError(failure);
       return;
     }
     router.refresh();
@@ -72,12 +116,14 @@ export const CreateDesignReviewForm = ({
           {error}
         </p>
       ) : null}
+      {/* aria-disabled, not disabled: the button keeps focus while the form is sent. */}
       <button
         type="submit"
+        aria-disabled={pending || undefined}
         aria-describedby={error ? errorId : undefined}
-        className="rounded-md bg-teal-800 px-4 py-2 text-sm text-white hover:bg-teal-700"
+        className="rounded-md bg-teal-800 px-4 py-2 text-sm text-white hover:bg-teal-700 aria-disabled:opacity-60"
       >
-        Create design review
+        {pending ? "Creating…" : "Create design review"}
       </button>
     </form>
   );

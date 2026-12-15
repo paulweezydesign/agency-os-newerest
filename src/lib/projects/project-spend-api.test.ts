@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -32,6 +33,8 @@ const createDeps = async () => {
     createInMemoryProjectRepository(),
     clients,
     createInMemoryBudgetAlertRepository(),
+    undefined,
+    createInMemoryAgentActionLogRepository(),
   );
   const client = await clients.create({
     tenantId: "tenant-default",

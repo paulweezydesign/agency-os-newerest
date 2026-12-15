@@ -52,6 +52,29 @@ describe("keepValuesOnError", () => {
     });
   });
 
+  it("keeps the action's own answer, such as a refused value, beside the typed text", async () => {
+    type State = { error?: string; invalid?: true };
+    const action = keepValuesOnError(async (): Promise<State> => ({ error: "Invalid request", invalid: true }));
+    await expect(action({}, form({ amount: "-5" }))).resolves.toEqual({
+      error: "Invalid request",
+      invalid: true,
+      values: { amount: "-5" },
+    });
+  });
+
+  it("does not carry an earlier refusal or success into a request that failed", async () => {
+    type State = { error?: string; invalid?: true; success?: string };
+    const action = keepValuesOnError(async (): Promise<State> => {
+      throw new TypeError("Failed to fetch");
+    });
+    for (const prev of [{ error: "Invalid request", invalid: true as const }, { success: "Queued" }]) {
+      await expect(action(prev, form({ amount: "120.50" }))).resolves.toEqual({
+        error: SAVE_FAILED_MESSAGE,
+        values: { amount: "120.50" },
+      });
+    }
+  });
+
   it("lets a redirect or not-found from Next through", async () => {
     const redirect = Object.assign(new Error("NEXT_REDIRECT"), { digest: "NEXT_REDIRECT;replace;/dashboard;307;" });
     const notFound = Object.assign(new Error("NEXT_HTTP_ERROR_FALLBACK"), { digest: "NEXT_HTTP_ERROR_FALLBACK;404" });

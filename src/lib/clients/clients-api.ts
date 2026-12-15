@@ -1,6 +1,6 @@
 import { ZodError } from "zod";
-import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
+import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import type { ClientService } from "./client-service";
@@ -10,7 +10,7 @@ type ErrorBody = { error: string };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
-  | { status: 400 | 401 | 403 | 404; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 503; body: ErrorBody };
 
 type HandlerDeps = {
   session: AuthSession;
@@ -33,17 +33,15 @@ const toAuthError = (
 };
 
 /**
- * Creates a Client and writes a `clients.create` audit entry for it. The entry
- * is written after the save, as Task audits are, so a failed save leaves none.
+ * Creates a Client. The service writes its `clients.create` audit entry, and
+ * undoes the save when that entry cannot be written (503).
  */
 export const handleCreateClient = async ({
   session,
   service,
-  actionLogs,
   body,
   headers,
 }: HandlerDeps & {
-  actionLogs: Pick<AgentActionLogRepository, "append">;
   body: unknown;
   headers?: Headers;
 }): Promise<ApiResult<Client>> => {
@@ -67,15 +65,7 @@ export const handleCreateClient = async ({
       tenantId: access.context.tenantId,
       name: parsed.name,
       contactEmail: parsed.contactEmail,
-    });
-
-    await actionLogs.append({
-      tenantId: access.context.tenantId,
-      agentName: access.context.role,
-      toolName: "clients.create",
-      input: parsed,
-      output: created,
-      status: "success",
+      actorName: access.context.role,
       correlationId: readCorrelationId(headers),
     });
 
@@ -83,6 +73,10 @@ export const handleCreateClient = async ({
   } catch (error) {
     if (error instanceof ZodError) {
       return { status: 400, body: { error: "Invalid request" } };
+    }
+
+    if (error instanceof AuditEntryNotWrittenError) {
+      return { status: 503, body: { error: error.message } };
     }
 
     throw error;

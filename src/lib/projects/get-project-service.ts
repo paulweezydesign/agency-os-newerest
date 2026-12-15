@@ -9,12 +9,13 @@ import { createProjectService, type ProjectService } from "./project-service";
 export const getProjectService = async (): Promise<ProjectService> => {
   await connectMongo();
   const clients = await getClientService();
-  const notifier = getSlackNotifier(createMongooseAgentActionLogRepository());
+  const actionLogs = createMongooseAgentActionLogRepository();
 
   return createProjectService(
     createMongooseProjectRepository(),
     clients,
     createMongooseBudgetAlertRepository(),
-    notifier,
+    getSlackNotifier(actionLogs),
+    actionLogs,
   );
 };

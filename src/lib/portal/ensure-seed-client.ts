@@ -14,9 +14,18 @@ export const ensureSeedPortalClient = async (
     return existing;
   }
 
-  return clients.create({
-    tenantId,
-    id: SEED_CLIENT_ID,
-    name: "Acme Co",
-  });
+  try {
+    return await clients.create({
+      tenantId,
+      id: SEED_CLIENT_ID,
+      name: "Acme Co",
+    });
+  } catch (error) {
+    // Two first visits at once: the other one created it between this read and this write.
+    const created = await clients.get(tenantId, SEED_CLIENT_ID);
+    if (created) {
+      return created;
+    }
+    throw error;
+  }
 };

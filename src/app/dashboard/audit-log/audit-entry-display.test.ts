@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentActionLog } from "@/lib/agent-action-logs/schemas";
 import {
-  auditSubjectHref,
+  auditClientId,
   describeAuditAction,
   describeAuditSubject,
   formatAuditJson,
@@ -34,16 +34,23 @@ describe("audit entry display", () => {
     expect(describeAuditSubject(log({ output: null }))).toBeNull();
   });
 
-  it("links a Client entry to its Client and others to their Project", () => {
-    expect(auditSubjectHref(log({ output: { id: "c1" } }))).toBe("/dashboard/clients/c1");
-    expect(
-      auditSubjectHref(log({ toolName: "tasks.create", projectId: "p1" })),
-    ).toBe("/dashboard/projects/p1");
-    expect(auditSubjectHref(log({ toolName: "tasks.create" }))).toBeNull();
+  it("names the spend, GitHub and client pipeline writes too", () => {
+    expect(describeAuditAction("projects.recordSpend")).toBe("Spend recorded");
+    expect(describeAuditAction("projects.bindGithubRepo")).toBe("GitHub repo bound");
+    expect(describeAuditAction("clientPipeline.run")).toBe("Client pipeline run");
+  });
+
+  it("finds the Client in the entry, or in the output of an older Client creation entry", () => {
+    expect(auditClientId(log({ clientId: "c2", output: { id: "c1" } }))).toBe("c2");
+    expect(auditClientId(log({ output: { id: "c1" } }))).toBe("c1");
+    expect(auditClientId(log({ toolName: "tasks.create", output: { id: "t1" } }))).toBeNull();
+    expect(auditClientId(log({ output: "done" }))).toBeNull();
+    expect(auditClientId(log({ output: { id: 7 } }))).toBeNull();
   });
 
   it("prints JSON, falling back to text for values it cannot", () => {
     expect(formatAuditJson({ a: 1 })).toBe('{\n  "a": 1\n}');
+    expect(formatAuditJson(undefined)).toBe("Nothing was recorded.");
     const loop: Record<string, unknown> = {};
     loop.self = loop;
     expect(formatAuditJson(loop)).toBe("[object Object]");

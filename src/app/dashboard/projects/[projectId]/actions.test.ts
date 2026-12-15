@@ -12,18 +12,24 @@ import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifa
 import { createArtifactService, type ArtifactService } from "@/lib/project-artifacts/artifact-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
-import { createProjectService } from "@/lib/projects/project-service";
+import { createProjectService, type ProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 
-const mocks = vi.hoisted(() => ({ service: undefined as ArtifactService | undefined }));
+const mocks = vi.hoisted(() => ({
+  service: undefined as ArtifactService | undefined,
+  projects: undefined as ProjectService | undefined,
+}));
 
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({
   getArtifactService: async () => mocks.service!,
 }));
+vi.mock("@/lib/projects/get-project-service", () => ({
+  getProjectService: async () => mocks.projects!,
+}));
 
-import { sendSowAction } from "./actions";
+import { bindGithubRepoAction, recordProjectSpendAction, sendSowAction } from "./actions";
 
 const TENANT = "tenant-default";
 const operator = {
@@ -119,5 +125,70 @@ describe("sendSowAction", () => {
     expect(await sendSowAction(project.id, sow.id)).toEqual({ error: "Forbidden" });
     expect(await gates.listByTenant(TENANT)).toEqual([]);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("project write actions audit entries", () => {
+  const createProjectWorld = async () => {
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const append = vi.spyOn(actionLogs, "append");
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(createInMemoryProjectRepository(), clients,
+      createInMemoryBudgetAlertRepository(), undefined, actionLogs);
+    const client = await clients.create({ tenantId: TENANT, name: "Acme" });
+    const project = await projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 10000, timelineStart: "2026-09-01", timelineEnd: "2026-12-01" });
+    mocks.projects = projects;
+    return { append, project };
+  };
+
+  const formWith = (field: string, value: string) => {
+    const data = new FormData();
+    data.set(field, value);
+    return data;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("records spend with the operator's role and a correlation id", async () => {
+    signIn(operator);
+    const { append, project } = await createProjectWorld();
+
+    expect(await recordProjectSpendAction(project.id, {}, formWith("amount", "250"))).toEqual({});
+
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT, agentName: "agent-operator", toolName: "projects.recordSpend",
+      input: { projectId: project.id, amount: 250 }, projectId: project.id,
+      correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    }));
+  });
+
+  it("binds a repo with the operator's role and a correlation id", async () => {
+    signIn(operator);
+    const { append, project } = await createProjectWorld();
+
+    expect(await bindGithubRepoAction(project.id, {}, formWith("githubRepo", "acme/site"))).toEqual({});
+
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT, agentName: "agent-operator", toolName: "projects.bindGithubRepo",
+      input: { projectId: project.id, githubRepo: "acme/site" }, projectId: project.id,
+      correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    }));
+  });
+
+  it("shows why the spend was not recorded when the entry cannot be written", async () => {
+    signIn(operator);
+    const { append, project } = await createProjectWorld();
+    append.mockRejectedValueOnce(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    expect(await recordProjectSpendAction(project.id, {}, formWith("amount", "250"))).toEqual({
+      error: "Nothing was saved because the audit log could not be written. Try again.",
+    });
+    expect((await mocks.projects!.get(TENANT, project.id))?.spend).toBe(0);
   });
 });
