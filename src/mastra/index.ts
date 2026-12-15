@@ -54,6 +54,9 @@ export const createMastraApp = (options: CreateMastraAppOptions = {}) => {
     tools,
     workflows,
     storage: options.storage,
+    // Registering an agent gives it this instance's logger in place of its no-op
+    // one, and that logger prints a failed model call's whole error.
+    logger: false,
   });
 };
 

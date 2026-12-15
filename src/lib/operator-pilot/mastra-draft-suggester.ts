@@ -26,7 +26,8 @@ export const createMastraDraftSuggester = (
     const agent = createBoundedNurture(model);
     // Provider failures can contain request data. The lead's audit history is the
     // record; never emit raw SDK errors or credential-bearing config.
-    agent.__setLogger(noopLogger);
+    // As a primitive the logger also reaches Mastra's model wrapper, which has its own.
+    agent.__registerPrimitives({ logger: noopLogger });
     // Name each field: nothing else about the lead, such as its email, can ride along.
     const { name, score, route, reason } = input;
     const result = await agent.generate(JSON.stringify({ name, score, route, reason }), {

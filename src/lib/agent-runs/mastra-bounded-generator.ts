@@ -26,7 +26,8 @@ export const createMastraBoundedGenerator = (
     const agent = createBoundedProjectManager(model, commit);
     // Provider failures can contain request data. Durable domain checkpoints are
     // the audit trail; never emit raw SDK errors or credential-bearing config.
-    agent.__setLogger(noopLogger);
+    // As a primitive the logger also reaches Mastra's model wrapper, which has its own.
+    agent.__registerPrimitives({ logger: noopLogger });
     const result = await agent.generate(prompt, {
       maxSteps: 1, maxProcessorRetries: 0, errorProcessors: [], abortSignal: signal,
       providerOptions,
@@ -41,7 +42,7 @@ export const createMastraBoundedGenerator = (
   produceBrief: async (task, signal) => {
     signal.throwIfAborted();
     const agent = createBoundedTechLead(model);
-    agent.__setLogger(noopLogger);
+    agent.__registerPrimitives({ logger: noopLogger });
     const result = await agent.generate(JSON.stringify(task), {
       maxSteps: 1, maxProcessorRetries: 0, errorProcessors: [], abortSignal: signal,
       providerOptions,
