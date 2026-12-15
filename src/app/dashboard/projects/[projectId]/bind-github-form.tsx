@@ -6,8 +6,9 @@ import {
   bindGithubRepoAction,
   type GithubBindActionState,
 } from "./actions";
+import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/kept-values";
 
-const initialState: GithubBindActionState = {};
+const initialState: WithKeptValues<GithubBindActionState> = {};
 
 type BindGithubFormProps = {
   projectId: string;
@@ -18,7 +19,7 @@ export const BindGithubForm = ({
   projectId,
   githubRepo,
 }: BindGithubFormProps) => {
-  const action = bindGithubRepoAction.bind(null, projectId);
+  const action = keepValuesOnError(bindGithubRepoAction.bind(null, projectId));
   const [state, formAction, pending] = useActionState(action, initialState);
   const inputId = useId();
   const errorId = useId();
@@ -41,7 +42,7 @@ export const BindGithubForm = ({
           ref={repoRef}
           id={inputId}
           name="githubRepo"
-          defaultValue={githubRepo ?? ""}
+          defaultValue={keptValue(state, "githubRepo", githubRepo ?? "")}
           placeholder="owner/repo"
           className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
           required

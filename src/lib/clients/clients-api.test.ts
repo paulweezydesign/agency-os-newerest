@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  createInMemoryAgentActionLogRepository,
+  type AgentActionLogRepository,
+} from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryClientRepository } from "./client-repository";
 import { createClientService } from "./client-service";
@@ -26,12 +29,16 @@ const clientRoleSession: AuthSession = {
 };
 
 const createDeps = () => {
+  const actionLogs = createInMemoryAgentActionLogRepository();
   const service = createClientService(
     createInMemoryClientRepository(),
-    createInMemoryAgentActionLogRepository(),
+    actionLogs,
   );
-  return { service };
+  return { actionLogs, service };
 };
+
+const tenantEntries = async (actionLogs: AgentActionLogRepository) =>
+  (await actionLogs.listPage({ tenantId: "tenant-default", limit: 10 })).entries;
 
 describe("clients API handlers", () => {
   it("allows an operator to create and list clients for their tenant", async () => {
@@ -196,6 +203,71 @@ describe("clients API handlers", () => {
     expect(result).toEqual({
       status: 404,
       body: { error: "Not found" },
+    });
+  });
+
+  describe("audit entries", () => {
+    it("writes a clients.create entry with the request's correlation ID", async () => {
+      const { actionLogs, service } = createDeps();
+
+      const created = await handleCreateClient({
+        session: operatorSession,
+        service,
+        body: { name: "Acme Co", contactEmail: "lead@acme.test" },
+        headers: new Headers({ "x-correlation-id": "corr-client-1" }),
+      });
+
+      if (created.status !== 201) {
+        throw new Error("expected create success");
+      }
+      const entries = await tenantEntries(actionLogs);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        tenantId: "tenant-default",
+        agentName: "agent-operator",
+        toolName: "clients.create",
+        status: "success",
+        correlationId: "corr-client-1",
+        input: { name: "Acme Co", contactEmail: "lead@acme.test" },
+        output: { id: created.body.id, name: "Acme Co" },
+      });
+      expect(entries[0].projectId).toBeUndefined();
+    });
+
+    it("makes up a correlation ID when the request sent none", async () => {
+      const { actionLogs, service } = createDeps();
+
+      await handleCreateClient({
+        session: operatorSession,
+        service,
+        body: { name: "Acme Co" },
+      });
+
+      const [entry] = await tenantEntries(actionLogs);
+      expect(entry.correlationId).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it("writes no entry when nothing was created", async () => {
+      const { actionLogs, service } = createDeps();
+
+      const invalid = await handleCreateClient({
+        session: operatorSession,
+        service,
+        body: { name: "" },
+      });
+      const unauthenticated = await handleCreateClient({
+        session: null,
+        service,
+        body: { name: "Acme Co" },
+      });
+      const forbidden = await handleCreateClient({
+        session: clientRoleSession,
+        service,
+        body: { name: "Acme Co" },
+      });
+
+      expect([invalid.status, unauthenticated.status, forbidden.status]).toEqual([400, 401, 403]);
+      expect(await tenantEntries(actionLogs)).toEqual([]);
     });
   });
 });

@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import {
@@ -53,11 +53,6 @@ const requireOperator = (session: AuthSession) => {
       return _exhaustive;
     }
   }
-};
-
-const readCorrelationId = (headers?: Headers): string => {
-  const fromHeader = headers?.get("x-correlation-id")?.trim();
-  return fromHeader && fromHeader.length > 0 ? fromHeader : randomUUID();
 };
 
 export const handleCreateTask = async ({

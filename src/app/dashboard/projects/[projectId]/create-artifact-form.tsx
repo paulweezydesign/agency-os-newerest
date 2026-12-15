@@ -2,15 +2,16 @@
 
 import { useActionState, useEffect, useId, useRef } from "react";
 import { createArtifactAction, type ArtifactActionState } from "./actions";
+import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/kept-values";
 
-const initialState: ArtifactActionState = {};
+const initialState: WithKeptValues<ArtifactActionState> = {};
 
 type CreateArtifactFormProps = {
   projectId: string;
 };
 
 export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
-  const action = createArtifactAction.bind(null, projectId);
+  const action = keepValuesOnError(createArtifactAction.bind(null, projectId));
   const [state, formAction, pending] = useActionState(action, initialState);
   const errorId = useId();
   const submitRef = useRef<HTMLButtonElement>(null);
@@ -24,9 +25,11 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
     <form action={formAction} className="grid gap-3">
       <label className="flex flex-col gap-1 text-sm text-slate-700">
         Kind
+        {/* React does not update a select's default after it mounts, so the key remounts it with the kept kind. */}
         <select
+          key={keptValue(state, "kind", "brief")}
           className="rounded-md border border-slate-300 px-3 py-2"
-          defaultValue="brief"
+          defaultValue={keptValue(state, "kind", "brief")}
           name="kind"
           required
         >
@@ -42,6 +45,7 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="title"
+          defaultValue={keptValue(state, "title")}
           required
         />
       </label>
@@ -52,6 +56,7 @@ export const CreateArtifactForm = ({ projectId }: CreateArtifactFormProps) => {
         <textarea
           className="rounded-md border border-slate-300 px-3 py-2"
           name="body"
+          defaultValue={keptValue(state, "body")}
           required
           rows={4}
         />

@@ -12,7 +12,9 @@ The readiness work checked the app in a browser, on a production build, against 
 
 For tickets 01 to 14, one agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. Tickets 15 and 16 came later, from the independent checks of the audit fix and the agent chat fix; they say so, and were not re-checked by a second agent. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
 
-Ticket 13 is resolved. The rest are open.
+Tickets 11 and 13 are resolved: ticket 13 on December 14, ticket 11 on December 15 by pull request #43 on `main`. The other fourteen are open.
+
+On December 15 the follow-up branch took in `main` (up to `e89ce49`), and `docs/ship-checklist.md` grew. A ticket's `docs/ship-checklist.md:<line>` points at the version of December 14 (`git show e1b8397:docs/ship-checklist.md`); find the cited text by its words in today's version.
 
 ## Reading a ticket
 

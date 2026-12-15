@@ -45,11 +45,10 @@ One more release check starts a database of its own, with access control on, so 
 
 - `npm run check:db-roles -- --mongod=<path to mongod> --out <folder>` — proves that the app, the operator pilot and the backup tool work with the smallest database roles, and that each role is refused everything else ([Prove the role](docs/data-safety.md#prove-the-role))
 
-## Checks on GitHub
+## Checks
 
-- **Verify AgencyOS** (`.github/workflows/verify.yml`) — lint, typecheck, the full test suite against a MongoDB 8.0 replica set, and the production build.
-- **AgencyOS Verify** (`.github/workflows/agencyos-verify.yml`) — its one job, `Lint, typecheck, test, and build`, runs `npm run build` on pull requests to `main`, without a database.
-- **CodeQL** (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning.
+- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0.50, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts.
+- **CodeQL** on GitHub Actions (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning. It is the only workflow left on GitHub Actions, which is still locked for an account-level reason.
 
 ## Docs
 

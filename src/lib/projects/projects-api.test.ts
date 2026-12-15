@@ -31,20 +31,21 @@ const clientRoleSession: AuthSession = {
 };
 
 const createDeps = async () => {
+  const actionLogs = createInMemoryAgentActionLogRepository();
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
     createInMemoryProjectRepository(),
     clients,
     createInMemoryBudgetAlertRepository(),
     undefined,
-    createInMemoryAgentActionLogRepository(),
+    actionLogs,
   );
   const client = await clients.create({
     tenantId: "tenant-default",
     name: "Acme Co",
   });
 
-  return { clients, projects, client };
+  return { actionLogs, clients, projects, client };
 };
 
 const projectBody = {
@@ -236,6 +237,57 @@ describe("projects API handlers", () => {
     expect(result).toMatchObject({
       status: 200,
       body: { githubRepo: "acme/website" },
+    });
+  });
+
+  describe("audit entries", () => {
+    it("writes a projects.create entry tied to the new Project", async () => {
+      const { actionLogs, projects, client } = await createDeps();
+
+      const created = await handleCreateProject({
+        session: operatorSession,
+        service: projects,
+        clientId: client.id,
+        body: projectBody,
+        headers: new Headers({ "x-correlation-id": "corr-project-1" }),
+      });
+
+      if (created.status !== 201) {
+        throw new Error("expected create success");
+      }
+      const entries = await actionLogs.listByCorrelationId("tenant-default", "corr-project-1");
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        tenantId: "tenant-default",
+        agentName: "agent-operator",
+        toolName: "projects.create",
+        status: "success",
+        projectId: created.body.id,
+        input: { clientId: client.id, name: "Website redesign", budget: 25000 },
+        output: { id: created.body.id, clientId: client.id, name: "Website redesign" },
+      });
+    });
+
+    it("writes no entry when the Client is missing or the body is invalid", async () => {
+      const { actionLogs, projects, client } = await createDeps();
+
+      const missing = await handleCreateProject({
+        session: operatorSession,
+        service: projects,
+        clientId: "missing-client",
+        body: projectBody,
+      });
+      const invalid = await handleCreateProject({
+        session: operatorSession,
+        service: projects,
+        clientId: client.id,
+        body: { ...projectBody, name: "" },
+      });
+
+      expect([missing.status, invalid.status]).toEqual([404, 400]);
+      expect(
+        (await actionLogs.listPage({ tenantId: "tenant-default", limit: 10 })).entries,
+      ).toEqual([]);
     });
   });
 });

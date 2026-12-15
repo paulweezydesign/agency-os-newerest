@@ -31,3 +31,8 @@ It can happen in the private beta as it ships: spend recording needs no outside 
 - Running app: record spend on one Project from two tabs at once and check the Project page shows the sum.
 
 **Not in this ticket.** A repeated request (a retry after the first actually succeeded) counts the spend twice; that needs an idempotency key and is a separate decision. Taking spend back on purpose (a correction): the input allows only positive amounts (`src/lib/projects/schemas.ts:43-45`), and only the undo passes a negative one.
+
+## Comments
+
+- December 15, after the follow-up branch took in `main`: the Record spend form's action is now wrapped by `keepValuesOnError` (`main`'s pull request #43), which keeps the typed amount after a failed save. It still goes through one `useActionState`, so what this ticket says about one tab holds. Lines moved: `useActionState` is at `src/app/dashboard/projects/[projectId]/record-spend-form.tsx:15` and the button's `disabled={pending}` at `:48`.
+

@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
@@ -32,11 +32,10 @@ const toAuthError = (
   }
 };
 
-const readCorrelationId = (headers?: Headers): string => {
-  const fromHeader = headers?.get("x-correlation-id")?.trim();
-  return fromHeader && fromHeader.length > 0 ? fromHeader : randomUUID();
-};
-
+/**
+ * Creates a Client. The service writes its `clients.create` audit entry, and
+ * undoes the save when that entry cannot be written (503).
+ */
 export const handleCreateClient = async ({
   session,
   service,

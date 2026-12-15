@@ -1,8 +1,8 @@
 # Ship checklist: the private beta
 
-Updated December 14, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
+Updated December 15, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
 
-Everything under "Where it stands" was checked on a local machine, on the code this checklist ships with: commit `129fa4a`, or a later commit that changes documents only. Pull request #40 took the main readiness work to `main` on December 14. What was finished after that merge is listed under [After the merge](#after-the-merge) and travels with this version of the checklist. Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
+Everything under "Where it stands" was checked on a local machine, on the branch `claude/loving-lamport-xa0t6b` at commit `129fa4a`. Pull request #40 took the main readiness work to `main` on December 14. What was finished after that merge is listed under [After the merge](#after-the-merge) and travels with this version of the checklist. On December 15 the branch took in what other pull requests had brought to `main` in the meantime (#43 to #47); [After the merge](#after-the-merge) says which of its items `main` already had and what changed. Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
 
 ## What ships
 
@@ -26,20 +26,28 @@ A private beta for one operator:
 | Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
 | Audit trail | Done in the code | Tasks, Clients, Projects, approvals, the client pipeline and the agents' tools each write an audit entry. If the entry for a Client or Project write cannot be written, the write is taken back and the operator is told nothing was saved. The browser smoke test creates a Project and finds its entry. Operators read the entries at `/dashboard/audit-log`, newest first, 50 to a page, filtered by correlation id if wanted. [Audit trail](architecture.md#audit-trail) |
 | Keyboard, phone, focus and contrast | Done locally | A browser check of 63 page states in both themes, at a desktop and a phone size, found no WCAG A or AA problem, no sideways scrolling down to 320 px and no control without a visible focus indicator, and the smoke test passes 42 of 42 ([Accessibility check](accessibility-check.md)). Not tested with a screen reader or on a real phone. |
-| Tests | Passing locally | On a clean checkout of commit `129fa4a`, with MongoDB on: the typecheck and lint pass, and the full test suite passes (202 test files, 3,353 tests; 12 tests skipped). The commits after it change documents only. GitHub Actions has not run since December 11 (see step 1 below). |
+| Tests | Passing locally | On a clean checkout of commit `129fa4a`, with MongoDB on: the typecheck and lint pass, and the full test suite passes (202 test files, 3,353 tests; 12 tests skipped). The branch's later commits change documents only, until it took in `main` on December 15. CI now runs on CircleCI on every push: lint, typecheck, the full test suite against MongoDB 7.0.50, and the production build on Node 22 and Node 24 (`.circleci/config.yml`). GitHub Actions runs only CodeQL now, and has not run since December 11 (see step 1 below). |
 
 ## After the merge
 
-Pull request #40 was merged before these were finished. They are on the branch `claude/loving-lamport-xa0t6b`, each checked by a second agent except tickets 15 and 16, which say so, and the table above describes the code with them in:
+Pull request #40 was merged before these were finished. They are on the branch `claude/loving-lamport-xa0t6b`, each checked by a second agent except tickets 15 and 16, which say so, and the table above describes the code with them in.
 
-- **An audit entry for every Client and Project write**, and the page that lists the audit log.
+Other sessions brought related work to `main` on their own while the branch waited:
+
+- **Pull request #44** writes an audit entry when a Client or a Project is created, in the API handlers, and adds a page at `/dashboard/audit-log` that shows the latest 100 entries in plain words ("Client created: Acme Co").
+- **Pull request #43** keeps what was typed when a form's save fails, on the seven forms that save through `useActionState`. It is on `main` now and the branch takes it with one change: when the request itself does not go through, the form no longer carries over an earlier answer's invalid mark or success message ([ticket 11](../.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)).
+
+Production was redeployed from `main` after #47, so the operator sees #43 and #44 today. What the branch still adds:
+
+- **An audit entry for every Client and Project write**, not only creation: recording spend and binding a GitHub repo leave one too. The services write the entry, not the handlers, so each write leaves exactly one; with both designs merged as they were, creating a Client or a Project would have left two. If the entry cannot be written, the write is taken back and the operator is told nothing was saved. `main`'s handlers save the record and only then append, with no undo.
+- **One audit log page**, 50 to a page with "Older entries" and "Newest entries" links, a labelled correlation id filter, times in UTC and `main`'s plain-words names. It replaces `main`'s "latest 100" list. Entries `main` already wrote in the hosted database still show, and still link to their Client ([Audit trail](architecture.md#audit-trail)).
 - **The database role check** (`npm run check:db-roles`), and how Vercel reaches the database ([Network access from Vercel](data-safety.md#network-access-from-vercel)).
 - **The end of the accessibility pass**: the final run and its record, and the fix that makes the smoke test pass 42 of 42.
-- **AgencyOS's own error pages**, and failure messages that say what happened in agent chat, the design review form, Record spend and Bind GitHub.
+- **AgencyOS's own error pages**, and failure messages that say what happened in agent chat, the design review form, Record spend and Bind GitHub. On Record spend and Bind GitHub the field is marked invalid only when its value was refused; `main` marks it for any error.
 - **Two more tests for the agent chat fix**, for behaviours that had none.
 - **Tickets for the smaller faults found on the way** ([Private beta follow-ups](../.scratch/private-beta/spec.md)).
 
-Until that branch is merged, `main` and Production have none of this: there, creating a Client or a Project leaves no audit entry, and a page that fails shows the framework's own error screen.
+Until that branch is merged, `main` and Production have none of these: there, recording spend or binding a GitHub repo leaves no audit entry, an entry that cannot be written does not undo its write, and a page that fails shows the framework's own error screen.
 
 ## What only the owner can do, in order
 
@@ -47,14 +55,14 @@ Each step says where the detail is. Tick a box only after its "you should see".
 
 ### Land the code
 
-1. - [ ] **Unlock GitHub Actions.** No job has started since commit `7db991b` on December 11, for an account-level reason that only you can fix. Fix it in GitHub's own settings, then re-run the failed jobs on the newest commit of `main`. You should see `verify` and both CodeQL `Analyze` jobs pass. A pull request to `main` also runs `Lint, typecheck, test, and build`. CircleCI was connected to the repository on December 14 (pull request #41). Its configuration (`.circleci/config.yml`) is still CircleCI's starter: it prints a greeting and checks nothing of AgencyOS, so a green CircleCI result says nothing about the code yet.
+1. - [ ] **Unlock GitHub Actions for CodeQL.** No job has started on GitHub Actions since commit `7db991b` on December 11, for an account-level reason that only you can fix. Actions now runs only CodeQL (`.github/workflows/codeql.yml`); the verify workflows were removed in pull request #46. Fix it in GitHub's own settings, then re-run the failed CodeQL jobs on the newest commit of `main`. You should see both CodeQL `Analyze` jobs pass. The other checks run on CircleCI (`.circleci/config.yml`, pull request #45) on every push, without this step: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0.50 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts. Before you merge a pull request, see those three jobs pass in CircleCI.
 2. - [ ] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has now. The steps below can come before or after it.
    - [x] Pull request #40, the main readiness work: merged on December 14 (merge commit `cef92a2`).
    - [ ] The follow-up work on the branch `claude/loving-lamport-xa0t6b` ([After the merge](#after-the-merge)): it needs a pull request of its own, then a merge.
 
 ### Set up hosting
 
-3. - [ ] **Choose the one Vercel project that is the beta.** Three Vercel projects, in two Vercel teams, build this repository on every push: two are named `agency-os-newerest` and one `agency-os-newerest-jlte`. Each deployed the last merge to `main` to its own Production. In each of the two you do not choose, disconnect the repository or delete the project. Each project has its own variables, its own addresses and its own copy of the allowlist.
+3. - [x] **Choose the one Vercel project that is the beta.** Chosen on December 14, 2026: `agency-os-newerest` in the `pwdesigns-new-team` team. The first deployment with the beta variables came from merging this note. Three Vercel projects, in two Vercel teams, build this repository on every push: two are named `agency-os-newerest` and one `agency-os-newerest-jlte`. Each deployed the last merge to `main` to its own Production. In each of the two you do not choose, disconnect the repository or delete the project. Each project has its own variables, its own addresses and its own copy of the allowlist.
 4. - [ ] **Turn on Deployment Protection** for that project, at least Standard Protection, so the generated URL of every older deployment is closed to the public. Older deployments keep the allowlist and the secrets they were built with ([Removing an account](private-beta-auth.md#removing-an-account)).
 5. - [ ] **Create the beta's own database and its user.** A database used for nothing else, and a user with `readWrite` on that database only ([The app's database user](data-safety.md#the-apps-database-user)). Turn on the database provider's own backups where they are offered ([If the database is on Atlas](data-safety.md#if-the-database-is-on-atlas)).
    - **Let Vercel reach it.** Vercel's functions connect from addresses that change, so on Atlas the IP access list has to allow every address, `0.0.0.0/0` ([Atlas: Integrate with Vercel](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/)). The other way is Vercel's Static IPs, a paid option for Pro and Enterprise teams that applies to every environment of the project; the addresses are shared with other Vercel customers ([Vercel: Static IPs](https://vercel.com/docs/networking/static-ips)). With every address allowed, the user's password is all that stands between the internet and the data, and its role decides what a leaked password exposes: use a generated password, and the `readWrite` user, never an administrator. If you connected Atlas through Vercel's integration, it created a `Vercel-Admin-…` user with `readWriteAnyDatabase` and set `MONGODB_URI` to it: replace `MONGODB_URI` with the `readWrite` user's connection string, redeploy, then delete that user ([Network access from Vercel](data-safety.md#network-access-from-vercel)).
@@ -96,7 +104,7 @@ Use the production address. A private browser window makes "signed out" certain.
 6. Create a Client with a contact email, a Project under it and a Task on the Project. Move the Task to "In progress". Reload: all of it is still there.
 7. Open `/dashboard/connections`. Every service reads "Not connected".
 8. On the Client's page, run the pipeline with a lead score of 70. Open the approval queue (**Policy gates** on the dashboard): one email is waiting. Press Approve: it is refused, the message names `RESEND_API_KEY`, and the email is still waiting. Press Deny: it is denied and nothing was sent.
-9. Open **Audit log** from the dashboard. What you just did is at the top, newest first, each with its time in UTC: `policyGates.deny`, `clientPipeline.run`, `policyGates.request`, `tasks.update`, `tasks.create`, `projects.create` and `clients.create`. The refused approval left no `policyGates.approve` entry.
+9. Open **Audit log** from the dashboard. What you just did is at the top, newest first, each with its time in UTC. The "Action" line under each entry reads, from the top: `policyGates.deny`, `clientPipeline.run`, `policyGates.request`, `tasks.update`, `tasks.create`, `projects.create` and `clients.create`. The headings say the same in words where they can, for example "Client created" with the Client's name. The refused approval left no `policyGates.approve` entry.
 10. Switch the theme and reload. The choice is kept.
 11. Sign out. `/dashboard` sends you to sign-in again.
 12. Ask someone whose GitHub account is not on the allowlist to try to sign in, or use a second account of your own. GitHub sends them back to a page that says "Access Denied", and they get no further.
@@ -149,7 +157,7 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 
 - **The audit log is read-only and filters only by correlation id.** `/dashboard/audit-log` lists every entry of the tenant, newest first, 50 to a page, and can show the entries of one correlation id. It cannot search by Client, Project, actor or date. An operator's entry for a Client, Project, Task or pipeline run names the role that acted (admin or agent operator), not the person; an approval queue entry names the signed-in account's id.
 - **Not tested with a screen reader or on a real phone.** The interface check measures contrast, focus, keyboard order, names and layout in a desktop browser at two sizes. It does not replace a person trying the pages.
-- **A failed form clears what was typed**, and most form errors read only "Invalid request" ([ticket 11](../.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)). The design review form on a Project page is the exception: when the connection drops or a proxy answers with an error page, it says so and keeps what was typed.
+- **Most form errors read only "Invalid request".** A form whose save fails keeps what was typed (passwords excepted) and shows the error. When the request does not go through at all, the form says "The save did not go through. Check your connection and try again." The design review form on a Project page also says when a proxy answered with an error page.
 - **A page that fails to render shows AgencyOS's own error page**, with Try again (which asks the server again), links to the dashboard and the home page, and a reference to quote. The reference is the one to search for in the function log; the error itself is never shown in the browser. It was seen in a development run, not on a production build.
 - **A chat reply that fails part-way stays incomplete.** The text that arrived stays, marked "Incomplete: the reply stopped here.", and the page says to try again; nothing resumes it. This needs the AI model connected, so it cannot happen in the beta as it ships.
 - **The client portal works only in local development.** No hosted account can have the Client role.
@@ -162,7 +170,7 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 - The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. Two belong before a service is switched on: ticket 10 before the AI model key is set, and ticket 08 before Stripe.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
-- Keeping what was typed when a form fails, and form errors that name the field.
+- Form errors that name the field.
 - Client sign-in for the portal, public lead capture, live payments, more than one tenant.
 
 ## Release record

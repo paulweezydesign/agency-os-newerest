@@ -33,7 +33,9 @@ The Stripe, Linear and Monday.com webhook routes answer 503 until their signing 
 
 ## Correlation IDs
 
-Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. To follow one request, open `/dashboard/audit-log`, enter its correlation id in the "Correlation id" field and press Show entries (or open `/dashboard/audit-log?correlationId=<id>`). The page lists every entry of that request in your tenant, newest first, each with its time in UTC, who acted, what was done, whether it succeeded, the Client and Project it concerns, and its input and result.
+Pass `x-correlation-id` (or generate) through task/artifact/gate/Slack paths. The Client, Project, Task and client pipeline handlers read it in one place, `src/lib/agent-action-logs/correlation-id.ts`, and use a new UUID when it is missing. The dashboard's Client, Project, Task and artifact actions send a new one on every submit.
+
+To follow one request, open `/dashboard/audit-log`, type its correlation id into the "Correlation id" field and press Show entries (or open `/dashboard/audit-log?correlationId=<id>`). You can also click the correlation id under any entry. The page lists every entry of that request in your tenant, newest first, 50 to a page; "Older entries" and "Newest entries" keep the filter, and "Show all entries" clears it. Each entry's heading is a plain-words name such as "Client created: Acme Co", "Spend recorded: Website" or "GitHub repo bound: Website". The tool name this runbook uses (`clients.create`, `projects.recordSpend`, `policyGates.approve`, ...) is on the "Action" line under it; an action with no plain-words name uses its tool name as the heading. Under it are the time in UTC, who acted, whether it succeeded, the Client and Project it concerns, and, behind "Input and result", its input and result.
 
 ## Common failures
 

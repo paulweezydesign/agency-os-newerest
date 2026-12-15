@@ -2,7 +2,7 @@
 
 **What to build:** When a dashboard form that submits through a Server Action comes back with an error, the fields keep what the operator typed. Today seven forms clear some or all of their fields on every error.
 
-**Status:** ready-for-agent (the pattern is the one React documents; no owner decision needed. Better error wording is a separate item, see below.)
+**Status:** resolved (December 15: fixed on `main` by pull request #43, which the follow-up branch took in when it merged `main`. Better error wording is still a separate item, see below.)
 
 **Found:** December 14, during the private-beta readiness work (browser smoke test). Already listed as a known limit in `docs/ship-checklist.md:152` and as later work at `docs/ship-checklist.md:165`.
 
@@ -49,3 +49,4 @@ Create client and Create project redirect or clear on success, which stays as is
 ## Comments
 
 - December 14, after this ticket was written: the Record spend and Bind GitHub actions now also return `invalid: true` when the value itself was refused (`src/app/dashboard/projects/[projectId]/actions.ts`), and their forms mark the field invalid only then. The design review form on the Project page now keeps what was typed and names a dropped connection or an error page (`create-design-review-form.tsx`). Neither changes the fault above: the other forms still lose what was typed.
+- December 15: resolved by pull request #43 on `main` (merge commit `2ed714b`), which the follow-up branch took in. `src/lib/forms/kept-values.ts` wraps each of the seven forms' actions with `keepValuesOnError`: a result with an error carries the submitted text back as `values`, and each field reads its default through `keptValue(state, name, fallback)`, so React's reset puts the text back. Passwords, files and Next's hidden `$ACTION_` fields are never kept, and a save that works still clears the form. It went further than "The fix" above in one way: a request that throws (the connection dropped) now shows "The save did not go through. Check your connection and try again." with the text kept, instead of the error page; Next's redirects and not-found pages still pass through. It differs in another: the text is kept in the form's own wrapper, not returned by each action, so the action tests listed under "How to prove it" were not changed. The proof is `src/lib/forms/kept-values.test.ts` and `src/app/dashboard/form-kept-values.test.ts`, which renders each of the seven forms after a failed save; no smoke check was added. On the merge, Record spend and Bind GitHub keep both: the typed text and `invalid: true` for a refused value. A request that did not go through no longer carries an earlier `invalid` or `success` into its answer (`kept-values.ts`, with a test).

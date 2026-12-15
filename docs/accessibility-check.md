@@ -42,22 +42,25 @@ needs no app and no database. The smoke test is the browser test of the
 
 ## Result
 
-From the last full run, December 14, 18:00 to 18:06 UTC, on commit `129fa4a`,
-Chromium 158.0.8127.88. A second whole run right after it (18:06 to 18:11 UTC)
-gave the same result.
+From the last full run, December 15, 13:58 to 14:04 UTC, on the merge of
+`main` into the branch, uncommitted (branch head `e1b8397`, `main` at
+`e89ce49`), Chromium 158.0.8127.88.
 
 - 63 page states x 2 themes x 2 sizes = 252 page checks. Every state opened.
 - No axe violation at level A or AA, no best-practice finding, no sideways
   overflow at 1280, 390 or 320 px, no small tap target, no console error, no
-  failed or outside request.
+  outside request, and no failed request other than the ones a state fails
+  on purpose, such as a form sent with a refused value.
 - Keyboard: 3,900 Tab stops. None unreachable, unnamed, stuck or under the
   theme button. The faintest focus indicator measured 5.04:1 in dark and
   7.22:1 in light.
-- axe could not decide the contrast of one element, on the four portal states
-  that show a Project's timeline: the arrow `→` between the two dates. It is
-  hidden from screen readers and has the colour of the sentence around it. It
-  was measured by hand from the computed styles: 12.13:1 in dark, 7.58:1 in
-  light.
+- axe could not decide the contrast of two arrows, both hidden from screen
+  readers. One is the `→` between the two dates, on the four portal states
+  that show a Project's timeline. It has the colour of the sentence around it
+  and was measured by hand from the computed styles: 12.13:1 in dark, 7.58:1
+  in light. The other is the `←` of the "All projects" link, on the three
+  states that show one Project in the portal. It has the colour of the link's
+  own text, which axe passed.
 
 | Page | States checked | Dark, desktop | Light, desktop | Dark, phone | Light, phone |
 | --- | --- | --- | --- | --- | --- |
@@ -79,12 +82,34 @@ gave the same result.
 
 The numbers are problems found in that column, over all the states of the row.
 
-The eleven new states, each in both themes at both sizes, were also run on
-their own with the dashboard and the Project form states (68 page checks,
-0 problems).
+### After merging `main` (December 15)
+
+The branch then took in what had reached `main` since pull request #40,
+including `main`'s own audit log page (#44) and forms that keep what was typed
+when a save fails (#43). The two audit log pages became one. The run above is
+of that merged tree, every state included. Before it, the audit log states and
+the dashboard alone had been run on the merged tree (13:36 UTC, 28 page
+checks, 0 problems).
+
+A request that did not go through now shows "The save did not go through.
+Check your connection and try again." in the form's usual error element,
+instead of the error page. The check does not reach that message: it needs a
+dropped connection.
 
 ### Checked by hand
 
+- In the run on the merged tree, the screenshots looked at were the form
+  errors of the Client page (dark, desktop), the Project page (light desktop
+  and dark phone) and an operator pilot lead (dark, phone), and the audit log
+  (an entry opened, light desktop; the older page, dark phone). Each value the
+  state typed is still in its field after the error: the lead score 150, the
+  repository "not a repository" and the pilot score 500. The fields the state
+  left empty stay empty. Each error sits on its own row inside its form on
+  the Client and Project pages, and above the forms on the pilot lead page,
+  as the other form errors do. On the audit log each entry has its
+  plain-words heading ("Task created: Audit task 50", "Client created: Audit
+  Example") over the Action, When, Who, Result, Concerns and Correlation id
+  rows; long ids wrap on the phone and nothing scrolls sideways.
 - All 208 screenshots of the December 14 run before the beta additions were
   looked at, dark and light, desktop and phone: no clipped text, overlapping
   controls, unreadable table or half applied theme was seen. For the new
@@ -104,13 +129,14 @@ their own with the dashboard and the Project form states (68 page checks,
   order that follows the page. The calendar button inside each date field
   shows Chromium's own focus ring. Next's development indicator, which is not
   part of the app, is a stop of its own in `next dev`.
-- The self-test still reports each of its 17 built-in defects and none of its
-  10 sound controls.
+- The self-test, run again on December 15 on the merged tree, still reports
+  each of its 17 built-in defects and none of its 10 sound controls.
 
 ### Smoke test
 
-December 14, 17:57 UTC, on the code of commit `b2e8c5f`: 42 checks, 0 failed.
-The app's server tried no request to a host other than loopback.
+December 15, 14:05 to 14:07 UTC, on the same merged tree as the full run:
+42 checks, 0 failed. Creating a Project left exactly one `projects.create`
+entry. The app's server tried no request to a host other than loopback.
 
 ### The error pages
 
@@ -181,6 +207,20 @@ In the beta additions (commit `34ab8aa`):
   not be written" is still tied to the field and announced, but no longer
   marks the field invalid.
 
+In the merge with `main` (December 15):
+
+- The audit log page: each entry is an `h3` with a plain-words name, such as
+  "Client created: Acme Co", then a definition list: Action (the tool name in
+  `code`), When (a `<time>` in UTC), Who, Result ("Succeeded" or "Failed" in
+  words), Concerns (links to the Client and the Project, and the Task id as
+  text) and Correlation id (a link that filters the list). "Input and result"
+  stays in a native `<details>`; its summary's screen-reader text names the
+  entry by that heading and its time. The page links sit in a `nav` labelled
+  "Audit log pages".
+- Forms keep what was typed when a save fails (`main`'s #43). On Record spend
+  and Bind GitHub repo the field is still marked invalid only when its value
+  was refused; a request that did not go through does not mark it.
+
 In the check itself (commit `b2e8c5f`), after the whole runs with the beta
 additions showed them:
 
@@ -226,6 +266,7 @@ None. No WCAG A or AA problem is left open in the states the check reaches.
     error pages were checked by hand (see "The error pages" above). The audit
     message uses the same error element as the form's other errors, which the
     check covers;
+  - "The save did not go through", which needs a request that is dropped;
   - the browser's own validation bubbles on required fields;
   - `DryRunWorkflowForm`, which no page renders.
 - **Development server only.** The check runs `next dev`, not a production

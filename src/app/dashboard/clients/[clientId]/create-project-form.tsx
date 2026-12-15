@@ -5,15 +5,16 @@ import {
   createProjectAction,
   type CreateProjectActionState,
 } from "./actions";
+import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/kept-values";
 
-const initialState: CreateProjectActionState = {};
+const initialState: WithKeptValues<CreateProjectActionState> = {};
 
 type CreateProjectFormProps = {
   clientId: string;
 };
 
 export const CreateProjectForm = ({ clientId }: CreateProjectFormProps) => {
-  const action = createProjectAction.bind(null, clientId);
+  const action = keepValuesOnError(createProjectAction.bind(null, clientId));
   const [state, formAction, pending] = useActionState(action, initialState);
   const errorId = useId();
   const submitRef = useRef<HTMLButtonElement>(null);
@@ -32,6 +33,7 @@ export const CreateProjectForm = ({ clientId }: CreateProjectFormProps) => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="name"
+          defaultValue={keptValue(state, "name")}
           required
         />
       </label>
@@ -42,6 +44,7 @@ export const CreateProjectForm = ({ clientId }: CreateProjectFormProps) => {
         <input
           className="rounded-md border border-slate-300 px-3 py-2"
           name="budget"
+          defaultValue={keptValue(state, "budget")}
           type="number"
           min={0}
           step="0.01"
@@ -56,6 +59,7 @@ export const CreateProjectForm = ({ clientId }: CreateProjectFormProps) => {
           <input
             className="rounded-md border border-slate-300 px-3 py-2"
             name="timelineStart"
+            defaultValue={keptValue(state, "timelineStart")}
             type="date"
             required
           />
@@ -67,6 +71,7 @@ export const CreateProjectForm = ({ clientId }: CreateProjectFormProps) => {
           <input
             className="rounded-md border border-slate-300 px-3 py-2"
             name="timelineEnd"
+            defaultValue={keptValue(state, "timelineEnd")}
             type="date"
             required
           />

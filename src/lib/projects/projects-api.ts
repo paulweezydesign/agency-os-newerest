@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
@@ -59,11 +59,10 @@ const requireOperator = (session: AuthSession) => {
   }
 };
 
-const readCorrelationId = (headers?: Headers): string => {
-  const fromHeader = headers?.get("x-correlation-id")?.trim();
-  return fromHeader && fromHeader.length > 0 ? fromHeader : randomUUID();
-};
-
+/**
+ * Creates a Project under a Client. The service writes its `projects.create`
+ * audit entry, and undoes the save when that entry cannot be written (503).
+ */
 export const handleCreateProject = async ({
   session,
   service,

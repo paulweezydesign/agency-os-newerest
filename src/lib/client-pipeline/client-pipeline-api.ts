@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import {
   appendWriteEntry,
   AuditEntryNotWrittenError,
@@ -30,11 +30,6 @@ const toAuthError = (
       return _exhaustive;
     }
   }
-};
-
-const readCorrelationId = (headers?: Headers): string => {
-  const fromHeader = headers?.get("x-correlation-id")?.trim();
-  return fromHeader && fromHeader.length > 0 ? fromHeader : randomUUID();
 };
 
 /**

@@ -108,6 +108,23 @@ export const registerAgentActionLogPageContract = (
     expect(none).toEqual({ entries: [], older: null });
   });
 
+  it("matches a correlation id as plain text, whatever characters it holds", async () => {
+    const logs = createRepository();
+    const tenantId = newTenant();
+    await appendAll(logs, tenantId, ["dot"], "corr.1");
+    await appendAll(logs, tenantId, ["plain"], "corrX1");
+
+    const exact = await logs.listPage({ tenantId, limit: 10, correlationId: "corr.1" });
+    const pattern = await logs.listPage({ tenantId, limit: 10, correlationId: ".*" });
+    const anchored = await logs.listPage({ tenantId, limit: 10, correlationId: "^corr" });
+    const long = await logs.listPage({ tenantId, limit: 10, correlationId: "c".repeat(20_000) });
+
+    expect(tools(exact.entries)).toEqual(["dot"]);
+    expect(pattern.entries).toEqual([]);
+    expect(anchored.entries).toEqual([]);
+    expect(long.entries).toEqual([]);
+  });
+
   it("returns none of another tenant's entries for a cursor taken from that tenant", async () => {
     const logs = createRepository();
     const tenantId = newTenant();

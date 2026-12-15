@@ -24,3 +24,8 @@ For case 2 alone: write a `clientPipeline.run` entry with status `error` in the 
 - Case 2: in `src/lib/client-pipeline/lead-intake.integration.test.ts`, make the pipeline service fail after its first stage write and assert what the log holds.
 
 **Not in this ticket.** Two spends recorded at once (ticket 09). The Deposit credit from Stripe's webhook (ticket 08). An entry that names the person rather than the role.
+
+## Comments
+
+- December 15, after the follow-up branch took in `main`: `main` had meanwhile written `clients.create` and `projects.create` entries in the API handlers, after the record and with no undo (pull request #44). The merge kept this ticket's design: the services write every Client and Project entry through `write-entry.ts`, and the handlers no longer append one of their own, so creating a Client or a Project leaves one entry, not two. The fault above stands as written. Lines moved: the pipeline now runs and then writes its entry at `src/lib/client-pipeline/client-pipeline-api.ts:64-88`, and the audit log page links to the Client and the Project at `src/app/dashboard/audit-log/audit-log-entry.tsx:32` and `:39`; the entry's heading is no longer a link.
+
