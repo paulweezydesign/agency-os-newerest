@@ -106,7 +106,7 @@ Use the production address. A private browser window makes "signed out" certain.
 9. Open **Audit log** from the dashboard. What you just did is at the top, newest first, each with its time in UTC. The "Action" line under each entry reads, from the top: `policyGates.deny`, `clientPipeline.run`, `policyGates.request`, `tasks.update`, `tasks.create`, `projects.create` and `clients.create`. The headings say the same in words where they can, for example "Client created" with the Client's name. The refused approval left no `policyGates.approve` entry.
 10. Switch the theme and reload. The choice is kept.
 11. Sign out. `/dashboard` sends you to sign-in again.
-12. Ask someone whose GitHub account is not on the allowlist to try to sign in, or use a second account of your own. GitHub sends them back to a page that says "Access Denied", and they get no further.
+12. Ask someone whose GitHub account is not on the allowlist to try to sign in, or use a second account of your own. GitHub sends them back to AgencyOS's own sign-in page (the address ends in `/signin?error=AccessDenied`). It shows the alert "Sign-in was not completed or this GitHub account is not authorized." above the "Continue with GitHub" button, and they get no further.
 13. In Vercel, open **Logs** for Production and filter by level Error. Nothing is there from these steps ([Hosted logs](runbooks.md#hosted-logs)).
 
 ## Before each later release
@@ -166,7 +166,7 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 ## Later work
 
 - Ticket 35 (recognise a tracker's echo by version), one combined review of tickets 30 to 33, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
-- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. Two belong before a service is switched on: ticket 10 before the AI model key is set, and ticket 08 before Stripe.
+- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. One belongs before a service is switched on: ticket 08 before Stripe. Ticket 10, which had to land before the AI model key is set, is resolved.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
 - Form errors that name the field.

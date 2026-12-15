@@ -26,7 +26,7 @@ The admin allowlist takes precedence if an account appears in both. Never add ar
 2. Put the OAuth App client ID and secret in a local untracked `.env.local`. Set `AUTH_URL=http://localhost:3000`, `AUTH_SECRET` to a random secret of at least 32 characters, and `AGENCYOS_GITHUB_ADMIN_IDS` to **your own numeric GitHub account ID**. Leave `AGENCYOS_ENABLE_DEMO_AUTH=false`.
 3. Start the app locally, open `http://localhost:3000/signin`, sign in as the allowlisted GitHub user, and verify the operator dashboard is available.
 4. Sign out and verify unauthorized users cannot access operator routes. Remove your ID from the allowlist, restart, and verify the prior session no longer authorizes API calls.
-5. Test that normal GitHub OAuth users not on the allowlist are denied. Keep the development OAuth credentials isolated from production and never commit them.
+5. Test that normal GitHub OAuth users not on the allowlist are denied: they land back on `/signin` with the alert "Sign-in was not completed or this GitHub account is not authorized." Keep the development OAuth credentials isolated from production and never commit them.
 
 **Reverse proxy:** When deploying behind a trusted reverse proxy, Auth.js supports `AUTH_TRUST_HOST=true`; enable it only after configuring the proxy to sanitize forwarded host/protocol headers. Auth.js can infer this automatically on supported hosting providers. The app does not override this framework detection.
 
@@ -70,7 +70,8 @@ With GitHub as the only provider, Auth.js serves these paths under `/api/auth` (
 | `callback/github` | GET | GitHub's one-time `code`, the PKCE cookie | Exchanges the code with GitHub, then applies the allowlist. |
 | `signout` | GET | nothing | Shows Auth.js's confirmation page. |
 | `signout` | POST | CSRF token | Clears the session cookie. |
-| `error`, `verify-request` | GET | nothing | Show Auth.js's built-in pages. |
+| `error` | GET | nothing | Redirects to `/signin?error=…`. |
+| `verify-request` | GET | nothing | Shows Auth.js's built-in page. |
 | `webauthn-options` | GET | nothing | Fails: no WebAuthn provider is registered. |
 
 None of them takes a password or any other secret a person chooses, so there is nothing to guess and nothing for a sign-in rate limiter to protect. The password is entered at GitHub, not here. The values these paths do take are the session cookie (encrypted with `AUTH_SECRET`), the CSRF token (not a credential), and GitHub's one-time code, which is useless without the PKCE cookie this server gave the same browser. Without that cookie the callback stops before it asks GitHub anything.
@@ -79,13 +80,15 @@ No limiter was added. This answer depends on `AUTH_SECRET` being long and random
 
 Tests: `src/auth.access.test.ts` ("offers GitHub as the only way to sign in", "does not start without the CSRF token, and asks GitHub nothing without the PKCE cookie", "cannot be rewritten through the session update endpoint").
 
+`src/auth.ts` sets `pages.error` to `/signin` (`src/auth.ts:58`), so a sign-in that Auth.js stops with an error ends on AgencyOS's own sign-in page with `?error=<code>`: an account that is not on the allowlist (`AccessDenied`), and a GitHub callback without its PKCE cookie, for example after more than 15 minutes at GitHub or in another browser (`Configuration`). Errors of the sign-in kind, such as a missing CSRF token (`MissingCSRF`), already went there through `pages.signIn`. The page shows one message for every code, "Sign-in was not completed or this GitHub account is not authorized.", so it does not tell an outsider which accounts exist. Tests: `src/auth.access.test.ts` ("issues no session to a GitHub account that is not on the allowlist", "does not start without the CSRF token, and asks GitHub nothing without the PKCE cookie"), `src/app/signin/sign-in-page.access.test.ts` ("says the same thing for every failed sign-in").
+
 ## Removing an account
 
 The allowlist is read from the environment on every request:
 
 - **Pages** under `/dashboard` and `/portal`: the page guard redirects to `/signin` (`src/middleware.ts:20`), and each page checks again when it renders.
 - **API routes**: `auth()` runs the session callback (`src/auth.ts:87`). A removed account has no identity, so the route answers 401.
-- **Server Actions**: the same `auth()` call inside the action. The handler answers `Unauthorized` and the action writes nothing.
+- **Server Actions**: the same `auth()` call inside the action. The action answers `Unauthorized` before it opens storage, and writes nothing.
 
 In each case the next request after the environment changes is refused. Roles work the same way: moving an ID from one list to the other changes the role on the next request.
 
@@ -170,20 +173,20 @@ Tests: `src/app/api/session-route-access.test.ts` (24 route files), `src/app/api
 
 ### Server Actions
 
-A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and hands the session to the same handler its API route uses. The handler refuses anyone who is not an operator before it calls the service.
+A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and then checks the session with `getApiSessionAccessError` (`src/lib/auth/api-session-access.ts`), the same check the API routes make, before it opens its service. A caller who is not an operator gets `Unauthorized` or `Forbidden`, and the server opens no database connection. The action then hands the session to the same handler its API route uses, and the handler checks again. Line numbers were last checked on December 15, 2026.
 
-| File under `src/app/dashboard/` | Action | Who | Checked at | Tenant scope |
-| --- | --- | --- | --- | --- |
-| `clients/actions.ts` | `createClientAction` | Operator | `src/lib/clients/clients-api.ts:48` | `clients-api.ts:65` |
-| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `src/lib/projects/projects-api.ts:77` | `projects-api.ts:85` |
-| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
-| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
-| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `src/lib/tasks/tasks-api.ts:69` | `tasks-api.ts:77` |
-| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `tasks-api.ts:126` | `tasks-api.ts:134` |
-| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `src/lib/projects/projects-api.ts:157` | `projects-api.ts:165` |
-| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `projects-api.ts:224` | `projects-api.ts:232` |
-| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `src/lib/project-artifacts/artifacts-api.ts:97` | `artifacts-api.ts:107` |
-| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `artifacts-api.ts:155` | `artifacts-api.ts:163` |
+| File under `src/app/dashboard/` | Action | Who | Checked first at (action) | Checked again at (handler) | Tenant scope |
+| --- | --- | --- | --- | --- | --- |
+| `clients/actions.ts` | `createClientAction` | Operator | `actions.ts:21` | `src/lib/clients/clients-api.ts:48` | `clients-api.ts:65` |
+| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:22` | `src/lib/projects/projects-api.ts:77` | `projects-api.ts:85` |
+| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:30` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
+| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:72` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
+| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:56` | `src/lib/tasks/tasks-api.ts:69` | `tasks-api.ts:77` |
+| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:91` | `tasks-api.ts:126` | `tasks-api.ts:134` |
+| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:114` | `src/lib/projects/projects-api.ts:157` | `projects-api.ts:165` |
+| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:145` | `projects-api.ts:224` | `projects-api.ts:232` |
+| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:194` | `src/lib/project-artifacts/artifacts-api.ts:97` | `artifacts-api.ts:107` |
+| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:225` | `artifacts-api.ts:155` | `artifacts-api.ts:163` |
 
 Three more actions are written inside pages. Each only calls Auth.js:
 
@@ -193,9 +196,9 @@ Three more actions are written inside pages. Each only calls Auth.js:
 | `src/app/(portal)/layout.tsx` | Signs the caller out | Public, as above |
 | `src/app/signin/page.tsx` | Submits the local demo sign-in form | Public. On a production build the password provider does not exist, so the call ends at the sign-in page (read in `node_modules/next-auth/lib/actions.js`; the tests cannot load that file) |
 
-One difference from the API routes is worth knowing. An API route checks access first and only then opens storage. A Server Action opens its service first and the handler checks access next. A refused caller therefore reads and writes nothing, but can make the server open a database connection.
+Server Actions check access in the same order as the API routes: first the session, then storage. A refused caller reads and writes nothing, and cannot make the server open a database connection. `requestClientEmailGateAction` checks the caller before it checks the email, so a refused caller learns nothing about why an email would be refused.
 
-Test: `src/app/dashboard/server-actions.access.test.ts` runs all ten actions as an anonymous caller, a session with no tenant, a Client and an unknown role, and checks that no service method is called. It then runs each as an admin and as an agent operator and checks that the service receives the session's tenant, not the one in the form. For the four actions whose service writes an audit entry (create Client, create Project, record spend, bind GitHub repo), it also checks that the service is told the caller's role and a correlation id, and that the action itself appends nothing to the audit log, so a write cannot leave two entries.
+Test: `src/app/dashboard/server-actions.access.test.ts` runs all ten actions as an anonymous caller, a session with no tenant, a Client and an unknown role. For each it checks that no service getter is called (so no storage is opened), that no service method, audit append, `revalidatePath` or `redirect` is called, and that the action returns exactly `{ error: "Unauthorized" }` or `{ error: "Forbidden" }` (`updateTaskStatusAction` returns nothing). It also sends `requestClientEmailGateAction` an email that could never be sent and checks that a refused caller still gets the refusal. It then runs each as an admin and as an agent operator and checks that the service receives the session's tenant, not the one in the form. For the four actions whose service writes an audit entry (create Client, create Project, record spend, bind GitHub repo), it also checks that the service is told the caller's role and a correlation id, and that the action itself appends nothing to the audit log, so a write cannot leave two entries.
 
 ### Pages
 
