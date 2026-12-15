@@ -7,6 +7,8 @@ export type AgentActionLogRepository = {
     tenantId: string,
     correlationId: string,
   ) => Promise<AgentActionLog[]>;
+  /** The tenant's most recent entries, newest first. */
+  listByTenant: (tenantId: string, limit: number) => Promise<AgentActionLog[]>;
 };
 
 export const createInMemoryAgentActionLogRepository =
@@ -28,5 +30,10 @@ export const createInMemoryAgentActionLogRepository =
           (log) =>
             log.tenantId === tenantId && log.correlationId === correlationId,
         ),
+      listByTenant: async (tenantId, limit) =>
+        logs
+          .filter((log) => log.tenantId === tenantId)
+          .reverse()
+          .slice(0, limit),
     };
   };

@@ -57,4 +57,13 @@ export const createMongooseAgentActionLogRepository =
         .exec();
       return docs.map(toLog);
     },
+    listByTenant: async (tenantId, limit) => {
+      const model = getAgentActionLogModel();
+      const docs = await model
+        .find({ tenantId })
+        .sort({ timestamp: -1, _id: -1 })
+        .limit(limit)
+        .exec();
+      return docs.map(toLog);
+    },
   });

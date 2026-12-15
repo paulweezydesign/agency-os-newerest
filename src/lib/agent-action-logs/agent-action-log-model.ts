@@ -18,6 +18,7 @@ const agentActionLogSchema = new Schema(
 );
 
 agentActionLogSchema.index({ tenantId: 1, correlationId: 1 });
+agentActionLogSchema.index({ tenantId: 1, timestamp: -1 });
 
 export type AgentActionLogDocument = InferSchemaType<
   typeof agentActionLogSchema

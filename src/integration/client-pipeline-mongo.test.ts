@@ -71,7 +71,7 @@ describe.skipIf(!uri || Boolean(restartFixture))("MongoDB lead workflow acceptan
   );
 
   it("persists authenticated intake, scoring, workflow and approval in a fresh Node process", async () => {
-    const created = await handleCreateClient({ session, service: clients(),
+    const created = await handleCreateClient({ session, service: clients(), actionLogs: logs(),
       body: { name: "Example Test Agency", contactEmail: "persist@example.test" } });
     if (created.status !== 201) throw new Error("Intake failed");
     const input = { tenantId, operatorId: session.user.id, clientId: created.body.id,

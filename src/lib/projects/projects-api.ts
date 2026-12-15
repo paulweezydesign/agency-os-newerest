@@ -1,4 +1,6 @@
 import { ZodError } from "zod";
+import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import {
@@ -57,14 +59,23 @@ const requireOperator = (session: AuthSession) => {
   }
 };
 
+/**
+ * Creates a Project under a Client and writes a `projects.create` audit entry
+ * for it. The entry is written after the save, as Task audits are, so a failed
+ * save leaves none.
+ */
 export const handleCreateProject = async ({
   session,
   service,
+  actionLogs,
   clientId,
   body,
+  headers,
 }: HandlerDeps & {
+  actionLogs: Pick<AgentActionLogRepository, "append">;
   clientId: string;
   body: unknown;
+  headers?: Headers;
 }): Promise<ApiResult<Project>> => {
   const access = requireOperator(session);
   if (!access.ok) {
@@ -77,6 +88,17 @@ export const handleCreateProject = async ({
       tenantId: access.context.tenantId,
       clientId,
       ...parsed,
+    });
+
+    await actionLogs.append({
+      tenantId: access.context.tenantId,
+      agentName: access.context.role,
+      toolName: "projects.create",
+      input: { clientId, ...parsed },
+      output: created,
+      status: "success",
+      correlationId: readCorrelationId(headers),
+      projectId: created.id,
     });
 
     return { status: 201, body: created };
