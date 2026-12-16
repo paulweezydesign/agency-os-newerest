@@ -1,6 +1,5 @@
 import { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
-import { noopLogger } from "@mastra/core/logger";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
 import {
@@ -14,6 +13,7 @@ import {
   type ResearchToolDeps,
 } from "../tools/search-tools";
 import { createTeammateTools } from "../tools/teammate-tools";
+import { withoutMastraLogger } from "./without-mastra-logger";
 
 export type TeammateAgentDeps = {
   actionLogs: AgentActionLogRepository;
@@ -102,18 +102,13 @@ export const createTeammateAgent = (
         }
       : baseTools;
 
-  const agent = new Agent({
+  return withoutMastraLogger(new Agent({
     id: role,
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role),
     model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools,
-  });
-  // Provider failures can contain request data; reportChatFailure logs the
-  // error's class only. As a primitive the logger also reaches Mastra's model
-  // wrapper, which logs a broken response stream with a logger of its own.
-  agent.__registerPrimitives({ logger: noopLogger });
-  return agent;
+  }));
 };
 
 export type TeammateAgent = ReturnType<typeof createTeammateAgent>;
@@ -144,7 +139,7 @@ Operate through tools only:
 
 Prefer short, actionable replies.`;
 
-  const agent = new Agent({
+  return withoutMastraLogger(new Agent({
     id: options.id,
     name: options.specialization,
     instructions,
@@ -153,12 +148,7 @@ Prefer short, actionable replies.`;
       actionLogs: deps.actionLogs,
       agentName: options.id,
     }),
-  });
-  // Provider failures can contain request data; reportChatFailure logs the
-  // error's class only. As a primitive the logger also reaches Mastra's model
-  // wrapper, which logs a broken response stream with a logger of its own.
-  agent.__registerPrimitives({ logger: noopLogger });
-  return agent;
+  }));
 };
 
 export type SpawnedTeammateAgent = ReturnType<typeof createSpawnedTeammateAgent>;
