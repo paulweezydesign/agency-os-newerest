@@ -9,6 +9,7 @@ vi.mock("./projects/[projectId]/actions", () => ({
   createTaskAction: vi.fn(),
   createArtifactAction: vi.fn(),
   recordProjectSpendAction: vi.fn(),
+  requestDepositAction: vi.fn(),
   bindGithubRepoAction: vi.fn(),
 }));
 vi.mock("./policy-gates/actions", () => ({ requestClientEmailGateAction: vi.fn() }));
@@ -25,6 +26,7 @@ const { CreateProjectForm } = await import("./clients/[clientId]/create-project-
 const { CreateTaskForm } = await import("./projects/[projectId]/create-task-form");
 const { CreateArtifactForm } = await import("./projects/[projectId]/create-artifact-form");
 const { RecordSpendForm } = await import("./projects/[projectId]/record-spend-form");
+const { RequestDepositForm } = await import("./projects/[projectId]/request-deposit-form");
 const { BindGithubForm } = await import("./projects/[projectId]/bind-github-form");
 const { RequestClientEmailForm } = await import("./policy-gates/request-client-email-form");
 
@@ -104,6 +106,7 @@ describe("a form whose save failed keeps what was typed and shows the error", ()
 describe("the Record spend and Bind GitHub fields keep the text and blame it only when it was refused", () => {
   it.each([
     { form: RecordSpendForm, field: "amount", typed: "-5" },
+    { form: RequestDepositForm, field: "amount", typed: "-5" },
     { form: BindGithubForm, field: "githubRepo", typed: "not a repo" },
   ])("$field", ({ form, field, typed }) => {
     const input = (html: string) => html.match(new RegExp(`<input[^>]*name="${field}"[^>]*>`))![0];
