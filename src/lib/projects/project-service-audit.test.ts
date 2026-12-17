@@ -175,6 +175,10 @@ describe("ProjectService.recordSpend audit entry", () => {
     const project = await world.projects.create({
       tenantId: TENANT, clientId: world.client.id, ...website,
     });
+    // Spend already recorded, so an undo that took back the whole total would show.
+    await world.projects.recordSpend({
+      tenantId: TENANT, projectId: project.id, amount: 50,
+    });
     world.append.mockRejectedValueOnce(new Error("log store down"));
     quietConsole();
 
@@ -182,14 +186,45 @@ describe("ProjectService.recordSpend audit entry", () => {
       tenantId: TENANT, projectId: project.id, amount: 900, ...operator,
     })).rejects.toBeInstanceOf(AuditEntryNotWrittenError);
 
-    expect((await world.projects.get(TENANT, project.id))?.spend).toBe(0);
+    expect((await world.projects.get(TENANT, project.id))?.spend).toBe(50);
     expect(await world.projects.listBudgetAlerts(TENANT, project.id)).toEqual([]);
 
     const retried = await world.projects.recordSpend({
       tenantId: TENANT, projectId: project.id, amount: 900, ...operator,
     });
-    expect(retried.project.spend).toBe(900);
+    expect(retried.project.spend).toBe(950);
     expect(retried.alerts.map((alert) => alert.threshold)).toEqual([80]);
+  });
+  it("takes back only its own amount when another spend landed before its entry failed", async () => {
+    const world = await createWorld();
+    const project = await world.projects.create({
+      tenantId: TENANT, clientId: world.client.id, ...website,
+    });
+    let failFirstEntry: (error: Error) => void = () => undefined;
+    world.append.mockImplementationOnce(
+      () => new Promise((_, reject) => { failFirstEntry = reject; }),
+    );
+    quietConsole();
+
+    const first = world.projects.recordSpend({
+      tenantId: TENANT, projectId: project.id, amount: 100, ...operator,
+    });
+    await vi.waitFor(() => expect(world.append).toHaveBeenCalledTimes(1));
+    await world.projects.recordSpend({
+      tenantId: TENANT, projectId: project.id, amount: 50, ...operator,
+    });
+    failFirstEntry(new Error("log store down"));
+
+    await expect(first).rejects.toMatchObject({
+      name: "AuditEntryNotWrittenError", undone: true,
+    });
+    expect((await world.projects.get(TENANT, project.id))?.spend).toBe(50);
+    expect(await entries(world)).toEqual([
+      expect.objectContaining({
+        input: { projectId: project.id, amount: 50 },
+        output: expect.objectContaining({ id: project.id, spend: 150 }),
+      }),
+    ]);
   });
 });
 

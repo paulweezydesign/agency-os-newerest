@@ -89,6 +89,45 @@ export type LinearAssigneeMatch = {
 };
 
 /**
+ * A change Linear reported for an issue, as its webhook writes it to the
+ * Task linked to that issue (updateByTenantAndId, holdTrackerStatus).
+ */
+export type LinearReport = {
+  /** The issue that reported. */
+  record: string;
+  /** The issue's updatedAt the report carries; null when it carries none AgencyOS can read. */
+  version: Date | null;
+  /**
+   * The report waits for a push of the Task to Linear under way, whose own
+   * report it may be. False when no push could keep a version that decides
+   * it: it carries none, or the Task's assignee matches no single Linear user.
+   */
+  waitsForPush: boolean;
+  /** When the report is written, for the age of a push's claim. */
+  now: Date;
+};
+
+/** How the Task stands for a Linear report about to be written: see getLinearReportState. */
+export type LinearReportState = {
+  /** The Linear issue the Task is linked to, null for none. */
+  record: string | null;
+  /** A push of the Task to Linear holds a claim younger than TRACKER_LINK_CLAIM_TTL_MS. */
+  pushLive: boolean;
+  /**
+   * The issue's updatedAt from Linear's answer to the newest push it carried
+   * out whose answer showed the issue holding the Task's assignee and status
+   * as pushed. Stored with the Task but never part of it. Null when none is
+   * stored.
+   */
+  seenAt: Date | null;
+  /**
+   * The Task's assignee is a name the last push to Linear found no single
+   * Linear user for (its saved match), so a push of it keeps no version.
+   */
+  assigneeUnmatched: boolean;
+};
+
+/**
  * How long a claim to push a Task to a tracker holds. While a push whose
  * process stopped still holds one, the Task's later pushes to that tracker
  * give way to it; the first after this takes the claim over.
@@ -119,13 +158,27 @@ export type TaskRepository = {
    * that write (ClaimedTrackerPush); one that sets the status the Task
    * already has moves no revision. It keeps no revision for any tracker, not
    * even one whose report it applies, so the next push to each tracker sends
-   * a changed status.
+   * a changed status. With `linearReport`, the write is made only while the
+   * Task is still linked to its issue, no push of the Task to Linear holds a
+   * claim younger than TRACKER_LINK_CLAIM_TTL_MS at its `now` (when it waits
+   * for one), and, when it carries a version, the version stored for Linear
+   * is absent or older; otherwise it answers null, as for a Task not found.
+   * It never writes a version.
    */
   updateByTenantAndId: (
     tenantId: string,
     id: string,
     patch: TaskUpdateRecord,
+    linearReport?: LinearReport,
   ) => Promise<Task | null>;
+  /**
+   * What Linear's webhook reads before it writes a report: the issue the Task
+   * is linked to, whether a push of the Task to Linear holds a claim younger
+   * than TRACKER_LINK_CLAIM_TTL_MS at `now`, the version the last push saved,
+   * and whether the Task's assignee is one that push matched to no single
+   * Linear user. Null when the Task is not found.
+   */
+  getLinearReportState: (tenantId: string, id: string, now: Date) => Promise<LinearReportState | null>;
   /**
    * The Task's status as stored now, with its status revision (0 for a Task
    * stored without one) and the status revision kept for the tracker `field`
@@ -151,7 +204,10 @@ export type TaskRepository = {
    * the tracker was read), or the Task is not found. A push to that tracker
    * that sent an older status and finishes after the hold keeps its own
    * revision in place of the held one, so the push after it sends the
-   * status.
+   * status. Linear's webhook passes `linearReport`: the hold is then made
+   * only while no push of the Task to Linear holds a live claim at its `now`
+   * (when it waits for one) and, when it carries a version, the version
+   * stored for Linear is absent or older.
    */
   holdTrackerStatus: (
     tenantId: string,
@@ -159,6 +215,7 @@ export type TaskRepository = {
     field: TrackerLinkField,
     record: string,
     seen: TaskStatusRevision,
+    linearReport?: Omit<LinearReport, "record">,
   ) => Promise<boolean>;
   /**
    * Claims the right to push the Task to one tracker, so one push at a time
@@ -193,7 +250,10 @@ export type TaskRepository = {
    * match is left as it is. A push that sent the status its claim answered,
    * and that the tracker carried out, passes that `statusRevision` to keep for
    * this tracker in the same write; without it the kept revision is left as it
-   * is. Nothing is saved when the token no longer holds.
+   * is. A push to Linear passes `linearSeenAt`, the issue's updatedAt from
+   * Linear's answer, to save in the same write when it is later than the one
+   * stored; without it the stored version is left as it is. Nothing is saved
+   * when the token no longer holds.
    */
   finishTrackerPush: (
     tenantId: string,
@@ -202,12 +262,15 @@ export type TaskRepository = {
     token: string,
     linearAssignee?: LinearAssigneeMatch | null,
     statusRevision?: number,
+    linearSeenAt?: Date,
   ) => Promise<FinishedTrackerPush | null>;
   /**
    * Saves the link and drops the claim, its mark included, while the claim
    * `token` still holds. Returns the Task as stored then, with every save
    * made in the meantime. `linearAssignee` and `statusRevision` are saved in
-   * the same write, as for finishTrackerPush.
+   * the same write, as for finishTrackerPush. A link to a new Linear issue
+   * saves `linearSeenAt` in place of the stored version, or forgets that one
+   * when it is not given: a version belongs to the issue it was read from.
    */
   completeTrackerLink: (
     tenantId: string,
@@ -217,6 +280,7 @@ export type TaskRepository = {
     link: string,
     linearAssignee?: LinearAssigneeMatch | null,
     statusRevision?: number,
+    linearSeenAt?: Date,
   ) => Promise<Task | null>;
   /**
    * The match the last push to Linear saved for the Task. Null when none is
@@ -236,10 +300,11 @@ const liveClaim = (claim: StoredClaim | undefined, now: Date): StoredClaim | und
 export const createInMemoryTaskRepository = (): TaskRepository => {
   const tasks: Task[] = [];
   const claims = new Map<string, StoredClaim>();
-  // Kept apart from the Tasks, so no Task ever carries a match or a revision.
+  // Kept apart from the Tasks, so no Task ever carries a match, a revision or a version.
   const linearAssignees = new Map<string, LinearAssigneeMatch>();
   const statusRevisions = new Map<string, number>();
   const mirroredStatusRevisions = new Map<string, number>();
+  const linearSeenAts = new Map<string, Date>();
   const claimKey = (id: string, field: TrackerLinkField) => `${id}:${field}`;
   const find = (tenantId: string, id: string) =>
     tasks.findIndex((task) => task.tenantId === tenantId && task.id === id);
@@ -249,6 +314,17 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
   };
   const saveStatusRevision = (id: string, field: TrackerLinkField, revision: number | undefined) => {
     if (revision !== undefined) mirroredStatusRevisions.set(claimKey(id, field), revision);
+  };
+  /**
+   * A Linear report may be written: no push to Linear is under way at `now`,
+   * when it waits for one, and its version is newer.
+   */
+  const linearReportFits = (id: string, { version, waitsForPush, now }: Omit<LinearReport, "record">) => {
+    const seenAt = linearSeenAts.get(id);
+    return (
+      (!waitsForPush || liveClaim(claims.get(claimKey(id, "linearIssueId")), now) === undefined) &&
+      (version === null || seenAt === undefined || seenAt.getTime() < version.getTime())
+    );
   };
   const claimed = (task: Task, field: TrackerLinkField): ClaimedTrackerPush => {
     const statusRevision = statusRevisions.get(task.id) ?? 0;
@@ -289,13 +365,19 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
       tasks.find((task) => task.mondayItemId === mondayItemId) ?? null,
     getByLinearIssueId: async (linearIssueId) =>
       tasks.find((task) => task.linearIssueId === linearIssueId) ?? null,
-    updateByTenantAndId: async (tenantId, id, patch) => {
+    updateByTenantAndId: async (tenantId, id, patch, linearReport) => {
       const index = find(tenantId, id);
       if (index < 0) {
         return null;
       }
 
       const current = tasks[index]!;
+      if (
+        linearReport !== undefined &&
+        (current.linearIssueId !== linearReport.record || !linearReportFits(id, linearReport))
+      ) {
+        return null;
+      }
       if (patch.status !== undefined && patch.status !== current.status) {
         statusRevisions.set(id, (statusRevisions.get(id) ?? 0) + 1);
       }
@@ -317,13 +399,26 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
           }
         : null;
     },
-    holdTrackerStatus: async (tenantId, id, field, record, seen) => {
+    getLinearReportState: async (tenantId, id, now) => {
+      const task = tasks[find(tenantId, id)];
+      if (!task) return null;
+      const seenAt = linearSeenAts.get(id);
+      const match = linearAssignees.get(id);
+      return {
+        record: task.linearIssueId,
+        pushLive: liveClaim(claims.get(claimKey(id, "linearIssueId")), now) !== undefined,
+        seenAt: seenAt === undefined ? null : new Date(seenAt),
+        assigneeUnmatched: match !== undefined && match.userId === null && match.name === task.assignee,
+      };
+    },
+    holdTrackerStatus: async (tenantId, id, field, record, seen, linearReport) => {
       const task = tasks[find(tenantId, id)];
       if (
         task?.[field] !== record ||
         task.status !== seen.status ||
         (statusRevisions.get(id) ?? 0) !== seen.statusRevision ||
-        (mirroredStatusRevisions.get(claimKey(id, field)) ?? null) !== seen.keptRevision
+        (mirroredStatusRevisions.get(claimKey(id, field)) ?? null) !== seen.keptRevision ||
+        (linearReport !== undefined && !linearReportFits(id, linearReport))
       ) {
         return false;
       }
@@ -344,7 +439,7 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
       claims.set(key, { ...claim, pending: true });
       return claim.at;
     },
-    finishTrackerPush: async (tenantId, id, field, token, linearAssignee, statusRevision) => {
+    finishTrackerPush: async (tenantId, id, field, token, linearAssignee, statusRevision, linearSeenAt) => {
       const index = find(tenantId, id);
       const key = claimKey(id, field);
       const claim = claims.get(key);
@@ -352,15 +447,23 @@ export const createInMemoryTaskRepository = (): TaskRepository => {
       claims.delete(key);
       saveLinearAssignee(id, linearAssignee);
       saveStatusRevision(id, field, statusRevision);
+      const kept = linearSeenAts.get(id);
+      if (field === "linearIssueId" && linearSeenAt !== undefined && (kept === undefined || kept.getTime() < linearSeenAt.getTime())) {
+        linearSeenAts.set(id, new Date(linearSeenAt));
+      }
       return { task: tasks[index]!, pending: claim.pending };
     },
-    completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee, statusRevision) => {
+    completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee, statusRevision, linearSeenAt) => {
       const index = find(tenantId, id);
       const key = claimKey(id, field);
       if (index < 0 || claims.get(key)?.token !== token) return null;
       claims.delete(key);
       saveLinearAssignee(id, linearAssignee);
       saveStatusRevision(id, field, statusRevision);
+      if (field === "linearIssueId") {
+        if (linearSeenAt === undefined) linearSeenAts.delete(id);
+        else linearSeenAts.set(id, new Date(linearSeenAt));
+      }
       const updated: Task = {
         ...tasks[index]!,
         [field]: link,

@@ -24,10 +24,15 @@ export type ProjectRepository = {
     tenantId: string,
     id: string,
   ) => Promise<Project | null>;
-  updateSpendByTenantAndId: (
+  /**
+   * Adds `amount` (negative to take it back) to the spend in one atomic update
+   * and returns the Project after the change. Null when the Project is not in
+   * the Tenant.
+   */
+  addSpendByTenantAndId: (
     tenantId: string,
     id: string,
-    spend: number,
+    amount: number,
   ) => Promise<Project | null>;
   updateGithubRepoByTenantAndId: (
     tenantId: string,
@@ -74,7 +79,7 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
       projects.find(
         (project) => project.tenantId === tenantId && project.id === id,
       ) ?? null,
-    updateSpendByTenantAndId: async (tenantId, id, spend) => {
+    addSpendByTenantAndId: async (tenantId, id, amount) => {
       const project = projects.find(
         (entry) => entry.tenantId === tenantId && entry.id === id,
       );
@@ -83,8 +88,9 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
         return null;
       }
 
-      project.spend = spend;
-      return project;
+      project.spend += amount;
+      // A copy, as MongoDB returns, so the audit entry keeps this change's total.
+      return { ...project };
     },
     updateGithubRepoByTenantAndId: async (tenantId, id, githubRepo) => {
       const project = projects.find(

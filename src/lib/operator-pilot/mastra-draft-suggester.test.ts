@@ -1,8 +1,9 @@
+import { noopLogger } from "@mastra/core/logger";
 import { describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ generate: vi.fn(), configs: [] as Record<string, unknown>[] }));
+const mocks = vi.hoisted(() => ({ generate: vi.fn(), registerPrimitives: vi.fn(), configs: [] as Record<string, unknown>[] }));
 vi.mock("@mastra/core/agent", () => ({ Agent: class {
   generate = mocks.generate;
-  __setLogger() {}
+  __registerPrimitives = mocks.registerPrimitives;
   constructor(config: Record<string, unknown>) { mocks.configs.push(config); }
 } }));
 import { createMastraDraftSuggester } from "./mastra-draft-suggester";
@@ -28,6 +29,13 @@ describe("bounded Nurture teammate", () => {
       modelSettings: { maxOutputTokens: 1500, maxRetries: 0 }, providerOptions: { openai: { store: false } },
       structuredOutput: expect.objectContaining({ errorStrategy: "strict" }),
     }));
+  });
+
+  it("gives the agent Mastra's no-op logger as a primitive, which also reaches the model wrapper", async () => {
+    mocks.registerPrimitives.mockClear();
+    mocks.generate.mockReset().mockResolvedValue({ finishReason: "stop", object: content });
+    await createMastraDraftSuggester("approved/model", "approved/model").suggest(input, new AbortController().signal);
+    expect(mocks.registerPrimitives).toHaveBeenCalledExactlyOnceWith({ logger: noopLogger });
   });
 
   it("gives the model the four named fields and nothing else from the caller's record", async () => {

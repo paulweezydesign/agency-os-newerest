@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "./budget-alert-repository";
-import { createInMemoryProjectRepository } from "./project-repository";
+import {
+  createInMemoryProjectRepository,
+  type ProjectRepository,
+} from "./project-repository";
 import { createProjectService } from "./project-service";
 
-const createServices = () => {
+const createServices = (
+  repository: ProjectRepository = createInMemoryProjectRepository(),
+) => {
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
-    createInMemoryProjectRepository(),
+    repository,
     clients,
     createInMemoryBudgetAlertRepository(),
   );
@@ -161,5 +166,28 @@ describe("recordProjectSpend", () => {
         amount: 100,
       }),
     ).rejects.toThrow(/project/i);
+  });
+
+  it("keeps both of two spends recorded at once and alerts on their sum", async () => {
+    const stored = createInMemoryProjectRepository();
+    // MongoDB reads hand back a copy, so two calls can both read the old spend.
+    const repository: ProjectRepository = {
+      ...stored,
+      getByTenantAndId: async (tenantId, id) => {
+        const project = await stored.getByTenantAndId(tenantId, id);
+        return project ? { ...project } : null;
+      },
+    };
+    const { clients, projects } = createServices(repository);
+    const project = await createProject(projects, clients, 160);
+
+    await Promise.all([
+      projects.recordSpend({ tenantId: "tenant-a", projectId: project.id, amount: 100 }),
+      projects.recordSpend({ tenantId: "tenant-a", projectId: project.id, amount: 50 }),
+    ]);
+
+    expect((await stored.getByTenantAndId("tenant-a", project.id))?.spend).toBe(150);
+    const alerts = await projects.listBudgetAlerts("tenant-a", project.id);
+    expect(alerts.map((alert) => alert.threshold)).toEqual([80]);
   });
 });

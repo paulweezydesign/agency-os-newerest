@@ -108,6 +108,17 @@ export class PolicyGateEffectFailedError extends Error {
 }
 
 /**
+ * A runner throws this when it stopped before contacting the provider, such
+ * as when a read after the claim failed. The gate is recorded failed.
+ */
+export class PolicyGateEffectNotStartedError extends Error {
+  constructor(readonly reason: string, cause: unknown) {
+    super(sentence(reason), { cause });
+    this.name = "PolicyGateEffectNotStartedError";
+  }
+}
+
+/**
  * A runner throws this when the provider acted but AgencyOS could not record
  * the result. The gate is left unknown and keeps the reference for
  * reconciliation; for a Checkout Session the reference says, when Stripe
@@ -140,8 +151,9 @@ export type PolicyGateEffectInput = {
 /**
  * Performs an approved effect. It may resolve to the provider's reference
  * (`{ provider, id, url? }`), which the gate stores as `effectReference`.
- * A failure whose integration outcome is `not_performed`, or an
- * InvalidPolicyGateEffectError, is recorded as `failed`; anything else as `unknown`.
+ * A failure whose integration outcome is `not_performed`, an
+ * InvalidPolicyGateEffectError or a PolicyGateEffectNotStartedError is
+ * recorded as `failed`; anything else as `unknown`.
  */
 export type PolicyGateEffectRunner = (input: PolicyGateEffectInput) => Promise<unknown>;
 
@@ -183,7 +195,9 @@ const UNCONFIRMED = "effect_completion_unconfirmed";
 
 const notPerformedReason = (error: unknown): string | null => {
   if (error instanceof PolicyGateEffectUnrecordedError) return null;
-  if (error instanceof InvalidPolicyGateEffectError) return error.reason;
+  if (error instanceof InvalidPolicyGateEffectError || error instanceof PolicyGateEffectNotStartedError) {
+    return error.reason;
+  }
   const integration = findIntegrationError(error);
   return integration?.outcome === "not_performed"
     ? sanitizeProviderText(integration.message)
@@ -242,13 +256,16 @@ type Approval = {
   decisionCorrelationId: string;
 };
 
+// Every caller has recorded the failure first, so a lost entry must not
+// replace the error the approval answers with.
 const logApprovalFailure = (
   { actionLogs, claimed, decidedBy, decisionCorrelationId }: Approval,
   output: Record<string, unknown>,
 ) =>
-  actionLogs.append({ tenantId: claimed.tenantId, agentName: decidedBy,
+  afterRecorded(claimed.id, "the policyGates.approve error entry", () => actionLogs.append({
+    tenantId: claimed.tenantId, agentName: decidedBy,
     toolName: "policyGates.approve", input: { gateId: claimed.id, decisionCorrelationId },
-    output, status: "error", correlationId: claimed.correlationId, projectId: claimed.projectId });
+    output, status: "error", correlationId: claimed.correlationId, projectId: claimed.projectId }));
 
 // Dry runs have a single atomic, recoverable DB effect.
 const completeDryRun = async (approval: Approval): Promise<PolicyGate> => {

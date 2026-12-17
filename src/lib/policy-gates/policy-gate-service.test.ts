@@ -6,6 +6,7 @@ import { createInMemoryPolicyGateRepository } from "./policy-gate-repository";
 import {
   createPolicyGateService,
   InvalidPolicyGateRequestError,
+  PolicyGateEffectNotStartedError,
   PolicyGateNotConnectedError,
 } from "./policy-gate-service";
 
@@ -15,6 +16,16 @@ const createService = () => {
   const runEffect = vi.fn(async () => ({ sent: true }));
   const service = createPolicyGateService(repository, actionLogs, runEffect);
   return { service, actionLogs, runEffect };
+};
+
+// Stores every log entry but the error entries, which fail as a driver's write can.
+const refusingErrorEntries = () => {
+  const actionLogs = createInMemoryAgentActionLogRepository();
+  const append = actionLogs.append.bind(actionLogs);
+  vi.spyOn(actionLogs, "append").mockImplementation((entry) => entry.status === "error"
+    ? Promise.reject(Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" }))
+    : append(entry));
+  return actionLogs;
 };
 
 describe("createPolicyGateService", () => {
@@ -80,6 +91,27 @@ describe("createPolicyGateService", () => {
     expect(first.effectRan).toBe(true);
     expect(complete).toHaveBeenCalledTimes(3);
     expect(runEffect).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed dry run recoverable when its error entry cannot be written", async () => {
+    const repository = createInMemoryPolicyGateRepository();
+    vi.spyOn(repository, "completeDryRun").mockRejectedValueOnce(new Error("DB write interrupted"));
+    const service = createPolicyGateService(repository, refusingErrorEntries(), vi.fn());
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gate = await service.request({ tenantId: "tenant-a", actionType: "client_email",
+      payload: { to: "lead@example.test" }, requestedBy: "operator",
+      correlationId: "recover", dryRun: true });
+    const decision = { tenantId: "tenant-a", gateId: gate.id,
+      decidedBy: "operator", correlationId: "recover" };
+
+    await expect(service.approve(decision)).rejects.toThrow("Dry-run effect requires explicit recovery");
+
+    expect(await repository.getByTenantAndId("tenant-a", gate.id)).toMatchObject({
+      status: "approved", effectRan: false, effectStatus: "failed" });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${gate.id} is recorded, but the policyGates.approve error entry failed: MongoNetworkError`);
+    expect((await service.recover(decision)).effectRan).toBe(true);
+    logged.mockRestore();
   });
 
   it("keeps a receipt when completion succeeds but its response is lost", async () => {
@@ -320,6 +352,19 @@ describe("createPolicyGateService", () => {
         status: "approved", effectRan: false, effectStatus: "failed", effectError: "Resend refused the sender" });
       await expect(service.approve(decide(gate.id))).rejects.toThrow(/already approved/);
       expect(runEffect).toHaveBeenCalledTimes(1);
+    });
+
+    it("records a runner that stopped before calling the provider as failed with its reason", async () => {
+      const runEffect = vi.fn(async () => {
+        throw new PolicyGateEffectNotStartedError("AgencyOS could not read the Project", new Error("Read failed"));
+      });
+      const { repository, service, request, decide } = liveSetup(runEffect);
+      const gate = await request();
+
+      await expect(service.approve(decide(gate.id))).rejects.toThrow(
+        "Nothing left AgencyOS. AgencyOS could not read the Project. The action can be requested again.");
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toMatchObject({
+        status: "approved", effectRan: false, effectStatus: "failed", effectError: "AgencyOS could not read the Project" });
     });
 
     it("records an ambiguous provider failure as unknown", async () => {

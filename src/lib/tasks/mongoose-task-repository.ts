@@ -3,6 +3,7 @@ import {
   TRACKER_LINK_CLAIM_TTL_MS,
   type ClaimedTrackerPush,
   type LinearAssigneeMatch,
+  type LinearReport,
   type TaskCreateRecord,
   type TaskRepository,
   type TaskUpdateRecord,
@@ -51,7 +52,35 @@ const STATUS_REVISION_PATHS: Record<TrackerLinkField, "mondayStatusRevision" | "
   linearIssueId: "linearStatusRevision",
 };
 
-type ClaimDrop = { $set?: Record<string, unknown>; $unset: Record<string, 1> };
+/**
+ * No push holds a claim to push the Task to `field`'s tracker younger than
+ * the claim lifetime at `now`. `null` also matches a missing claim.
+ */
+const noLiveClaim = (field: TrackerLinkField, now: Date) => {
+  const claim = CLAIM_PATHS[field];
+  return {
+    $or: [{ [claim]: null }, { [`${claim}.at`]: { $lte: new Date(now.getTime() - TRACKER_LINK_CLAIM_TTL_MS) } }],
+  };
+};
+
+/**
+ * What a Linear report's write adds to its filter, so the check and the
+ * write are one compare-and-set: no push to Linear is under way, when the
+ * report waits for one, and the report is newer than the version stored, or
+ * none is stored. `$and` takes "an array of one or more expressions", so a
+ * report with neither condition adds none.
+ * https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
+ * https://www.mongodb.com/docs/manual/reference/operator/query/and/
+ */
+const linearReportFilter = ({ version, waitsForPush, now }: Omit<LinearReport, "record">) => {
+  const conditions = [
+    ...(waitsForPush ? [noLiveClaim("linearIssueId", now)] : []),
+    ...(version === null ? [] : [{ $or: [{ linearSeenAt: null }, { linearSeenAt: { $lt: version } }] }]),
+  ];
+  return conditions.length === 0 ? {} : { $and: conditions };
+};
+
+type ClaimDrop = { $set?: Record<string, unknown>; $unset: Record<string, 1>; $max?: Record<string, Date> };
 
 /**
  * Adds the Linear assignee match to the update that drops a push's claim, so
@@ -76,6 +105,27 @@ const withStatusRevision = (
   statusRevision === undefined
     ? update
     : { ...update, $set: { ...update.$set, [STATUS_REVISION_PATHS[field]]: statusRevision } };
+
+/**
+ * Adds Linear's version to the update that drops a push's claim to Linear,
+ * so both land in one atomic write. A finish keeps the later of the stored
+ * version and this one: `$max` sets a missing field and compares dates.
+ * https://www.mongodb.com/docs/manual/reference/operator/update/max/
+ * A link replaces it, or forgets it when none is given, because a version
+ * belongs to the issue it was read from. A push to Monday.com leaves it alone.
+ */
+const withLinearSeenAt = (
+  update: ClaimDrop,
+  field: TrackerLinkField,
+  seenAt: Date | undefined,
+  write: "finish" | "link",
+): ClaimDrop => {
+  if (field !== "linearIssueId") return update;
+  if (write === "finish") return seenAt === undefined ? update : { ...update, $max: { linearSeenAt: seenAt } };
+  return seenAt === undefined
+    ? { ...update, $unset: { ...update.$unset, linearSeenAt: 1 } }
+    : { ...update, $set: { ...update.$set, linearSeenAt: seenAt } };
+};
 
 /**
  * The one write that applies a patch with a status, as an update pipeline:
@@ -148,18 +198,43 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await model.findOne({ linearIssueId }).exec();
     return doc ? toTask(doc) : null;
   },
-  updateByTenantAndId: async (tenantId, id, patch: TaskUpdateRecord) => {
+  updateByTenantAndId: async (tenantId, id, patch: TaskUpdateRecord, linearReport) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
+    const reported =
+      linearReport === undefined ? {} : { linearIssueId: linearReport.record, ...linearReportFilter(linearReport) };
     const doc = await getTaskModel()
       .findOneAndUpdate(
-        { _id: id, tenantId },
+        { _id: id, tenantId, ...reported },
         patch.status === undefined ? { $set: patch } : statusUpdate(patch, patch.status),
         { returnDocument: "after", updatePipeline: patch.status !== undefined },
       )
       .exec();
     return doc ? toTask(doc) : null;
+  },
+  getLinearReportState: async (tenantId, id, now) => {
+    if (!OBJECT_ID.test(id)) {
+      return null;
+    }
+    // https://mongoosejs.com/docs/tutorials/lean.html
+    const doc = await getTaskModel()
+      .findOne({ _id: id, tenantId })
+      .select({ linearIssueId: 1, linearLinkClaim: 1, linearSeenAt: 1, assignee: 1, linearAssignee: 1 })
+      .lean()
+      .exec();
+    if (!doc) return null;
+    // Live exactly when noLiveClaim does not match, so this read and a write agree.
+    const claim = doc.linearLinkClaim;
+    const lapsed = claim?.at instanceof Date && claim.at.getTime() <= now.getTime() - TRACKER_LINK_CLAIM_TTL_MS;
+    const match = doc.linearAssignee;
+    return {
+      record: doc.linearIssueId ?? null,
+      pushLive: claim != null && !lapsed,
+      seenAt: doc.linearSeenAt ?? null,
+      // A match missing its name is not known, as for getLinearAssigneeMatch.
+      assigneeUnmatched: typeof match?.name === "string" && match.userId === null && match.name === doc.assignee,
+    };
   },
   getStatusRevision: async (tenantId, id, field) => {
     if (!OBJECT_ID.test(id)) {
@@ -176,16 +251,17 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       ? { status: doc.status, statusRevision: doc.statusRevision ?? 0, keptRevision: doc[kept] ?? null }
       : null;
   },
-  holdTrackerStatus: async (tenantId, id, field, record, seen) => {
+  holdTrackerStatus: async (tenantId, id, field, record, seen, linearReport) => {
     if (!OBJECT_ID.test(id)) {
       return false;
     }
     const kept = STATUS_REVISION_PATHS[field];
     // One compare-and-set on the record that reported and the status,
-    // revision and kept revision the handler read; `null` also matches a
-    // missing field, so a Task stored without a revision reads as 0 and one
-    // with nothing kept as null. A hold is not a change to the Task, so it
-    // leaves `updatedAt` alone.
+    // revision and kept revision the handler read, and for a Linear report
+    // on Linear's claim and version; `null` also matches a missing field, so
+    // a Task stored without a revision reads as 0 and one with nothing kept
+    // as null. A hold is not a change to the Task, so it leaves `updatedAt`
+    // alone.
     // https://www.mongodb.com/docs/manual/core/write-operations-atomicity/
     // https://www.mongodb.com/docs/manual/tutorial/query-for-null-fields/
     // https://mongoosejs.com/docs/timestamps.html#disabling-timestamps
@@ -198,6 +274,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
           status: seen.status,
           statusRevision: seen.statusRevision === 0 ? { $in: [0, null] } : seen.statusRevision,
           [kept]: seen.keptRevision,
+          ...(linearReport === undefined ? {} : linearReportFilter(linearReport)),
         },
         { $set: { [kept]: seen.statusRevision } },
         { timestamps: false },
@@ -210,19 +287,11 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       return null;
     }
     const claim = CLAIM_PATHS[field];
-    // One atomic compare-and-set: no other push holds a live claim. `null`
-    // also matches a missing claim. The new claim replaces an expired one
-    // whole, its mark included.
+    // One atomic compare-and-set: no other push holds a live claim. The new
+    // claim replaces an expired one whole, its mark included.
     const doc = await getTaskModel()
       .findOneAndUpdate(
-        {
-          _id: id,
-          tenantId,
-          $or: [
-            { [claim]: null },
-            { [`${claim}.at`]: { $lte: new Date(now.getTime() - TRACKER_LINK_CLAIM_TTL_MS) } },
-          ],
-        },
+        { _id: id, tenantId, ...noLiveClaim(field, now) },
         { $set: { [claim]: { token, at: now } } },
         { returnDocument: "after", timestamps: false },
       )
@@ -247,7 +316,7 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
       .exec();
     return doc?.[claim]?.at ?? null;
   },
-  finishTrackerPush: async (tenantId, id, field, token, linearAssignee, statusRevision) => {
+  finishTrackerPush: async (tenantId, id, field, token, linearAssignee, statusRevision, linearSeenAt) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -257,13 +326,18 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        withStatusRevision(withLinearAssignee({ $unset: { [claim]: 1 } }, linearAssignee), field, statusRevision),
+        withLinearSeenAt(
+          withStatusRevision(withLinearAssignee({ $unset: { [claim]: 1 } }, linearAssignee), field, statusRevision),
+          field,
+          linearSeenAt,
+          "finish",
+        ),
         { returnDocument: "before", timestamps: false },
       )
       .exec();
     return doc ? { task: toTask(doc), pending: doc[claim]?.pending === true } : null;
   },
-  completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee, statusRevision) => {
+  completeTrackerLink: async (tenantId, id, field, token, link, linearAssignee, statusRevision, linearSeenAt) => {
     if (!OBJECT_ID.test(id)) {
       return null;
     }
@@ -271,10 +345,15 @@ export const createMongooseTaskRepository = (): TaskRepository => ({
     const doc = await getTaskModel()
       .findOneAndUpdate(
         { _id: id, tenantId, [`${claim}.token`]: token },
-        withStatusRevision(
-          withLinearAssignee({ $set: { [field]: link }, $unset: { [claim]: 1 } }, linearAssignee),
+        withLinearSeenAt(
+          withStatusRevision(
+            withLinearAssignee({ $set: { [field]: link }, $unset: { [claim]: 1 } }, linearAssignee),
+            field,
+            statusRevision,
+          ),
           field,
-          statusRevision,
+          linearSeenAt,
+          "link",
         ),
         { returnDocument: "after" },
       )

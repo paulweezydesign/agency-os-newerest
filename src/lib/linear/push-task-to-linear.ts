@@ -130,6 +130,24 @@ const assigneeMatch = (mapped: LinearOutboundIssue, issue: LinearIssue): LinearA
     ? null
     : { name: mapped.assignee, userId: issue.matchedAssigneeId };
 
+/**
+ * The version of the issue a push Linear carried out keeps: its updatedAt
+ * from Linear's answer, which covers every change made to the issue before
+ * the push landed. Kept only when the answer shows the issue holding the
+ * assignee and status the push meant, for two fields a push may not have
+ * written: the assignee, not sent when no single Linear user matches it, and
+ * the status, left out when Linear holds it. Otherwise a change a person made
+ * there just before would read as one AgencyOS already knows, and its report
+ * would be ignored. A status the push left out may be one AgencyOS has no
+ * equivalent for (null), which Linear already held.
+ */
+const seenAt = (mapped: LinearOutboundIssue, issue: LinearIssue, statusSent: boolean): Date | undefined =>
+  issue.updatedAt !== undefined &&
+  issue.assignee === mapped.assignee &&
+  (issue.status === mapped.status || (!statusSent && issue.status === null))
+    ? issue.updatedAt
+    : undefined;
+
 const quoted = (assignee: string | null): string =>
   assignee === null ? "no one" : `"${sanitizeProviderText(assignee)}"`;
 
@@ -215,6 +233,13 @@ const savedEntry = (
  * revision it sent in the same write as the assignee match; a failed one
  * keeps nothing, so the next push sends the status again, unless Linear
  * reports a state AgencyOS has no equivalent for first.
+ *
+ * A push Linear carried out also keeps the issue's updatedAt from Linear's
+ * answer in that same write, when the answer shows the issue holding the
+ * Task's assignee and status as the push meant them. Linear's webhook holds
+ * back a report while a push of the Task is under way, then ignores one that
+ * is not newer than that version: the report of a push, which may describe a
+ * Task saved over since.
  */
 export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
   const sync = async (task: Task): Promise<LinearSyncResult> => {
@@ -286,18 +311,19 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
   };
 
   /**
-   * Drops this push's claim, saving `linearAssignee` and `statusRevision` in
-   * the same write when they are given. Null when another push took the claim
-   * over, or it could not be dropped and expires.
+   * Drops this push's claim, saving `linearAssignee`, `statusRevision` and
+   * Linear's version in the same write when they are given. Null when another
+   * push took the claim over, or it could not be dropped and expires.
    */
   const finish = (
     task: Task,
     token: string,
     linearAssignee?: LinearAssigneeMatch | null,
     statusRevision?: number,
+    linearSeenAt?: Date,
   ) =>
     deps.tasks
-      .finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, linearAssignee, statusRevision)
+      .finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, linearAssignee, statusRevision, linearSeenAt)
       .catch(() => null);
 
   /**
@@ -341,6 +367,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
       token,
       assigneeMatch(mapped, issue),
       statusMirrored ? undefined : statusRevision,
+      seenAt(mapped, issue, !statusMirrored),
     );
     // A save that gave way to this push is sent on even when the Task now
     // matches what this push sent: the issue may have changed in Linear since.
@@ -396,6 +423,7 @@ export const syncTaskToLinear = (deps: SyncTaskToLinearDeps) => {
         linearIssueId,
         assigneeMatch(mapped, issue),
         statusRevision,
+        seenAt(mapped, issue, true),
       )
       .catch(() => null);
     if (linked === null) {

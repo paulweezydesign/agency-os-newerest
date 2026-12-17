@@ -106,4 +106,43 @@ describe("createMongooseProjectRepository", () => {
     expect(found).toBeNull();
     expect(findOneMock).not.toHaveBeenCalled();
   });
+
+  it("adds spend with one atomic $inc and skips invalid ObjectIds", async () => {
+    findOneAndUpdateMock.mockReturnValue({
+      exec: async () => ({
+        _id: { toString: () => "507f1f77bcf86cd799439011" },
+        tenantId: "tenant-a",
+        clientId: "client-1",
+        name: "Website redesign",
+        budget: 25000,
+        spend: 175,
+        timelineStart: "2026-09-01",
+        timelineEnd: "2026-12-01",
+        createdAt: new Date("2026-08-11T00:00:00.000Z"),
+      }),
+    });
+
+    const { createMongooseProjectRepository } = await import(
+      "./mongoose-project-repository"
+    );
+    const repository = createMongooseProjectRepository();
+    const updated = await repository.addSpendByTenantAndId(
+      "tenant-a",
+      "507f1f77bcf86cd799439011",
+      -25,
+    );
+
+    expect(findOneAndUpdateMock).toHaveBeenCalledWith(
+      { _id: "507f1f77bcf86cd799439011", tenantId: "tenant-a" },
+      { $inc: { spend: -25 } },
+      { returnDocument: "after" },
+    );
+    expect(updated?.spend).toBe(175);
+
+    findOneAndUpdateMock.mockClear();
+    expect(
+      await repository.addSpendByTenantAndId("tenant-a", "not-an-object-id", 5),
+    ).toBeNull();
+    expect(findOneAndUpdateMock).not.toHaveBeenCalled();
+  });
 });

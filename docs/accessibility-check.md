@@ -43,8 +43,8 @@ needs no app and no database. The smoke test is the browser test of the
 ## Result
 
 From the last full run, December 15, 13:58 to 14:04 UTC, on the merge of
-`main` into the branch, uncommitted (branch head `e1b8397`, `main` at
-`e89ce49`), Chromium 158.0.8127.88.
+`main` into the branch, before it was committed as `293094f` and merged to
+`main` in pull request #48, Chromium 158.0.8127.88.
 
 - 63 page states x 2 themes x 2 sizes = 252 page checks. Every state opened.
 - No axe violation at level A or AA, no best-practice finding, no sideways

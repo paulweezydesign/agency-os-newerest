@@ -52,15 +52,21 @@ export const createMongooseProjectRepository = (): ProjectRepository => ({
     const doc = await model.findOne({ _id: id, tenantId }).exec();
     return doc ? toProject(doc) : null;
   },
-  updateSpendByTenantAndId: async (tenantId, id, spend) => {
+  addSpendByTenantAndId: async (tenantId, id, amount) => {
     const model = getProjectModel();
 
     if (!id.match(/^[a-f\d]{24}$/i)) {
       return null;
     }
 
+    // $inc is atomic within one document, so concurrent spends all count:
+    // https://www.mongodb.com/docs/manual/reference/operator/update/inc/
     const doc = await model
-      .findOneAndUpdate({ _id: id, tenantId }, { spend }, { new: true })
+      .findOneAndUpdate(
+        { _id: id, tenantId },
+        { $inc: { spend: amount } },
+        { returnDocument: "after" },
+      )
       .exec();
     return doc ? toProject(doc) : null;
   },

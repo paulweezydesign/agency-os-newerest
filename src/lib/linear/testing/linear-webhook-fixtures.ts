@@ -35,6 +35,8 @@ export type IssueUpdateOptions = {
   assignee?: User | null;
   updatedFrom?: Record<string, unknown>;
   createdAt?: string;
+  /** The issue's version, `data.updatedAt`; `createdAt` when not given. */
+  updatedAt?: string;
   webhookTimestamp?: number;
 };
 
@@ -46,6 +48,7 @@ export const issueUpdatePayload = ({
   assignee = LINEAR_USERS.alice,
   updatedFrom = { updatedAt: "2026-12-10T11:59:00.000Z", stateId: LINEAR_STATES.todo.id },
   createdAt = "2026-12-10T11:59:59.000Z",
+  updatedAt = createdAt,
   webhookTimestamp = NOW,
 }: IssueUpdateOptions = {}) => ({
   action: "update",
@@ -60,7 +63,7 @@ export const issueUpdatePayload = ({
     priority: 0,
     priorityLabel: "No priority",
     createdAt: "2026-12-01T09:00:00.000Z",
-    updatedAt: createdAt,
+    updatedAt,
     teamId: "9cfb482a-81e3-4154-b5b9-2c805e70a02d",
     stateId: state.id,
     state,

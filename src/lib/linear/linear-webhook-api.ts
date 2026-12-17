@@ -5,7 +5,9 @@ import type { WebhookEventKey } from "@/lib/webhooks/schemas";
 import type { WebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
 import {
   applyLinearIssueUpdate,
+  LINEAR_ISSUE_NOT_LINKED,
   LinearAssigneeCheckDeferredError,
+  LinearPushUnderWayError,
   type ApplyLinearWebhookResult,
 } from "./apply-linear-webhook";
 import { verifyLinearWebhook } from "./linear-webhook-signature";
@@ -18,6 +20,14 @@ import type { SyncLogRepository } from "./sync-log-repository";
 
 // An Issue payload is a few kilobytes; Linear's own helper stops at 5 MiB.
 export const LINEAR_WEBHOOK_MAX_BYTES = 1024 * 1024;
+
+// While a push of the Task to Linear is under way, a delivery tries again up
+// to LINEAR_PUSH_WAITS times, LINEAR_PUSH_WAIT_MS apart, then answers 503.
+// Linear stops waiting for an answer after 5 seconds, and a push normally
+// ends within a second of Linear's answer to it.
+// https://linear.app/developers/webhooks
+export const LINEAR_PUSH_WAIT_MS = 250;
+export const LINEAR_PUSH_WAITS = 8;
 
 export type LinearWebhookRuntime = {
   tasks: TaskRepository;
@@ -49,7 +59,14 @@ type LinearWebhookInput = {
    * could then be marked finished; never throws.
    */
   mirrorElsewhere?: TaskMirror;
+  /** Waits between tries while a push of the Task to Linear is under way. */
+  sleep?: (ms: number) => Promise<void>;
 };
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 const invalidPayload = {
   status: 400,
@@ -72,16 +89,21 @@ export const linearEventKey = (event: LinearIssueUpdateEvent): WebhookEventKey =
 
 /**
  * Verifies, de-duplicates and applies one Linear webhook delivery. Storage is
- * reached only for a verified, fresh, well-formed Issue update. After a thrown
- * error, or 503 when Linear could not be asked about the assignee for now,
- * Linear sends the event again, and that delivery applies it unless the Task
- * already holds the change. A sync log entry that cannot be written for a
- * change the Task holds does not fail the delivery. The Task holds the change
- * after a thrown error in two cases, and in both the resend finds nothing to
- * apply. When the event could not be marked finished, the change is mirrored
- * to the other tracker before the error is thrown. When the update was stored
- * but reported as failed, nothing is mirrored, and the other tracker catches
- * up on the Task's next save.
+ * reached only for a verified, fresh, well-formed Issue update. While a push
+ * of the Task to Linear is under way, the delivery reads the Task again and
+ * tries again, up to LINEAR_PUSH_WAITS times, so a report of that push is
+ * judged by the version the push keeps; it does not wait once it has asked
+ * Linear's users query, which it asks at most once. After a thrown error, or
+ * 503 when Linear could not be asked about the assignee for now or the push
+ * is still under way, Linear sends the event again, and that delivery applies
+ * it unless the Task already holds the change or the change is no newer than
+ * AgencyOS's last push. A sync log entry that cannot be written for a change
+ * the Task holds does not fail the delivery. The Task holds the change after
+ * a thrown error in two cases, and in both the resend finds nothing to apply.
+ * When the event could not be marked finished, the change is mirrored to the
+ * other tracker before the error is thrown. When the update was stored but
+ * reported as failed, nothing is mirrored, and the other tracker catches up
+ * on the Task's next save.
  */
 export const handleLinearWebhook = async ({
   rawBody,
@@ -90,6 +112,7 @@ export const handleLinearWebhook = async ({
   now,
   getRuntime,
   mirrorElsewhere,
+  sleep = wait,
 }: LinearWebhookInput): Promise<LinearWebhookApiResult> => {
   if (rawBody.byteLength > LINEAR_WEBHOOK_MAX_BYTES) {
     return { status: 413, body: { error: "Webhook payload too large" } };
@@ -128,10 +151,7 @@ export const handleLinearWebhook = async ({
   const { tasks, syncLogs, events, findUserId } = await getRuntime();
   const task = await tasks.getByLinearIssueId(event.data.id);
   if (!task) {
-    return {
-      status: 200,
-      body: { outcome: "ignored", message: "No AgencyOS task is linked to this Linear issue" },
-    };
+    return { status: 200, body: { outcome: "ignored", message: LINEAR_ISSUE_NOT_LINKED } };
   }
 
   const key = linearEventKey(event);
@@ -155,16 +175,32 @@ export const handleLinearWebhook = async ({
 
   let current = task;
   let result: ApplyLinearWebhookResult;
+  // The users query can take about 40 seconds and the event's claim lasts
+  // 60, so a delivery asks it once: one that finds a push under way after
+  // asking answers 503 at once.
+  let askedLinear = false;
+  const findUserIdOnce = (name: string) => {
+    askedLinear = true;
+    return findUserId(name);
+  };
   try {
-    // Read again under the claim, so the change is compared with the Task as it is now.
-    current = (await tasks.getByTenantAndId(task.tenantId, task.id)) ?? task;
-    result = await applyLinearIssueUpdate({
-      event,
-      task: current,
-      tasks,
-      syncLogs,
-      findUserId,
-    });
+    for (let waits = 0; ; waits += 1) {
+      try {
+        // Read again under the claim, so the change is compared with the Task as it is now.
+        current = (await tasks.getByTenantAndId(task.tenantId, task.id)) ?? task;
+        result = await applyLinearIssueUpdate({
+          event,
+          task: current,
+          tasks,
+          syncLogs,
+          findUserId: findUserIdOnce,
+        });
+        break;
+      } catch (error) {
+        if (!(error instanceof LinearPushUnderWayError) || askedLinear || waits === LINEAR_PUSH_WAITS) throw error;
+      }
+      await sleep(LINEAR_PUSH_WAIT_MS);
+    }
   } catch (error) {
     // Linear sends the event again; give the claim up so that delivery can apply it.
     await events.release(key, claim.claimId).catch(() => undefined);
@@ -172,6 +208,12 @@ export const handleLinearWebhook = async ({
       return {
         status: 503,
         body: { error: "Linear could not be asked about the assignee just now; send this change again" },
+      };
+    }
+    if (error instanceof LinearPushUnderWayError) {
+      return {
+        status: 503,
+        body: { error: "A push of this Task to Linear is under way; send this change again" },
       };
     }
     throw error;

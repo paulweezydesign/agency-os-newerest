@@ -1,4 +1,5 @@
 import { Agent } from "@mastra/core/agent";
+import type { MastraModelConfig } from "@mastra/core/llm";
 import { withoutMastraLogger } from "./without-mastra-logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
 import { createProjectManagerGithubTools } from "../tools/github-tools";
@@ -12,7 +13,7 @@ import {
 
 export type ProjectManagerAgentDeps = ProjectManagerTaskToolDeps &
   ProjectManagerGithubToolDeps &
-  Partial<SpawnToolDeps>;
+  Partial<SpawnToolDeps> & { model?: MastraModelConfig };
 
 export const PROJECT_MANAGER_INSTRUCTIONS = `You are the Project Manager (agent) for AgencyOS.
 
@@ -33,7 +34,7 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
     id: PROJECT_MANAGER_AGENT_NAME,
     name: "Project Manager",
     instructions: PROJECT_MANAGER_INSTRUCTIONS,
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools: {
       ...createProjectManagerTaskTools(deps),
       ...createProjectManagerGithubTools(deps),

@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMongooseTaskRepository } from "./mongoose-task-repository";
 import { getTaskModel } from "./task-model";
+import { TRACKER_LINK_CLAIM_TTL_MS } from "./task-repository";
 import { registerTaskRepositoryContract } from "./testing/task-repository-contract";
 
 const uri = process.env.MONGODB_TEST_URI;
@@ -202,6 +203,55 @@ describe.skipIf(!enabled)("Mongoose Task repository (opt-in)", () => {
     expect(current).toEqual({ status: "in_progress", statusRevision: 1, keptRevision: 0 });
     expect(again).toBe(true);
     expect(await raw()).toMatchObject({ statusRevision: 1, linearStatusRevision: 1 });
+  });
+
+  it("reads a Task stored before Linear versions as having none, and writes a Linear report to it", async () => {
+    const tasks = createMongooseTaskRepository();
+    const tenantId = `${tenantPrefix}${randomUUID()}`;
+    const issueId = `issue-${randomUUID()}`;
+    const at = new Date();
+    // As stored before this change: no version, no revisions, a claim without a mark.
+    const { insertedId } = await getTaskModel().collection.insertOne({
+      tenantId,
+      projectId: "project-synthetic",
+      title: "Draft homepage",
+      description: "Agency scope",
+      status: "todo",
+      assignee: null,
+      mondayItemId: null,
+      linearIssueId: issueId,
+      linearLinkClaim: { token: "stopped", at: new Date(at.getTime() - TRACKER_LINK_CLAIM_TTL_MS) },
+      createdAt: at,
+      updatedAt: at,
+    });
+    const id = insertedId.toString();
+
+    const state = await tasks.getLinearReportState(tenantId, id, at);
+    const written = await tasks.updateByTenantAndId(tenantId, id, { status: "done" }, {
+      record: issueId,
+      version: new Date("2026-12-10T11:00:00.000Z"),
+      waitsForPush: true,
+      now: at,
+    });
+
+    expect(state).toEqual({ record: issueId, pushLive: false, seenAt: null, assigneeUnmatched: false });
+    expect(written).toMatchObject({ id, status: "done" });
+    expect(await getTaskModel().collection.findOne({ _id: insertedId })).not.toHaveProperty("linearSeenAt");
+  });
+
+  it("stores Linear's version as a date beside the Task, keeping updatedAt", async () => {
+    const tasks = createMongooseTaskRepository();
+    const task = await newTask(tasks);
+    const version = new Date("2026-11-06T14:30:00.123Z");
+
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now: new Date() });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", undefined, undefined, version);
+    const stored = await getTaskModel().collection.findOne({ _id: new mongoose.Types.ObjectId(task.id) });
+
+    expect(stored?.linearSeenAt).toBeInstanceOf(Date);
+    expect(stored?.linearSeenAt).toEqual(version);
+    expect(stored?.updatedAt).toEqual(new Date(task.updatedAt));
+    expect(stored).not.toHaveProperty("mondaySeenAt");
   });
 
   /**

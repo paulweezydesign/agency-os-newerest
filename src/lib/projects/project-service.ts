@@ -114,17 +114,10 @@ export const createProjectService = (
     ...input
   }) => {
     const parsed = recordProjectSpendInputSchema.parse(input);
-    const project = await repository.getByTenantAndId(tenantId, projectId);
-
-    if (!project) {
-      throw new ProjectNotFoundError();
-    }
-
-    const previousSpend = project.spend;
-    const updated = await repository.updateSpendByTenantAndId(
+    const updated = await repository.addSpendByTenantAndId(
       tenantId,
       projectId,
-      previousSpend + parsed.amount,
+      parsed.amount,
     );
 
     if (!updated) {
@@ -143,7 +136,8 @@ export const createProjectService = (
         projectId,
         clientId: updated.clientId,
       },
-      () => repository.updateSpendByTenantAndId(tenantId, projectId, previousSpend),
+      // Takes back only this amount, so a spend recorded meanwhile stays.
+      () => repository.addSpendByTenantAndId(tenantId, projectId, -parsed.amount),
     );
 
     const crossed = evaluateBudgetGuardrails({

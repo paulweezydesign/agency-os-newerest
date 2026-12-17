@@ -1,4 +1,5 @@
 import { Agent } from "@mastra/core/agent";
+import type { MastraModelConfig } from "@mastra/core/llm";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
 import {
@@ -17,6 +18,7 @@ import { withoutMastraLogger } from "./without-mastra-logger";
 export type TeammateAgentDeps = {
   actionLogs: AgentActionLogRepository;
   research?: Omit<ResearchToolDeps, "actionLogs">;
+  model?: MastraModelConfig;
 };
 
 export type SpawnedTeammateOptions = {
@@ -104,7 +106,7 @@ export const createTeammateAgent = (
     id: role,
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role),
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools,
   }));
 };
@@ -141,7 +143,7 @@ Prefer short, actionable replies.`;
     id: options.id,
     name: options.specialization,
     instructions,
-    model: process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
     tools: createTeammateTools({
       actionLogs: deps.actionLogs,
       agentName: options.id,

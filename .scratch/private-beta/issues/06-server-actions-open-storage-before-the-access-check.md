@@ -2,7 +2,7 @@
 
 **What to build:** Make each dashboard Server Action refuse a caller who is not an operator before it calls any `get*Service()`, the way the API routes already do.
 
-**Status:** ready-for-agent (the pattern exists in the API routes; no decision needed)
+**Status:** resolved (December 15: every dashboard Server Action refuses a caller who is not an operator before it opens storage)
 
 **Found:** December 14, during the private-beta readiness work (access-before-storage check).
 
@@ -41,3 +41,8 @@ if (accessError) return { error: accessError.body.error };
 **How to prove it.** In `src/app/dashboard/server-actions.access.test.ts`, the service getters are mocked (`:25-29`) to return a stub, so the existing test checks only that no service method is called. Change the mocks to `vi.fn()` getters and assert, for each of the ten actions and each refused session the file already loops over (`:95-109`: anonymous, no tenant, Client, unknown role), that no `get*Service` mock was called and the action returns `{ error: "Unauthorized" }` or `{ error: "Forbidden" }`. Fails today for all ten. The admin and agent-operator cases (`:110`) must still pass unchanged.
 
 **Not in this ticket.** Pages: `src/app/dashboard/page.tsx:28-32` already redirects before `connectMongo()`. Webhook routes that open storage before checking the signature (noted as a follow-up in `.scratch/api-auth-before-storage/spec.md`). The portal handlers (ticket 07).
+
+## Comments
+
+- December 15: each of the ten dashboard Server Actions now calls `getApiSessionAccessError(session)` right after reading the session and returns `{ error: "Unauthorized" }` or `{ error: "Forbidden" }` before any `get*Service()` (`updateTaskStatusAction` returns nothing). The handlers keep their own check, and the actor, correlation id and `invalid: true` behaviour is unchanged. Differences from the ticket: line numbers moved with pull request #48, and in `requestClientEmailGateAction` the access check now also runs before the email payload check, so a refused caller gets the refusal rather than a payload message. The three inline actions in pages open no storage and are unchanged. Pinned by `src/app/dashboard/server-actions.access.test.ts` ("refuses … before it opens storage"): the five service getters are `vi.fn()` mocks, and for each refused session no getter is called and the action returns exactly the refusal; it failed 48 of 48 refused cases before the fix.
+- December 15 (independent check): two of the fix's claims were not pinned, and a mutation that broke each still passed: a refused `updateTaskStatusAction` that still called `revalidatePath`, and a `requestClientEmailGateAction` that checked the email before the caller. `src/app/dashboard/server-actions.access.test.ts` now also checks that a refused caller triggers no `revalidatePath` or `redirect`, and gives each refused session an unsendable email ("requestClientEmailGateAction with an email that could never be sent"): it gets the refusal, not the email's fault. Both mutations now fail; the file fails 52 of 76 against the unfixed actions.

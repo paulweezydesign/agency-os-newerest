@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
+import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import {
   handleCreateArtifact,
@@ -52,6 +53,8 @@ export const createTaskAction = async (
   formData: FormData,
 ): Promise<TaskActionState> => {
   const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getTaskService();
   const headers = new Headers({
     "x-correlation-id": randomUUID(),
@@ -85,6 +88,7 @@ export const updateTaskStatusAction = async (
   status: "todo" | "in_progress" | "done",
 ): Promise<void> => {
   const session = toAuthSession(await auth());
+  if (getApiSessionAccessError(session)) return;
   const service = await getTaskService();
   const headers = new Headers({
     "x-correlation-id": randomUUID(),
@@ -107,6 +111,8 @@ export const recordProjectSpendAction = async (
   formData: FormData,
 ): Promise<SpendActionState> => {
   const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getProjectService();
   const result = await handleRecordProjectSpend({
     session,
@@ -136,6 +142,8 @@ export const bindGithubRepoAction = async (
   formData: FormData,
 ): Promise<GithubBindActionState> => {
   const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getProjectService();
   const result = await handleBindGithubRepo({
     session,
@@ -183,6 +191,8 @@ export const createArtifactAction = async (
   }
 
   const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getArtifactService();
   const result = await handleCreateArtifact({
     session,
@@ -212,6 +222,8 @@ export const sendSowAction = async (
   artifactId: string,
 ): Promise<SowSendActionState> => {
   const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getArtifactService();
   const result = await handleSendSow({
     session,

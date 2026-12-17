@@ -19,6 +19,13 @@ export type LinearIssue = Omit<LinearOutboundIssue, "status"> & {
    * requested or the assignee was cleared.
    */
   matchedAssigneeId?: string | null;
+  /**
+   * From createIssue and updateIssue when Linear carried out the mutation:
+   * the issue's updatedAt from Linear's answer, "with its resulting values".
+   * Absent when the answer has none in Linear's documented form, and when
+   * updateIssue changed nothing and answered from its read.
+   */
+  updatedAt?: Date;
 };
 
 export type LinearClient = {

@@ -1,3 +1,4 @@
+import { noopLogger } from "@mastra/core/logger";
 import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { SEED_TEAMMATE_ROLES } from "@/lib/agents/seed-roster";
@@ -90,5 +91,23 @@ describe("seed teammate agents", () => {
     expect(instructions).toMatch(/Need trailer motion/);
     expect(instructions).toMatch(/policy gate/i);
     expect(Object.keys(tools)).toEqual(["reportStatus"]);
+  });
+
+  it("has Mastra's logger switched off on every seed and spawned teammate", () => {
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const seeds = Object.values(createAllSeedTeammateAgents({ actionLogs }));
+    const spawned = createSpawnedTeammateAgent(
+      {
+        id: "spawned:spawn-1",
+        specialization: "motion-design",
+        justification: "Need trailer motion",
+      },
+      { actionLogs },
+    );
+
+    expect(seeds).toHaveLength(SEED_TEAMMATE_ROLES.length);
+    for (const agent of [...seeds, spawned]) {
+      expect(agent.__getLogger()).toBe(noopLogger);
+    }
   });
 });

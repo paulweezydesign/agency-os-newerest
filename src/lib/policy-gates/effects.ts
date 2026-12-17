@@ -17,6 +17,7 @@ import { checkStripeSettings } from "@/lib/stripe/stripe-http-client";
 import {
   InvalidPolicyGateEffectError,
   InvalidPolicyGateRequestError,
+  PolicyGateEffectNotStartedError,
   PolicyGateEffectUnrecordedError,
   PolicyGateNotConnectedError,
   PolicyGateStoreUnavailableError,
@@ -234,6 +235,23 @@ export const createPolicyGateEffects = (
     }
   };
 
+  // After the claim nothing has reached a provider yet, so a read that fails
+  // here is recorded as a failure, never as an outcome the provider may have caused.
+  const resolveClaimed = async (input: PolicyGateEffectInput): Promise<Effect> => {
+    try {
+      return await resolve(input);
+    } catch (error) {
+      if (error instanceof InvalidPolicyGateEffectError) throw error;
+      // Only the class: a database error message can carry a host or connection string.
+      console.error(
+        `[policy-gates] gate ${input.gateId}: the records its action needs could not be read, so nothing was sent: ${
+          error instanceof Error ? error.name : "unknown error"
+        }`,
+      );
+      throw new PolicyGateEffectNotStartedError("AgencyOS could not read the records this action needs.", error);
+    }
+  };
+
   return {
     resolveRequest: async (input) => {
       if (input.actionType !== "sow_send") return input.payload;
@@ -268,7 +286,7 @@ export const createPolicyGateEffects = (
       }
     },
     run: async (input): Promise<PolicyGateEffectReference> => {
-      const effect = await resolve(input);
+      const effect = await resolveClaimed(input);
       const idempotencyKey = policyGateIdempotencyKey(input.gateId);
 
       switch (effect.provider) {

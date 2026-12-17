@@ -55,7 +55,7 @@ const providers = [
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers,
-  pages: { signIn: "/signin" },
+  pages: { signIn: "/signin", error: "/signin" },
   callbacks: {
     signIn: async ({ user, account }) => {
       if (account?.provider === "github") {

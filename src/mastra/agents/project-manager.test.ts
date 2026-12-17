@@ -1,3 +1,4 @@
+import { noopLogger } from "@mastra/core/logger";
 import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
@@ -79,5 +80,11 @@ describe("project-manager agent", () => {
       "openPullRequestFromTask",
       "spawnTeammate",
     ]);
+  });
+
+  it("has Mastra's logger switched off, so a provider's error is not printed", () => {
+    const agent = createProjectManagerAgent(createAgentDeps(true));
+
+    expect(agent.__getLogger()).toBe(noopLogger);
   });
 });

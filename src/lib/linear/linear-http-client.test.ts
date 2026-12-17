@@ -752,6 +752,85 @@ describe("Linear HTTP client assignee match", () => {
   });
 });
 
+describe("Linear HTTP client: the issue's version", () => {
+  // DateTime's own example in Linear's schema.
+  const VERSION = "2026-11-06T14:30:00.000Z";
+  const queryOf = (request: { json: unknown }) => (request.json as { query: string }).query;
+  const selectsVersion = (query: string) => /^\s+updatedAt$/m.test(query);
+
+  it("selects updatedAt in issueCreate and issueUpdate, and not in the issue read, with no request added", async () => {
+    const create = setup([{ json: statesBody() }, { json: usersBody(alice) }, { json: created({ updatedAt: VERSION }) }]);
+    const update = setup([read(), { json: updated({ title: "New", updatedAt: VERSION }) }]);
+
+    await create.linear.createIssue(draft);
+    await update.linear.updateIssue(ISSUE_ID, { title: "New" });
+
+    expect(create.scripted.requests.map((request) => operationOf(request.json))).toEqual([
+      "TeamWorkflowStates",
+      "UsersByName",
+      "IssueCreate",
+    ]);
+    expect(update.scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "IssueUpdate"]);
+    expect(selectsVersion(queryOf(create.scripted.requests[2]!))).toBe(true);
+    expect(selectsVersion(queryOf(update.scripted.requests[1]!))).toBe(true);
+    expect(selectsVersion(queryOf(update.scripted.requests[0]!))).toBe(false);
+  });
+
+  it("answers the issue's updatedAt from an issueCreate and an issueUpdate answer as a date", async () => {
+    const create = setup([{ json: statesBody() }, { json: usersBody(alice) }, { json: created({ updatedAt: VERSION }) }]);
+    const update = setup([read(), { json: updated({ title: "New", updatedAt: VERSION }) }]);
+
+    const createdIssue = await create.linear.createIssue(draft);
+    const updatedIssue = await update.linear.updateIssue(ISSUE_ID, { title: "New" });
+
+    expect(createdIssue.updatedAt).toEqual(new Date(VERSION));
+    expect(updatedIssue).toEqual({
+      id: ISSUE_ID,
+      title: "New",
+      description: "Scope",
+      status: "unstarted",
+      assignee: "alice@agency.test",
+      updatedAt: new Date(VERSION),
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ["none", undefined],
+    ["null", null],
+    ["a value that is not a date", "yesterday"],
+    ["a number", Date.parse(VERSION)],
+    ["an offset in place of Z", "2026-11-06T14:30:00.000+00:00"],
+    ["no fraction digits", "2026-11-06T14:30:00Z"],
+    ["one fraction digit", "2026-11-06T14:30:00.0Z"],
+    ["two fraction digits", "2026-11-06T14:30:00.00Z"],
+    ["four fraction digits", "2026-11-06T14:30:00.0000Z"],
+    ["six fraction digits", "2026-11-06T14:30:00.000000Z"],
+    ["a day the month does not have", "2026-02-30T14:30:00.000Z"],
+    ["a year written with six digits", "+010000-11-06T14:30:00.000Z"],
+  ])("answers no updatedAt when Linear's answer carries %s", async (_label, value) => {
+    const answer = value === undefined ? {} : { updatedAt: value };
+    const create = setup([{ json: statesBody() }, { json: usersBody(alice) }, { json: created(answer) }]);
+    const update = setup([read(), { json: updated({ title: "New", ...answer }) }]);
+
+    const createdIssue = await create.linear.createIssue(draft);
+    const updatedIssue = await update.linear.updateIssue(ISSUE_ID, { title: "New" });
+
+    expect(createdIssue).not.toHaveProperty("updatedAt");
+    expect(updatedIssue).not.toHaveProperty("updatedAt");
+    expect(createdIssue).toMatchObject({ id: ISSUE_ID, status: "unstarted" });
+    expect(updatedIssue).toMatchObject({ id: ISSUE_ID, title: "New" });
+  });
+
+  it("answers no updatedAt when an update changes nothing and only the read answers", async () => {
+    const { scripted, linear } = setup([read({ updatedAt: VERSION })]);
+
+    const issueRead = await linear.updateIssue(ISSUE_ID, {});
+
+    expect(issueRead).not.toHaveProperty("updatedAt");
+    expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue"]);
+  });
+});
+
 describe("Linear HTTP client deleted issues", () => {
   // The issue query "fails if the issue does not exist or you cannot access it", with the
   // standard GraphQL error on its own path and the SDK's "invalid input" type.

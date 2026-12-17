@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
 import type { Task } from "@/lib/tasks/schemas";
-import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import { createInMemoryTaskRepository, type TaskRepository } from "@/lib/tasks/task-repository";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
-import { LinearClientError } from "./linear-client";
+import { LinearClientError, type LinearIssue } from "./linear-client";
 import { createLinearHttpClient } from "./linear-http-client";
 import {
   handleLinearWebhook,
+  LINEAR_PUSH_WAIT_MS,
+  LINEAR_PUSH_WAITS,
   LINEAR_WEBHOOK_MAX_BYTES,
   linearEventKey,
   type LinearWebhookRuntime,
@@ -25,6 +27,7 @@ import {
   WEBHOOK_SECRET,
   type IssueUpdateOptions,
 } from "./testing/linear-webhook-fixtures";
+import { createUuidLinearClient } from "./testing/uuid-linear-client";
 
 const setup = async () => {
   let now = NOW;
@@ -34,6 +37,8 @@ const setup = async () => {
   const syncTask = vi.fn();
   const findUserId = vi.fn(async (_name: string): Promise<string | null> => null);
   const mirrorElsewhere = vi.fn(async (_task: Task) => undefined);
+  // A wait for a push under way passes at once, unless a test gives it something to do.
+  const sleep = vi.fn(async (_ms: number) => undefined);
   const runtime: LinearWebhookRuntime & { syncTask: typeof syncTask } = {
     tasks,
     syncLogs,
@@ -52,7 +57,7 @@ const setup = async () => {
     linearIssueId: LINEAR_ISSUE_ID,
   });
   const deliver = (delivery: { rawBody: Uint8Array; signature: string | null }) =>
-    handleLinearWebhook({ ...delivery, secret: WEBHOOK_SECRET, now, getRuntime, mirrorElsewhere });
+    handleLinearWebhook({ ...delivery, secret: WEBHOOK_SECRET, now, getRuntime, mirrorElsewhere, sleep });
   return {
     tasks,
     syncLogs,
@@ -60,6 +65,7 @@ const setup = async () => {
     syncTask,
     findUserId,
     mirrorElsewhere,
+    sleep,
     getRuntime,
     task,
     deliver,
@@ -646,5 +652,345 @@ describe("handleLinearWebhook after AgencyOS pushed the assignee", () => {
 
     expect(findUserId).toHaveBeenCalledExactlyOnceWith("carol@agency.test");
     expect(result.body).toMatchObject({ outcome: "success", patch: { assignee: "alice@agency.test" } });
+  });
+});
+
+// The version AgencyOS's last push to Linear stored, and versions after it.
+const PUSHED = "2026-12-10T11:59:59.500Z";
+const after = (ms: number) => new Date(Date.parse(PUSHED) + ms).toISOString();
+const NOT_NEWER = "This Linear change is no newer than the issue as AgencyOS last pushed it, so the Task was left as it is.";
+const PUSH_UNDER_WAY = { error: "A push of this Task to Linear is under way; send this change again" };
+// The issue a push linked in place of a deleted one.
+const NEW_ISSUE_ID = "7d0c1a52-6f2e-4c55-9a3b-0c4d5e6f7a8b";
+
+/**
+ * Takes the Task's claim on Linear as a push does. The answer drops it, saving
+ * the version Linear answered the push with, when one is given.
+ */
+const pushUnderWay = async (tasks: TaskRepository, task: Task) => {
+  await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "under-way", now: new Date() });
+  return (version?: string) =>
+    tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "under-way", undefined, undefined, version === undefined ? undefined : new Date(version));
+};
+
+describe("handleLinearWebhook while a push of the Task to Linear is under way", () => {
+  it("waits for the push to finish, then ignores Linear's report of it", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, sleep, task, deliver } = await setup();
+    const finish = await pushUnderWay(tasks, task);
+    // The push sent In Progress; AgencyOS saved Done since.
+    const saved = (await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!;
+    sleep.mockImplementationOnce(async () => {
+      await finish(PUSHED);
+    });
+    const echo = { ...statusChange, updatedAt: PUSHED };
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(echo)));
+
+    expect(result).toEqual({
+      status: 200,
+      body: { outcome: "ignored", taskId: task.id, patch: {}, rejectedFields: [], message: NOT_NEWER },
+    });
+    expect(sleep.mock.calls).toEqual([[LINEAR_PUSH_WAIT_MS]]);
+    expect(await events.get(keyOf(echo))).toMatchObject({ status: "finished" });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(saved);
+  });
+
+  it("waits for the push to finish, then applies a newer change and mirrors it once", async () => {
+    const { tasks, syncLogs, mirrorElsewhere, sleep, task, deliver } = await setup();
+    const finish = await pushUnderWay(tasks, task);
+    sleep.mockImplementationOnce(async () => {
+      await finish(PUSHED);
+    });
+
+    const result = await deliver(signedDelivery(issueUpdatePayload({ ...statusChange, updatedAt: after(1) })));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "success", patch: { status: "in_progress" } } });
+    expect(sleep).toHaveBeenCalledOnce();
+    expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+    expect(mirrorElsewhere).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: task.id, status: "in_progress" }));
+  });
+
+  it("answers 503 and gives the claim up when the push stays under way through eight waits of 250 ms", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, sleep, findUserId, task, deliver } = await setup();
+    await pushUnderWay(tasks, task);
+    const change = { ...statusChange, updatedAt: after(1) };
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(change)));
+
+    expect(result).toEqual({ status: 503, body: PUSH_UNDER_WAY });
+    expect(LINEAR_PUSH_WAITS).toBe(8);
+    expect(sleep.mock.calls).toEqual(Array.from({ length: 8 }, () => [250]));
+    expect(await events.get(keyOf(change))).toBeNull();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(findUserId).not.toHaveBeenCalled();
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+  });
+
+  it.each([
+    ["ignores it when the push stored a newer version", after(1), after(-1), "ignored"],
+    ["ignores it when the push stored the same version", PUSHED, PUSHED, "ignored"],
+    ["applies it when the change is newer than the push", PUSHED, after(1), "success"],
+  ])("%s, once the push is done and Linear sends the change again", async (_label, stored, reported, outcome) => {
+    const { tasks, syncLogs, events, task, deliver, advance } = await setup();
+    const finish = await pushUnderWay(tasks, task);
+    const change = { ...statusChange, updatedAt: reported };
+
+    const held = await deliver(signedDelivery(issueUpdatePayload(change)));
+    await finish(stored);
+    advance(60_000);
+    const resent = await deliver(signedDelivery(issueUpdatePayload({ ...change, webhookTimestamp: NOW + 60_000 })));
+
+    expect(held.status).toBe(503);
+    expect(resent).toMatchObject({ status: 200, body: { outcome } });
+    expect(await events.get(keyOf(change))).toMatchObject({ status: "finished", attempts: 1 });
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+      status: outcome === "success" ? "in_progress" : "todo",
+    });
+    expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(outcome === "success" ? 1 : 0);
+  });
+
+  it("answers a report that is not newer 200 ignored, and its duplicate resend 200 duplicate", async () => {
+    const { tasks, syncLogs, task, deliver } = await setup();
+    const finish = await pushUnderWay(tasks, task);
+    await finish(PUSHED);
+    const delivery = signedDelivery(issueUpdatePayload({ ...statusChange, updatedAt: PUSHED }));
+
+    const first = await deliver(delivery);
+    const resent = await deliver(delivery);
+
+    expect(first).toMatchObject({ status: 200, body: { outcome: "ignored", message: NOT_NEWER } });
+    expect(resent).toEqual({
+      status: 200,
+      body: { outcome: "duplicate", taskId: task.id, message: "This Linear change was already applied" },
+    });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+  });
+
+  it("answers 503 at once, asking Linear about the assignee only once, when a push takes the claim after Linear was asked", async () => {
+    const { tasks, syncLogs, events, sleep, findUserId, task, deliver } = await setup();
+    await tasks.updateByTenantAndId("tenant-a", task.id, { assignee: "jdoe" });
+    findUserId.mockImplementation(async () => {
+      await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "after-the-lookup", now: new Date() });
+      return null;
+    });
+    const change = { assignee: LINEAR_USERS.bob, updatedFrom: { assigneeId: LINEAR_USERS.alice.id } };
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(change)));
+
+    expect(result).toEqual({ status: 503, body: PUSH_UNDER_WAY });
+    expect(findUserId).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(await events.get(keyOf(change))).toBeNull();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ assignee: "jdoe" });
+  });
+
+  it.each([
+    ["no version is stored", undefined, after(-1)],
+    ["the new issue's version is stored", PUSHED, after(-1)],
+    ["the report is newer than the new issue's version", PUSHED, after(1)],
+  ])(
+    "changes nothing for a held report of a deleted issue once a push linked the Task to a new one, when %s",
+    async (_label, linkedVersion, reported) => {
+      const { tasks, syncLogs, events, mirrorElsewhere, sleep, task, deliver } = await setup();
+      // A push found the issue deleted and is creating another.
+      await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "replace", now: new Date() });
+      sleep.mockImplementationOnce(async () => {
+        await tasks.completeTrackerLink(
+          "tenant-a",
+          task.id,
+          "linearIssueId",
+          "replace",
+          NEW_ISSUE_ID,
+          undefined,
+          undefined,
+          linkedVersion === undefined ? undefined : new Date(linkedVersion),
+        );
+      });
+      const change = { assignee: LINEAR_USERS.bob, updatedFrom: { assigneeId: null }, updatedAt: reported };
+
+      const result = await deliver(signedDelivery(issueUpdatePayload(change)));
+
+      expect(result).toMatchObject({
+        status: 200,
+        body: { outcome: "ignored", message: "No AgencyOS task is linked to this Linear issue" },
+      });
+      expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({
+        assignee: "carol@agency.test",
+        linearIssueId: NEW_ISSUE_ID,
+      });
+      expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+      expect(mirrorElsewhere).not.toHaveBeenCalled();
+      expect(await events.get(keyOf(change))).toMatchObject({ status: "finished" });
+    },
+  );
+
+  it("reads the Task again before each try, so it finds nothing to apply, log or mirror when AgencyOS saved the reported status while the delivery waited", async () => {
+    const { tasks, syncLogs, events, mirrorElsewhere, sleep, task, deliver } = await setup();
+    const finish = await pushUnderWay(tasks, task);
+    sleep.mockImplementationOnce(async () => {
+      // While the delivery waits, AgencyOS saves In Progress and the push finishes, keeping no version.
+      await tasks.updateByTenantAndId("tenant-a", task.id, { status: "in_progress" });
+      await finish();
+    });
+    const change = { ...statusChange, updatedAt: after(1) };
+
+    const result = await deliver(signedDelivery(issueUpdatePayload(change)));
+
+    expect(result).toMatchObject({ status: 200, body: { outcome: "unchanged", patch: {} } });
+    expect(sleep).toHaveBeenCalledOnce();
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(mirrorElsewhere).not.toHaveBeenCalled();
+    expect(await events.get(keyOf(change))).toMatchObject({ status: "finished" });
+  });
+});
+
+describe("handleLinearWebhook keeps a save made during a push", () => {
+  it("keeps a save made during a push when Linear's report of that push arrives before the push finishes", async () => {
+    const { tasks, syncLogs, events, deliver, advance } = await setup();
+    let version = Date.parse("2026-12-10T11:00:00.000Z");
+    const linear = createUuidLinearClient({}, { versionAt: () => new Date((version += 1)) });
+    const issue = await linear.client.createIssue({ title: "T", description: "", status: "unstarted", assignee: null });
+    const task = await tasks.create({
+      tenantId: "tenant-a",
+      projectId: "project-1",
+      title: "T",
+      description: "",
+      status: "todo",
+      assignee: null,
+      linearIssueId: issue.id,
+    });
+    // Linear applies the first push at once and answers it only when the test says.
+    const update = linear.client.updateIssue;
+    let applied = () => undefined as void;
+    const appliedFirst = new Promise<void>((resolve) => {
+      applied = resolve;
+    });
+    let respond = () => undefined as void;
+    const answer = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    const received: Array<string | undefined> = [];
+    linear.client.updateIssue = async (id, input): Promise<LinearIssue> => {
+      const result = await update(id, input);
+      received.push(input.status);
+      if (received.length === 1) {
+        applied();
+        await answer;
+      }
+      return result;
+    };
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+
+    const first = sync((await tasks.updateByTenantAndId("tenant-a", task.id, { status: "in_progress" }))!);
+    await appliedFirst;
+    const pushedFirst = linear.issues.get(issue.id)!.updatedAt!.toISOString();
+    expect((await sync((await tasks.updateByTenantAndId("tenant-a", task.id, { status: "done" }))!)).status).toBe("superseded");
+    // Linear's report of the first push arrives while that push waits for its answer.
+    const echo = {
+      issueId: issue.id,
+      title: "T",
+      description: "",
+      state: LINEAR_STATES.inProgress,
+      assignee: null,
+      updatedFrom: { stateId: LINEAR_STATES.todo.id },
+      updatedAt: pushedFirst,
+    };
+    const held = await deliver(signedDelivery(issueUpdatePayload(echo)));
+    respond();
+    await first;
+    advance(60_000);
+    const resent = await deliver(signedDelivery(issueUpdatePayload({ ...echo, webhookTimestamp: NOW + 60_000 })));
+
+    expect(held).toEqual({ status: 503, body: PUSH_UNDER_WAY });
+    expect(resent).toMatchObject({ status: 200, body: { outcome: "ignored", message: NOT_NEWER } });
+    expect(received).toEqual(["started", "completed"]);
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toMatchObject({ status: "done" });
+    expect(linear.issues.get(issue.id)).toMatchObject({ status: "completed" });
+    expect(await events.get(keyOf(echo))).toMatchObject({ status: "finished" });
+  });
+});
+
+describe("handleLinearWebhook for a Task whose assignee matches no single Linear user", () => {
+  it("applies Linear's report of an earlier push at once during a later push, as before versions, so the Task and Linear end on the later save", async () => {
+    const { tasks, syncLogs, deliver, advance } = await setup();
+    let version = Date.parse("2026-12-10T11:00:00.000Z");
+    // As the adapter: "tech-lead" is no Linear user, so the issue's assignee stays as it is and no push keeps a version.
+    const linear = createUuidLinearClient(
+      { [LINEAR_USERS.alice.id]: [LINEAR_USERS.alice.email] },
+      { versionAt: () => new Date((version += 1)), assignsOnlyMatchedUsers: true },
+    );
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+    const created = await tasks.create({
+      tenantId: "tenant-a",
+      projectId: "project-1",
+      title: "T",
+      description: "",
+      status: "todo",
+      assignee: "tech-lead",
+    });
+    await sync(created);
+    const id = created.id;
+    const issueId = (await tasks.getByTenantAndId("tenant-a", id))!.linearIssueId!;
+    const save = async (patch: { status?: Task["status"]; title?: string }) =>
+      (await tasks.updateByTenantAndId("tenant-a", id, patch))!;
+    /** Linear's report of the last write to the issue, which moved it from `from`. */
+    const reportOfLastWrite = (from: (typeof LINEAR_STATES)[keyof typeof LINEAR_STATES]) => {
+      const issue = linear.issues.get(issueId)!;
+      const state = { unstarted: LINEAR_STATES.todo, started: LINEAR_STATES.inProgress, completed: LINEAR_STATES.done }[
+        issue.status as "unstarted" | "started" | "completed"
+      ];
+      return {
+        issueId,
+        title: issue.title,
+        description: issue.description,
+        state,
+        assignee: null,
+        updatedFrom: { stateId: from.id },
+        updatedAt: issue.updatedAt!.toISOString(),
+      };
+    };
+
+    // AgencyOS: In Progress, pushed; Linear's report of that push is slow to arrive.
+    await sync(await save({ status: "in_progress" }));
+    const first = reportOfLastWrite(LINEAR_STATES.todo);
+    // AgencyOS: Done; Linear carries out its push and answers late.
+    const update = linear.client.updateIssue;
+    let landed = () => undefined as void;
+    const hasLanded = new Promise<void>((resolve) => {
+      landed = resolve;
+    });
+    let answer = () => undefined as void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    linear.client.updateIssue = async (issue, input): Promise<LinearIssue> => {
+      const result = await update(issue, input);
+      landed();
+      await answered;
+      return result;
+    };
+    const pushing = sync(await save({ status: "done" }));
+    await hasLanded;
+    const second = reportOfLastWrite(LINEAR_STATES.inProgress);
+
+    // The report of the first push arrives while the second is under way.
+    const firstTry = await deliver(signedDelivery(issueUpdatePayload(first)));
+    answer();
+    await pushing;
+    linear.client.updateIssue = update;
+    await deliver(signedDelivery(issueUpdatePayload(second)));
+    if (firstTry.status === 503) {
+      advance(60_000);
+      await deliver(signedDelivery(issueUpdatePayload({ ...first, webhookTimestamp: NOW + 60_000 })));
+    }
+    await sync(await save({ title: "T3" }));
+
+    expect(firstTry).toMatchObject({ status: 200, body: { outcome: "success", patch: { status: "in_progress" } } });
+    expect((await tasks.getByTenantAndId("tenant-a", id))!.status).toBe("done");
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: null });
   });
 });

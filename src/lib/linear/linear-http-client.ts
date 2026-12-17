@@ -12,6 +12,7 @@ import {
   type LinearClient,
   type LinearIssue,
 } from "./linear-client";
+import { readLinearTimestamp } from "./linear-timestamp";
 import type { LinearIssueStatus, LinearOutboundIssue } from "./map-task";
 
 export type LinearHttpClientDeps = {
@@ -88,6 +89,14 @@ const ISSUE_FIELDS = `
       state { type }
       assignee { id name displayName email }`;
 
+// IssuePayload.issue is "The issue returned by the mutation, with its
+// resulting values", and Issue.updatedAt is "When the resource was last
+// meaningfully updated, in UTC": the version a push keeps, so Linear's
+// webhook can tell its report of the push. Only the mutations select it.
+// https://github.com/linear/linear/blob/b797096f0d5a3a53c88e6203da9b657542e9d776/packages/sdk/src/schema.graphql
+const ANSWERED_ISSUE_FIELDS = `${ISSUE_FIELDS}
+      updatedAt`;
+
 const TEAM_STATES_QUERY = `query TeamWorkflowStates($teamId: String!, $first: Int!) {
   team(id: $teamId) {
     id
@@ -122,7 +131,7 @@ const ISSUE_QUERY = `query Issue($id: String!) {
 const ISSUE_CREATE_MUTATION = `mutation IssueCreate($input: IssueCreateInput!) {
   issueCreate(input: $input) {
     success
-    issue {${ISSUE_FIELDS}
+    issue {${ANSWERED_ISSUE_FIELDS}
     }
   }
 }`;
@@ -130,7 +139,7 @@ const ISSUE_CREATE_MUTATION = `mutation IssueCreate($input: IssueCreateInput!) {
 const ISSUE_UPDATE_MUTATION = `mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) {
     success
-    issue {${ISSUE_FIELDS}
+    issue {${ANSWERED_ISSUE_FIELDS}
     }
   }
 }`;
@@ -428,12 +437,15 @@ const toLinearIssue = (
     assignee = user;
   }
 
+  // A version that cannot be read is not an error: the push keeps none.
+  const updatedAt = acted ? readLinearTimestamp(value.updatedAt) : undefined;
   return {
     id,
     title,
     description,
     status,
     assignee: assigneeOf(assignee, requestedAssignee),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
   };
 };
 

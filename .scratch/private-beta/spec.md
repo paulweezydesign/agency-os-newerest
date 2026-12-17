@@ -10,9 +10,9 @@ The readiness work checked the app in a browser, on a production build, against 
 
 ## How the tickets were written
 
-For tickets 01 to 14, one agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. Tickets 15 and 16 came later, from the independent checks of the audit fix and the agent chat fix; they say so, and were not re-checked by a second agent. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
+For tickets 01 to 14, one agent checked each suspected fault against the code and wrote the ticket. A second agent then tried to disprove every claim and corrected or removed what did not hold. Tickets 15 and 16 came later, from the independent checks of the audit fix and the agent chat fix, and ticket 17 on December 15 from the independent check of ticket 10; they say so, and were not re-checked by a second agent. A ticket states only what was read in the code on December 14, with `path:line` citations. Code moves, so re-read the cited lines before acting on one.
 
-Tickets 11 and 13 are resolved: ticket 13 on December 14, ticket 11 on December 15 by pull request #43 on `main`. The other fourteen are open.
+Tickets 01, 06, 09, 10, 11, 13 and 17 are resolved: ticket 13 on December 14, ticket 11 on December 15 by pull request #43 on `main`, and tickets 01, 06, 09, 10 and 17 on December 15 on the follow-up branch. The other ten are open.
 
 On December 15 the follow-up branch took in `main` (up to `e89ce49`), and `docs/ship-checklist.md` grew. A ticket's `docs/ship-checklist.md:<line>` points at the version of December 14 (`git show e1b8397:docs/ship-checklist.md`); find the cited text by its words in today's version.
 
@@ -25,4 +25,4 @@ On December 15 the follow-up branch took in `main` (up to `e89ce49`), and `docs/
 ## Not here
 
 - The steps only the owner can do before the beta opens: `docs/ship-checklist.md`.
-- Tracker and payment follow-ups from the integrations work: `.scratch/real-integrations/issues/` (tickets 34 and 35 are still open).
+- Tracker and payment follow-ups from the integrations work: `.scratch/real-integrations/issues/` (tickets 34 to 39 are still open).
