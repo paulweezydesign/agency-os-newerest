@@ -11,6 +11,7 @@ A private beta for one operator:
 - The owner signs in with GitHub. Only GitHub accounts on the allowlist get in.
 - Real Clients, Projects and Tasks, the approval queue and the audit log (`/dashboard/audit-log`), stored in MongoDB.
 - Every outside service is off: no email, no payments, no Slack, no tracker sync, no AI model. A request that needs one is refused and says which variables are missing. Each service can be switched on later, one at a time ([Connecting outside services](integrations.md)).
+- Connected on the beta since: Resend, Stripe (test mode, with its webhook secret) and OpenAI, by December 17, 2026. Approved emails now really send, and approved Deposits create test-mode Checkout links.
 - Not included: client sign-in to the portal, public lead capture, live payments, automatic outbound messages, more than one tenant.
 
 ## Where it stands
