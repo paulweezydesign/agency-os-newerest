@@ -28,6 +28,7 @@ const storage = vi.hoisted(() => {
     getTaskService: vi.fn(async () => service).mockName("getTaskService"),
     getPolicyGateService: vi.fn(async () => service).mockName("getPolicyGateService"),
     getArtifactService: vi.fn(async () => service).mockName("getArtifactService"),
+    getDepositService: vi.fn(async () => service).mockName("getDepositService"),
   };
   return { operation, service, append, getters };
 });
@@ -43,6 +44,7 @@ vi.mock("@/lib/agent-action-logs/get-agent-action-log-repository", () => ({
   getAgentActionLogRepository: async () => ({ append: storage.append }),
 }));
 vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: storage.getters.getArtifactService }));
+vi.mock("@/lib/stripe/get-deposit-service", () => ({ getDepositService: storage.getters.getDepositService }));
 
 import { createClientAction } from "./clients/actions";
 import { createProjectAction } from "./clients/[clientId]/actions";
@@ -52,6 +54,7 @@ import {
   createArtifactAction,
   createTaskAction,
   recordProjectSpendAction,
+  requestDepositAction,
   sendSowAction,
   updateTaskStatusAction,
 } from "./projects/[projectId]/actions";
@@ -94,6 +97,7 @@ const actions: Action[] = [
   { name: "createTaskAction", writes: "create", run: () => createTaskAction("project-synthetic", {}, form()) },
   { name: "updateTaskStatusAction", writes: "update", run: () => updateTaskStatusAction("project-synthetic", "task-synthetic", "done") },
   { name: "recordProjectSpendAction", writes: "recordSpend", audited: true, run: () => recordProjectSpendAction("project-synthetic", {}, form()) },
+  { name: "requestDepositAction", writes: "requestDeposit", run: () => requestDepositAction("project-synthetic", {}, form()) },
   { name: "bindGithubRepoAction", writes: "bindGithubRepo", audited: true, run: () => bindGithubRepoAction("project-synthetic", {}, form()) },
   { name: "createArtifactAction", writes: "createProjectBrief", run: () => createArtifactAction("project-synthetic", {}, form()) },
   { name: "sendSowAction", writes: "sendSowToClient", run: () => sendSowAction("project-synthetic", "artifact-synthetic") },

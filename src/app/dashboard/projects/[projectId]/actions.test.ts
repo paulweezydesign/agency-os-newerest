@@ -14,10 +14,12 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService, type ProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
+import { createDepositService, type DepositService } from "@/lib/stripe/deposit-service";
 
 const mocks = vi.hoisted(() => ({
   service: undefined as ArtifactService | undefined,
   projects: undefined as ProjectService | undefined,
+  deposits: undefined as DepositService | undefined,
 }));
 
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
@@ -28,8 +30,11 @@ vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({
 vi.mock("@/lib/projects/get-project-service", () => ({
   getProjectService: async () => mocks.projects!,
 }));
+vi.mock("@/lib/stripe/get-deposit-service", () => ({
+  getDepositService: async () => mocks.deposits!,
+}));
 
-import { bindGithubRepoAction, recordProjectSpendAction, sendSowAction } from "./actions";
+import { bindGithubRepoAction, recordProjectSpendAction, requestDepositAction, sendSowAction } from "./actions";
 
 const TENANT = "tenant-default";
 const operator = {
@@ -72,6 +77,7 @@ const createWorld = async (contactEmail?: string) => {
       projectId: project.id, title: "Website SOW", body: "Scope and price", correlationId: "corr-artifact",
       actorName: "agent-operator" });
   mocks.service = service;
+  mocks.deposits = createDepositService({ projects, policyGates });
   return { gates, project, create };
 };
 
@@ -125,6 +131,66 @@ describe("sendSowAction", () => {
     expect(await sendSowAction(project.id, sow.id)).toEqual({ error: "Forbidden" });
     expect(await gates.listByTenant(TENANT)).toEqual([]);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestDepositAction", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const amount = (value: string) => {
+    const data = new FormData();
+    data.set("amount", value);
+    return data;
+  };
+
+  it("opens a pending Deposit gate for the amount and refreshes both pages", async () => {
+    signIn(operator);
+    const { gates, project } = await createWorld("owner@acme.test");
+
+    const result = await requestDepositAction(project.id, {}, amount("4000"));
+
+    expect(result).toEqual({
+      success: "Deposit requested. Approve it in the approval queue to create the Checkout link.",
+    });
+    const [gate] = await gates.listByTenant(TENANT);
+    expect(gate).toMatchObject({
+      actionType: "invoice_or_deposit", status: "pending", effectRan: false, projectId: project.id,
+      requestedBy: "user-operator",
+      payload: { kind: "deposit", amount: 4000, projectId: project.id, currency: "usd" },
+    });
+    expect(revalidatePath).toHaveBeenCalledWith(`/dashboard/projects/${project.id}`);
+    expect(revalidatePath).toHaveBeenCalledWith("/dashboard/policy-gates");
+  });
+
+  it.each(["0", "-5", "abc"])("refuses the amount %s as the field's fault, and queues nothing", async (typed) => {
+    signIn(operator);
+    const { gates, project } = await createWorld();
+
+    expect(await requestDepositAction(project.id, {}, amount(typed))).toEqual({
+      error: "Enter an amount in dollars greater than 0.", invalid: true,
+    });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown Project", async () => {
+    signIn(operator);
+    const { gates } = await createWorld();
+
+    expect(await requestDepositAction("project-missing", {}, amount("100"))).toEqual({
+      error: "Project not found",
+    });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it("refuses a Client", async () => {
+    signIn({ user: { ...operator.user, role: "client" } });
+    const { gates, project } = await createWorld();
+
+    expect(await requestDepositAction(project.id, {}, amount("100"))).toEqual({ error: "Forbidden" });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
   });
 });
 

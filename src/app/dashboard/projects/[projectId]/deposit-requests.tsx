@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { VariableNames } from "@/app/dashboard/policy-gates/gate-outcome";
 import type { DepositRequest } from "@/lib/stripe/deposit-request-schemas";
 import {
@@ -32,6 +33,8 @@ type DepositRequestsProps = {
   now: Date;
   /** Variable names the Stripe webhook still needs; empty when it is connected. */
   webhookMissing: string[];
+  /** The form that asks for a new Deposit. */
+  requestForm?: ReactNode;
 };
 
 export const DepositRequests = ({
@@ -39,6 +42,7 @@ export const DepositRequests = ({
   depositTotal,
   now,
   webhookMissing,
+  requestForm,
 }: DepositRequestsProps) => (
   <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
     <h2 className="text-lg font-medium text-slate-900">Deposits</h2>
@@ -56,6 +60,7 @@ export const DepositRequests = ({
     <p className="mt-2 text-sm font-medium text-slate-900">
       Credited to this Project: {formatUsd(depositTotal)}
     </p>
+    {requestForm}
     {requests.length === 0 ? (
       <p className="mt-4 text-sm text-slate-600">No Deposit requested yet.</p>
     ) : (

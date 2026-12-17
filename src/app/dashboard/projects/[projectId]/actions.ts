@@ -21,6 +21,8 @@ import {
   handleUpdateTask,
 } from "@/lib/tasks/tasks-api";
 import { getTaskService } from "@/lib/tasks/get-task-service";
+import { handleStartDeposit } from "@/lib/stripe/deposits-api";
+import { getDepositService } from "@/lib/stripe/get-deposit-service";
 
 export type TaskActionState = {
   error?: string;
@@ -30,6 +32,13 @@ export type SpendActionState = {
   error?: string;
   /** The submitted value was refused, as opposed to a failure that is not the field's. */
   invalid?: true;
+};
+
+export type DepositActionState = {
+  error?: string;
+  /** The submitted value was refused, as opposed to a failure that is not the field's. */
+  invalid?: true;
+  success?: string;
 };
 
 export type GithubBindActionState = {
@@ -132,6 +141,42 @@ export const recordProjectSpendAction = async (
   return {
     error:
       "error" in result.body ? result.body.error : "Unable to record spend",
+    ...(result.status === 400 ? { invalid: true } : {}),
+  };
+};
+
+/**
+ * Asks for a Deposit: opens an `invoice_or_deposit` policy gate for the amount.
+ * Nothing goes to Stripe until an operator approves the gate.
+ */
+export const requestDepositAction = async (
+  projectId: string,
+  _prev: DepositActionState,
+  formData: FormData,
+): Promise<DepositActionState> => {
+  const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
+  const result = await handleStartDeposit({
+    session,
+    deposits: await getDepositService(),
+    projectId,
+    body: { amount: formData.get("amount") },
+  });
+
+  if (result.status === 201) {
+    revalidatePath(`/dashboard/projects/${projectId}`);
+    revalidatePath("/dashboard/policy-gates");
+    return { success: "Deposit requested. Approve it in the approval queue to create the Checkout link." };
+  }
+
+  return {
+    error:
+      result.status === 400
+        ? "Enter an amount in dollars greater than 0."
+        : "error" in result.body
+          ? result.body.error
+          : "Unable to request a Deposit",
     ...(result.status === 400 ? { invalid: true } : {}),
   };
 };

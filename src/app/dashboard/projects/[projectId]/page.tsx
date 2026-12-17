@@ -22,6 +22,7 @@ import { CreateDesignReviewForm } from "./create-design-review-form";
 import { CreateTaskForm } from "./create-task-form";
 import { DepositRequests } from "./deposit-requests";
 import { RecordSpendForm } from "./record-spend-form";
+import { RequestDepositForm } from "./request-deposit-form";
 import { SendSowButton } from "./send-sow-button";
 import { TaskBoard } from "./task-board";
 
@@ -147,6 +148,7 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
         depositTotal={project.depositTotal}
         now={new Date()}
         webhookMissing={describeIntegration("stripeWebhook").missing}
+        requestForm={<RequestDepositForm projectId={projectId} />}
       />
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
