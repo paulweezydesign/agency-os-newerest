@@ -192,6 +192,45 @@ export async function checkProjectAndTasks(ctx, operator) {
   await page.goto(`${ctx.url}/dashboard/clients/${ctx.data.clientId}`);
   await hydrated(page);
   const projectForm = formWith(page, "Create project");
+  // First an end date before the start: the browser lets it through and the server refuses it.
+  const earlyEnd = "2027-01-15";
+  await projectForm.getByLabel("Name").fill(PROJECT.name);
+  await projectForm.getByLabel("Budget").fill(PROJECT.budget);
+  await projectForm.getByLabel("Timeline start").fill(PROJECT.timelineStart);
+  await projectForm.getByLabel("Timeline end").fill(earlyEnd);
+  await projectForm.getByRole("button", { name: "Create project" }).click();
+  await projectForm.getByRole("alert").waitFor();
+  const endField = projectForm.getByLabel("Timeline end");
+  const refused = {
+    alert: (await projectForm.getByRole("alert").innerText()).trim(),
+    endInvalid: await endField.getAttribute("aria-invalid"),
+    endDescription: await endField.evaluate(field =>
+      (field.getAttribute("aria-describedby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent ?? "").join(" ").trim()),
+    otherInvalid: await projectForm.locator('[aria-invalid="true"]').count(),
+    focused: await endField.evaluate(field => field === document.activeElement),
+    kept: [
+      await projectForm.getByLabel("Name").inputValue(),
+      await projectForm.getByLabel("Budget").inputValue(),
+      await projectForm.getByLabel("Timeline start").inputValue(),
+      await endField.inputValue(),
+    ],
+    url: pathOf(page),
+  };
+  const refusedExpected = {
+    alert: "Nothing was saved: one field needs a change.",
+    endInvalid: "true",
+    endDescription: "The end date must be on or after the start date.",
+    otherInvalid: 1,
+    focused: true,
+    kept: [PROJECT.name, PROJECT.budget, PROJECT.timelineStart, earlyEnd],
+    url: `/dashboard/clients/${ctx.data.clientId}`,
+  };
+  ctx.check({
+    id: "3.0", name: "A Project whose end is before its start is refused, the message sits on Timeline end, and nothing typed is lost", page,
+    expected: refusedExpected,
+    seen: refused,
+    pass: JSON.stringify(refused) === JSON.stringify(refusedExpected),
+  });
   await projectForm.getByLabel("Name").fill(PROJECT.name);
   await projectForm.getByLabel("Budget").fill(PROJECT.budget);
   await projectForm.getByLabel("Timeline start").fill(PROJECT.timelineStart);

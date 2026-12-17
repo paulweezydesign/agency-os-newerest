@@ -141,6 +141,30 @@ export const readEmailPayload = (payload: Record<string, unknown>): Email => ({
   clientId: typeof payload.clientId === "string" ? payload.clientId : undefined,
 });
 
+/**
+ * Every field `readEmailPayload` would refuse, by field name, each with its
+ * own reason, so a form can say which field to fix. Empty when it would pass.
+ */
+export const emailPayloadFieldErrors = (
+  payload: Record<string, unknown>,
+): Record<string, string> => {
+  const checks: Record<string, () => unknown> = {
+    to: () => readRecipient(payload.to, "The recipient"),
+    subject: () => readText(payload.subject, "The email has no subject."),
+    body: () => readText(payload.body, "The email has no body."),
+  };
+  const errors: Record<string, string> = {};
+  for (const [field, check] of Object.entries(checks)) {
+    try {
+      check();
+    } catch (error) {
+      if (!(error instanceof InvalidPolicyGateEffectError)) throw error;
+      errors[field] = error.reason;
+    }
+  }
+  return errors;
+};
+
 // Settings that are set but unusable are refused here, before the claim,
 // with the adapter's own explanation, so the gate stays pending.
 const checkProviderSettings = (provider: Effect["provider"], env?: EnvSource): void => {

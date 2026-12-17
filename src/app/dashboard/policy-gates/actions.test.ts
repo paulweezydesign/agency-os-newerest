@@ -52,14 +52,21 @@ describe("requestClientEmailGateAction", () => {
   });
 
   it.each([
-    [{ subject: "Kickoff", body: "Hello" }, "The recipient must be one email address such as name@example.com, without a display name."],
-    [{ ...email, to: "Lead <lead@client.test>" }, "The recipient must be one email address such as name@example.com, without a display name."],
-    [{ to: "lead@client.test", subject: "Kickoff" }, "The email has no body."],
-    [{ to: "lead@client.test", body: "Hello", subject: " " }, "The email has no subject."],
-  ])("refuses %j without queuing a gate that could never be sent", async (fields, error) => {
+    [{ subject: "Kickoff", body: "Hello" }, { to: "The recipient must be one email address such as name@example.com, without a display name." }],
+    [{ ...email, to: "Lead <lead@client.test>" }, { to: "The recipient must be one email address such as name@example.com, without a display name." }],
+    [{ to: "lead@client.test", subject: "Kickoff" }, { body: "The email has no body." }],
+    [{ to: "lead@client.test", body: "Hello", subject: " " }, { subject: "The email has no subject." }],
+    [{ subject: " " }, { to: "The recipient must be one email address such as name@example.com, without a display name.", subject: "The email has no subject.", body: "The email has no body." }],
+  ])("refuses %j without queuing a gate that could never be sent", async (fields, fieldErrors) => {
     const result = await requestClientEmailGateAction({}, form(fields));
 
-    expect(result).toEqual({ error });
+    const count = Object.keys(fieldErrors).length;
+    expect(result).toEqual({
+      error: count === 1
+        ? "Nothing was saved: one field needs a change."
+        : `Nothing was saved: ${count} fields need a change.`,
+      fieldErrors,
+    });
     expect(await mocks.world!.service.list("tenant-default")).toEqual([]);
     expect(revalidatePath).not.toHaveBeenCalled();
   });

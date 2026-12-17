@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { invalidRequestBody, type FieldErrors } from "@/lib/forms/field-errors";
 import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
@@ -13,7 +14,7 @@ import {
   type Task,
 } from "./schemas";
 
-type ErrorBody = { error: string };
+type ErrorBody = { error: string; fieldErrors?: FieldErrors };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
@@ -88,7 +89,7 @@ export const handleCreateTask = async ({
     }
 
     if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
+      return { status: 400, body: invalidRequestBody(error) };
     }
 
     throw error;
@@ -145,7 +146,7 @@ export const handleUpdateTask = async ({
     }
 
     if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
+      return { status: 400, body: invalidRequestBody(error) };
     }
 
     throw error;

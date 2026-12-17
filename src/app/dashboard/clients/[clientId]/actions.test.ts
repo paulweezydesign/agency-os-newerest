@@ -55,6 +55,30 @@ describe("createProjectAction", () => {
     vi.restoreAllMocks();
   });
 
+  it("names the field a refused value belongs to, and saves nothing", async () => {
+    signIn("agent-operator");
+    const { append, client } = await createWorld();
+    const data = form();
+    data.set("name", "   ");
+    data.set("timelineEnd", "2026-08-01");
+
+    expect(await createProjectAction(client.id, {}, data)).toEqual({
+      error: "Nothing was saved: 2 fields need a change.",
+      fieldErrors: {
+        name: "Enter the project's name.",
+        timelineEnd: "The end date must be on or after the start date.",
+      },
+    });
+
+    data.set("name", "Website");
+    expect(await createProjectAction(client.id, {}, data)).toEqual({
+      error: "Nothing was saved: one field needs a change.",
+      fieldErrors: { timelineEnd: "The end date must be on or after the start date." },
+    });
+    expect(await world.service!.listByClient("tenant-default", client.id)).toEqual([]);
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it.each(["agent-operator", "admin"])(
     "writes one projects.create entry naming the %s and a correlation id",
     async (role) => {

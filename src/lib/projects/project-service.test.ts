@@ -163,7 +163,7 @@ describe("createProjectService", () => {
       await expect(
         projects.bindGithubRepo({ tenantId: "tenant-a", projectId: created.id, githubRepo }),
         githubRepo,
-      ).rejects.toThrow("GitHub repo must be owner/name");
+      ).rejects.toThrow("Enter the repository as owner/name, such as acme/website.");
     }
     expect((await projects.get("tenant-a", created.id))?.githubRepo).toBe(
       "acme/website",

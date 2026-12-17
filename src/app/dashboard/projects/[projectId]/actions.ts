@@ -9,6 +9,7 @@ import {
   handleCreateArtifact,
   handleSendSow,
 } from "@/lib/project-artifacts/artifacts-api";
+import { fieldErrorSummary, refusedState, type FieldErrors } from "@/lib/forms/field-errors";
 import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
 import type { ArtifactKind } from "@/lib/project-artifacts/schemas";
 import {
@@ -26,10 +27,14 @@ import { getDepositService } from "@/lib/stripe/get-deposit-service";
 
 export type TaskActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
 };
 
 export type SpendActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
   /** The submitted value was refused, as opposed to a failure that is not the field's. */
   invalid?: true;
 };
@@ -43,12 +48,16 @@ export type DepositActionState = {
 
 export type GithubBindActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
   /** The submitted value was refused, as opposed to a failure that is not the field's. */
   invalid?: true;
 };
 
 export type ArtifactActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
 };
 
 export type SowSendActionState = {
@@ -86,9 +95,7 @@ export const createTaskAction = async (
     return {};
   }
 
-  return {
-    error: "error" in result.body ? result.body.error : "Unable to create task",
-  };
+  return refusedState(result.body, "Unable to create task");
 };
 
 export const updateTaskStatusAction = async (
@@ -139,8 +146,7 @@ export const recordProjectSpendAction = async (
   }
 
   return {
-    error:
-      "error" in result.body ? result.body.error : "Unable to record spend",
+    ...refusedState(result.body, "Unable to record spend"),
     ...(result.status === 400 ? { invalid: true } : {}),
   };
 };
@@ -206,10 +212,7 @@ export const bindGithubRepoAction = async (
   }
 
   return {
-    error:
-      "error" in result.body
-        ? result.body.error
-        : "Unable to bind GitHub repo",
+    ...refusedState(result.body, "Unable to bind GitHub repo"),
     ...(result.status === 400 ? { invalid: true } : {}),
   };
 };
@@ -232,7 +235,8 @@ export const createArtifactAction = async (
 ): Promise<ArtifactActionState> => {
   const kind = parseArtifactKind(formData.get("kind"));
   if (!kind) {
-    return { error: "Invalid artifact kind" };
+    const fieldErrors = { kind: "Choose one of the listed kinds." };
+    return { error: fieldErrorSummary(fieldErrors), fieldErrors };
   }
 
   const session = toAuthSession(await auth());
@@ -256,10 +260,7 @@ export const createArtifactAction = async (
     return {};
   }
 
-  return {
-    error:
-      "error" in result.body ? result.body.error : "Unable to create artifact",
-  };
+  return refusedState(result.body, "Unable to create artifact");
 };
 
 export const sendSowAction = async (

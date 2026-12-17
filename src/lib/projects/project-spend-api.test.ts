@@ -165,7 +165,7 @@ describe("project spend API handlers", () => {
 
     expect(result).toEqual({
       status: 400,
-      body: { error: "Invalid request" },
+      body: { error: "Invalid request", fieldErrors: { amount: "Enter an amount greater than zero." } },
     });
   });
 });

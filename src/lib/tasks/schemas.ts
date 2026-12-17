@@ -3,7 +3,7 @@ import { z } from "zod";
 export const taskStatusSchema = z.enum(["todo", "in_progress", "done"]);
 
 export const createTaskInputSchema = z.object({
-  title: z.string().trim().min(1, "Task title is required"),
+  title: z.string().trim().min(1, "Enter a title for the task."),
   description: z.string().trim().optional(),
   assignee: z.string().trim().min(1).nullable().optional(),
 });

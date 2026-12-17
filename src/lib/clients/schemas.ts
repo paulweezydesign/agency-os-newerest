@@ -10,8 +10,12 @@ export const pipelineStageSchema = z.enum([
 ]);
 
 export const createClientInputSchema = z.object({
-  name: z.string().trim().min(1, "Client name is required"),
-  contactEmail: z.string().trim().email().optional(),
+  name: z.string().trim().min(1, "Enter the client's name."),
+  contactEmail: z
+    .string()
+    .trim()
+    .email("Enter one email address, such as name@example.com.")
+    .optional(),
 });
 
 export const updateClientPipelineInputSchema = z.object({

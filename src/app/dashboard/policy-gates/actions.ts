@@ -4,9 +4,9 @@ import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
 import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
-import { readEmailPayload } from "@/lib/policy-gates/effects";
+import { fieldErrorSummary, type FieldErrors } from "@/lib/forms/field-errors";
+import { emailPayloadFieldErrors } from "@/lib/policy-gates/effects";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
-import { InvalidPolicyGateEffectError } from "@/lib/policy-gates/policy-gate-service";
 import {
   handleDecidePolicyGate,
   handleRequestPolicyGate,
@@ -22,10 +22,15 @@ const readField = (formData: FormData, name: string): string => {
   return typeof value === "string" ? value : "";
 };
 
+export type ClientEmailActionState = PolicyGateActionState & {
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
+};
+
 export const requestClientEmailGateAction = async (
-  _prev: PolicyGateActionState,
+  _prev: ClientEmailActionState,
   formData: FormData,
-): Promise<PolicyGateActionState> => {
+): Promise<ClientEmailActionState> => {
   const session = toAuthSession(await auth());
   const accessError = getApiSessionAccessError(session);
   if (accessError) return { error: accessError.body.error };
@@ -35,11 +40,9 @@ export const requestClientEmailGateAction = async (
     body: readField(formData, "body"),
   };
   // The same check approval makes, so a gate that could never be sent is not queued.
-  try {
-    readEmailPayload(payload);
-  } catch (error) {
-    if (error instanceof InvalidPolicyGateEffectError) return { error: error.reason };
-    throw error;
+  const fieldErrors = emailPayloadFieldErrors(payload);
+  if (Object.keys(fieldErrors).length > 0) {
+    return { error: fieldErrorSummary(fieldErrors), fieldErrors };
   }
 
   const service = await getPolicyGateService();

@@ -55,7 +55,8 @@ export const BindGithubForm = ({
       </Button>
       {state.error ? (
         <p id={errorId} role="alert" className="text-sm text-red-700 sm:basis-full">
-          {state.error}
+          {/* One field: what is wrong with it is said right under it, by name. */}
+          {state.fieldErrors?.githubRepo ?? state.error}
         </p>
       ) : null}
     </form>

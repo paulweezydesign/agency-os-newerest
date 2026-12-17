@@ -2,13 +2,15 @@ import { z } from "zod";
 
 export const createProjectInputSchema = z
   .object({
-    name: z.string().trim().min(1, "Project name is required"),
-    budget: z.coerce.number().nonnegative("Budget must be zero or greater"),
-    timelineStart: z.string().trim().min(1, "Timeline start is required"),
-    timelineEnd: z.string().trim().min(1, "Timeline end is required"),
+    name: z.string().trim().min(1, "Enter the project's name."),
+    budget: z.coerce
+      .number({ error: "Enter the budget as a number, such as 5000." })
+      .nonnegative("The budget can't be less than zero."),
+    timelineStart: z.string().trim().min(1, "Choose a start date."),
+    timelineEnd: z.string().trim().min(1, "Choose an end date."),
   })
   .refine((value) => value.timelineEnd >= value.timelineStart, {
-    message: "Timeline end must be on or after start",
+    message: "The end date must be on or after the start date.",
     path: ["timelineEnd"],
   });
 
@@ -26,22 +28,26 @@ export const projectSchema = z.object({
   createdAt: z.string().min(1),
 });
 
+const GITHUB_REPO_FORMAT = "Enter the repository as owner/name, such as acme/website.";
+
 export const bindGithubRepoInputSchema = z.object({
   githubRepo: z
     .string()
     .trim()
     .regex(
       /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
-      "GitHub repo must be owner/name",
+      GITHUB_REPO_FORMAT,
     )
     .refine(
       (repo) => repo.split("/").every((segment) => segment !== "." && segment !== ".."),
-      "GitHub repo must be owner/name",
+      GITHUB_REPO_FORMAT,
     ),
 });
 
 export const recordProjectSpendInputSchema = z.object({
-  amount: z.coerce.number().positive("Spend amount must be greater than zero"),
+  amount: z.coerce
+    .number({ error: "Enter the amount as a number, such as 250." })
+    .positive("Enter an amount greater than zero."),
 });
 
 /** A paid Checkout Session credited to a Project, in US dollars. */

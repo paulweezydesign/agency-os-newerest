@@ -62,6 +62,7 @@ const FORMS = [
     field: "amount",
     valid: "250",
     invalid: "-5",
+    message: "Enter an amount greater than zero.",
     render: () => renderToStaticMarkup(createElement(RecordSpendForm, { projectId: "project-1" })),
   },
   {
@@ -70,11 +71,12 @@ const FORMS = [
     field: "githubRepo",
     valid: "acme/site",
     invalid: "not a repository",
+    message: "Enter the repository as owner/name, such as acme/website.",
     render: () => renderToStaticMarkup(createElement(BindGithubForm, { projectId: "project-1" })),
   },
 ] as const;
 
-describe.each(FORMS)("the $name form", ({ action, field, valid, invalid, render }) => {
+describe.each(FORMS)("the $name form", ({ action, field, valid, invalid, message, render }) => {
   afterEach(() => {
     vi.restoreAllMocks();
     mocks.formState = {};
@@ -91,7 +93,11 @@ describe.each(FORMS)("the $name form", ({ action, field, valid, invalid, render 
     signIn({ user: { id: "user-operator", role: "agent-operator", tenantId: TENANT } });
     const { project } = await createProject();
 
-    expect(await action(project.id, {}, formWith(field, invalid))).toEqual({ error: "Invalid request", invalid: true });
+    expect(await action(project.id, {}, formWith(field, invalid))).toEqual({
+      error: "Nothing was saved: one field needs a change.",
+      fieldErrors: { [field]: message },
+      invalid: true,
+    });
   });
 
   it("does not blame the value when the audit entry could not be written", async () => {
