@@ -6,6 +6,7 @@ import {
 } from "./agents/project-manager";
 import { createSeedTeammateAgents } from "./agents/teammates";
 import { createProjectManagerGithubTools } from "./tools/github-tools";
+import { createProjectManagerBriefTools } from "./tools/project-brief-tools";
 import { createProjectManagerLookupTools } from "./tools/project-lookup-tools";
 import { createProjectManagerSpawnTools } from "./tools/spawn-tools";
 import { createProjectManagerTaskTools } from "./tools/task-tools";
@@ -40,6 +41,12 @@ export const createMastraApp = (options: CreateMastraAppOptions = {}) => {
       ? createProjectManagerLookupTools({
           ...projectManagerDeps,
           clientService: projectManagerDeps.clientService,
+        })
+      : {}),
+    ...(projectManagerDeps.artifactService
+      ? createProjectManagerBriefTools({
+          ...projectManagerDeps,
+          artifactService: projectManagerDeps.artifactService,
         })
       : {}),
     ...(projectManagerDeps.spawnService

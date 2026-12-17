@@ -8,6 +8,7 @@ const deps = vi.hoisted(() => ({
   getTaskService: vi.fn(async () => ({})),
   getProjectService: vi.fn(async () => ({})),
   getClientService: vi.fn(async () => ({})),
+  getArtifactService: vi.fn(async () => ({})),
   getByTenantAndId: vi.fn(async (_tenantId: string, id: string) => ({
     id,
     specialization: "Synthetic specialist",
@@ -25,6 +26,7 @@ const deps = vi.hoisted(() => ({
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/tasks/get-task-service", () => ({ getTaskService: deps.getTaskService }));
 vi.mock("@/lib/projects/get-project-service", () => ({ getProjectService: deps.getProjectService }));
+vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: deps.getArtifactService }));
 vi.mock("@/lib/clients/get-client-service", () => ({ getClientService: deps.getClientService }));
 vi.mock("@/lib/agents/get-spawn-service", () => ({ getSpawnService: deps.getSpawnService }));
 vi.mock("@/lib/agent-action-logs/mongoose-agent-action-log-repository", () => ({
