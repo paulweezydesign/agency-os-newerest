@@ -3,6 +3,8 @@ import type { MastraModelConfig } from "@mastra/core/llm";
 import { withoutMastraLogger } from "./without-mastra-logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
 import { createProjectManagerGithubTools } from "../tools/github-tools";
+import type { ProjectLookupToolDeps } from "../tools/project-lookup-tools";
+import { createProjectManagerLookupTools } from "../tools/project-lookup-tools";
 import type { SpawnToolDeps } from "../tools/spawn-tools";
 import { createProjectManagerSpawnTools } from "../tools/spawn-tools";
 import type { ProjectManagerTaskToolDeps } from "../tools/task-tools";
@@ -13,13 +15,17 @@ import {
 
 export type ProjectManagerAgentDeps = ProjectManagerTaskToolDeps &
   ProjectManagerGithubToolDeps &
-  Partial<SpawnToolDeps> & { model?: MastraModelConfig };
+  Partial<SpawnToolDeps> &
+  Partial<Pick<ProjectLookupToolDeps, "clientService">> & {
+    model?: MastraModelConfig;
+  };
 
 export const PROJECT_MANAGER_INSTRUCTIONS = `You are the Project Manager (agent) for AgencyOS.
 
 You orchestrate only. You decompose work, manage Tasks, monitor progress, unblock teammates, and tie-break. The Project Manager does not complete deliverable work itself (no writing code, research artifacts, designs, emails, or other execution).
 
 Operate through tools only:
+- findProjects: look up a Project by its name or its Client's name to get its projectId. Every other tool needs the real projectId; never make one up from a name. If several Projects match, ask the operator which one.
 - listTasks: inspect Tasks for a project in the AgencyOS system of record
 - createTask: create Tasks for teammates to execute
 - openPullRequestFromTask: open a GitHub branch and pull request for a Task on the project's bound repo. Never merge — humans merge to protected branches.
@@ -38,6 +44,9 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
     tools: {
       ...createProjectManagerTaskTools(deps),
       ...createProjectManagerGithubTools(deps),
+      ...(deps.clientService
+        ? createProjectManagerLookupTools({ ...deps, clientService: deps.clientService })
+        : {}),
       ...(deps.spawnService
         ? createProjectManagerSpawnTools({ spawnService: deps.spawnService })
         : {}),
