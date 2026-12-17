@@ -6,12 +6,15 @@ import type { TaskService } from "@/lib/tasks/task-service";
 
 export const PROJECT_MANAGER_AGENT_NAME = "project-manager";
 
+const PROJECT_ID_HINT =
+  "The Project's id from findProjects, not its name.";
+
 export const listTasksInputSchema = z.object({
-  projectId: z.string().min(1, "projectId is required"),
+  projectId: z.string().min(1, "projectId is required").describe(PROJECT_ID_HINT),
 });
 
 export const createTaskToolInputSchema = z.object({
-  projectId: z.string().min(1, "projectId is required"),
+  projectId: z.string().min(1, "projectId is required").describe(PROJECT_ID_HINT),
   title: z.string().trim().min(1, "Task title is required"),
   description: z.string().trim().optional(),
 });
