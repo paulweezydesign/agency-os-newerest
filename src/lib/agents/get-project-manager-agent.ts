@@ -1,5 +1,6 @@
 import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
 import { getClientService } from "@/lib/clients/get-client-service";
+import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
 import { getGitHubClient } from "@/lib/github/get-github-client";
 import type { EnvSource } from "@/lib/integrations/registry";
 import { getProjectService } from "@/lib/projects/get-project-service";
@@ -25,6 +26,7 @@ export const getProjectManagerAgent = async (
   const projectService = await getProjectService();
   const spawnService = await getSpawnService();
   const clientService = await getClientService();
+  const artifactService = await getArtifactService();
   const actionLogs = createMongooseAgentActionLogRepository();
 
   cached = createProjectManagerAgent({
@@ -32,6 +34,7 @@ export const getProjectManagerAgent = async (
     actionLogs,
     projectService,
     clientService,
+    artifactService,
     github: getGitHubClient(),
     spawnService,
   });
