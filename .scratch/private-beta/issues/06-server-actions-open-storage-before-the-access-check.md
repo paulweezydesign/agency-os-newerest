@@ -2,7 +2,7 @@
 
 **What to build:** Make each dashboard Server Action refuse a caller who is not an operator before it calls any `get*Service()`, the way the API routes already do.
 
-**Status:** ready-for-agent (the pattern exists in the API routes; no decision needed)
+**Status:** done (December 17: each action checks access before opening its service)
 
 **Found:** December 14, during the private-beta readiness work (access-before-storage check).
 

@@ -193,9 +193,9 @@ Three more actions are written inside pages. Each only calls Auth.js:
 | `src/app/(portal)/layout.tsx` | Signs the caller out | Public, as above |
 | `src/app/signin/page.tsx` | Submits the local demo sign-in form | Public. On a production build the password provider does not exist, so the call ends at the sign-in page (read in `node_modules/next-auth/lib/actions.js`; the tests cannot load that file) |
 
-One difference from the API routes is worth knowing. An API route checks access first and only then opens storage. A Server Action opens its service first and the handler checks access next. A refused caller therefore reads and writes nothing, but can make the server open a database connection.
+Like the API routes, each Server Action checks access first and only then opens its service, so a refused caller cannot make the server open a database connection. The handler checks again.
 
-Test: `src/app/dashboard/server-actions.access.test.ts` runs all ten actions as an anonymous caller, a session with no tenant, a Client and an unknown role, and checks that no service method is called. It then runs each as an admin and as an agent operator and checks that the service receives the session's tenant, not the one in the form. For the four actions whose service writes an audit entry (create Client, create Project, record spend, bind GitHub repo), it also checks that the service is told the caller's role and a correlation id, and that the action itself appends nothing to the audit log, so a write cannot leave two entries.
+Test: `src/app/dashboard/server-actions.access.test.ts` runs all ten actions as an anonymous caller, a session with no tenant, a Client and an unknown role, and checks that no service is opened and no service method is called. It then runs each as an admin and as an agent operator and checks that the service receives the session's tenant, not the one in the form. For the four actions whose service writes an audit entry (create Client, create Project, record spend, bind GitHub repo), it also checks that the service is told the caller's role and a correlation id, and that the action itself appends nothing to the audit log, so a write cannot leave two entries.
 
 ### Pages
 

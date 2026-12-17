@@ -2,7 +2,7 @@
 
 **What to build:** Add a spend to a Project with one atomic database increment instead of reading the spend and writing back the sum. The undo that runs when the audit entry cannot be written must also take back only its own amount.
 
-**Status:** ready-for-agent (the fix is fully specified below and needs no decision)
+**Status:** done (December 17: spend is added with one atomic increment, and the undo takes back only its own amount)
 
 **Found:** December 14, during the private-beta readiness work (audit entries, money and logs check).
 

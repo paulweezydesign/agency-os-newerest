@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
+import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { readEmailPayload } from "@/lib/policy-gates/effects";
 import { getPolicyGateService } from "@/lib/policy-gates/get-policy-gate-service";
@@ -26,6 +27,9 @@ export const requestClientEmailGateAction = async (
   formData: FormData,
 ): Promise<PolicyGateActionState> => {
   const session = toAuthSession(await auth());
+  // Refuse before opening storage, as the API routes do; the handler checks again.
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const payload = {
     to: readField(formData, "to").trim(),
     subject: readField(formData, "subject"),
@@ -66,6 +70,9 @@ export const decidePolicyGateAction = async (
   decision: "approve" | "deny" | "recover",
 ): Promise<PolicyGateActionState> => {
   const session = toAuthSession(await auth());
+  // Refuse before opening storage, as the API routes do; the handler checks again.
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
   const service = await getPolicyGateService();
   const result = await handleDecidePolicyGate({
     session,

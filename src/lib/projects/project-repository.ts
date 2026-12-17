@@ -24,10 +24,14 @@ export type ProjectRepository = {
     tenantId: string,
     id: string,
   ) => Promise<Project | null>;
-  updateSpendByTenantAndId: (
+  /**
+   * Adds `amount` (negative to take it back) to the stored spend in one atomic
+   * write, and returns the Project after the change, or null.
+   */
+  addSpendByTenantAndId: (
     tenantId: string,
     id: string,
-    spend: number,
+    amount: number,
   ) => Promise<Project | null>;
   updateGithubRepoByTenantAndId: (
     tenantId: string,
@@ -74,7 +78,7 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
       projects.find(
         (project) => project.tenantId === tenantId && project.id === id,
       ) ?? null,
-    updateSpendByTenantAndId: async (tenantId, id, spend) => {
+    addSpendByTenantAndId: async (tenantId, id, amount) => {
       const project = projects.find(
         (entry) => entry.tenantId === tenantId && entry.id === id,
       );
@@ -83,7 +87,7 @@ export const createInMemoryProjectRepository = (): ProjectRepository => {
         return null;
       }
 
-      project.spend = spend;
+      project.spend += amount;
       return project;
     },
     updateGithubRepoByTenantAndId: async (tenantId, id, githubRepo) => {

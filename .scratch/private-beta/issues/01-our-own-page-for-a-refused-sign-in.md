@@ -2,7 +2,7 @@
 
 **What to build:** Send every Auth.js sign-in error to AgencyOS's sign-in page, which already shows one plain message for any failed sign-in, instead of Auth.js's built-in error page.
 
-**Status:** ready-for-agent (one config line and three test expectations; the message itself is already written and pinned)
+**Status:** done (December 17: sign-in errors go to `/signin`)
 
 **Found:** December 14, during the private-beta readiness work (sign-in and access check).
 

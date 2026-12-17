@@ -36,6 +36,34 @@ const createProject = async (
 };
 
 describe("recordProjectSpend", () => {
+  it("keeps both of two spends recorded at once", async () => {
+    // MongoDB returns a copy of the stored Project, not the stored object, so a
+    // read-then-write would lose one of the two. The plain in-memory repository
+    // hands out the live object, which would hide that.
+    const stored = createInMemoryProjectRepository();
+    const repository = {
+      ...stored,
+      getByTenantAndId: async (tenantId: string, id: string) => {
+        const project = await stored.getByTenantAndId(tenantId, id);
+        return project ? { ...project } : null;
+      },
+    };
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(
+      repository,
+      clients,
+      createInMemoryBudgetAlertRepository(),
+    );
+    const project = await createProject(projects, clients);
+
+    await Promise.all([
+      projects.recordSpend({ tenantId: "tenant-a", projectId: project.id, amount: 100 }),
+      projects.recordSpend({ tenantId: "tenant-a", projectId: project.id, amount: 50 }),
+    ]);
+
+    expect((await stored.getByTenantAndId("tenant-a", project.id))?.spend).toBe(150);
+  });
+
   it("starts projects at zero spend", async () => {
     const { clients, projects } = createServices();
     const project = await createProject(projects, clients);

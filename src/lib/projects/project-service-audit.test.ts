@@ -191,6 +191,29 @@ describe("ProjectService.recordSpend audit entry", () => {
     expect(retried.project.spend).toBe(900);
     expect(retried.alerts.map((alert) => alert.threshold)).toEqual([80]);
   });
+  it("takes back only its own amount when its entry fails after another spend landed", async () => {
+    const world = await createWorld();
+    const project = await world.projects.create({
+      tenantId: TENANT, clientId: world.client.id, ...website,
+    });
+    let failFirst!: (error: Error) => void;
+    world.append.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { failFirst = reject; }),
+    );
+    quietConsole();
+
+    const first = world.projects.recordSpend({
+      tenantId: TENANT, projectId: project.id, amount: 100, ...operator,
+    });
+    await vi.waitFor(() => expect(failFirst).toBeDefined());
+    await world.projects.recordSpend({
+      tenantId: TENANT, projectId: project.id, amount: 50, ...operator,
+    });
+    failFirst(new Error("log store down"));
+
+    await expect(first).rejects.toBeInstanceOf(AuditEntryNotWrittenError);
+    expect((await world.projects.get(TENANT, project.id))?.spend).toBe(50);
+  });
 });
 
 describe("ProjectService.bindGithubRepo audit entry", () => {

@@ -19,20 +19,26 @@ const storage = vi.hoisted(() => {
   // The Client and Project services write their own audit entries. An action
   // that appended one beside them would leave two, and would show up here.
   const append = vi.fn();
-  return { operation, service, append };
+  // Opening a service opens storage; a refused caller must not get that far.
+  const opened = vi.fn();
+  const open = async () => {
+    opened();
+    return service;
+  };
+  return { operation, service, append, opened, open };
 });
 
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
-vi.mock("@/lib/clients/get-client-service", () => ({ getClientService: async () => storage.service }));
-vi.mock("@/lib/projects/get-project-service", () => ({ getProjectService: async () => storage.service }));
-vi.mock("@/lib/tasks/get-task-service", () => ({ getTaskService: async () => storage.service }));
-vi.mock("@/lib/policy-gates/get-policy-gate-service", () => ({ getPolicyGateService: async () => storage.service }));
+vi.mock("@/lib/clients/get-client-service", () => ({ getClientService: () => storage.open() }));
+vi.mock("@/lib/projects/get-project-service", () => ({ getProjectService: () => storage.open() }));
+vi.mock("@/lib/tasks/get-task-service", () => ({ getTaskService: () => storage.open() }));
+vi.mock("@/lib/policy-gates/get-policy-gate-service", () => ({ getPolicyGateService: () => storage.open() }));
 vi.mock("@/lib/agent-action-logs/get-agent-action-log-repository", () => ({
   getAgentActionLogRepository: async () => ({ append: storage.append }),
 }));
-vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: async () => storage.service }));
+vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: () => storage.open() }));
 
 import { createClientAction } from "./clients/actions";
 import { createProjectAction } from "./clients/[clientId]/actions";
@@ -104,11 +110,12 @@ describe.each(actions)("$name", (action) => {
     ["a session that carries no tenant", session("admin", "synthetic-user", ""), "Unauthorized"],
     ["a Client", session("client", "user-client"), "Forbidden"],
     ["an unknown role", session("viewer"), "Forbidden"],
-  ])("reads and writes nothing for %s", async (_who, value, refusal) => {
+  ])("opens no storage, and reads and writes nothing, for %s", async (_who, value, refusal) => {
     setSession(value);
 
     const result = await action.run();
 
+    expect(storage.opened).not.toHaveBeenCalled();
     expect(storage.operation).not.toHaveBeenCalled();
     expect(storage.append).not.toHaveBeenCalled();
     // updateTaskStatusAction reports nothing to its caller either way.

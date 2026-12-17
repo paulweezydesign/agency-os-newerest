@@ -167,7 +167,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
       const response = await submitSeedPassword(handle, HOSTED_ORIGIN, email, password);
 
       expect(response.status).toBe(302);
-      expect(response.headers.get("location")).toBe(`${HOSTED_ORIGIN}/api/auth/error?error=Configuration`);
+      expect(response.headers.get("location")).toBe(`${HOSTED_ORIGIN}/signin?error=Configuration`);
       expect(sessionCookieOf(response)).toBeUndefined();
     },
   );
@@ -212,7 +212,7 @@ describe("GitHub sign-in", () => {
     const response = await signInWithGitHub(handle);
 
     expect(requests).toEqual([GITHUB_TOKEN_URL, GITHUB_USER_URL]);
-    expect(response.headers.get("location")).toBe(`${HOSTED_ORIGIN}/api/auth/error?error=AccessDenied`);
+    expect(response.headers.get("location")).toBe(`${HOSTED_ORIGIN}/signin?error=AccessDenied`);
     expect(sessionCookieOf(response)).toBeUndefined();
   });
 
@@ -251,7 +251,7 @@ describe("GitHub sign-in", () => {
     const callback = await get(handle, `${HOSTED_ORIGIN}/api/auth/callback/github?code=test-code`);
 
     expect(start.headers.get("location")).toBe(`${HOSTED_ORIGIN}/signin?error=MissingCSRF`);
-    expect(callback.headers.get("location")).toBe(`${HOSTED_ORIGIN}/api/auth/error?error=Configuration`);
+    expect(callback.headers.get("location")).toBe(`${HOSTED_ORIGIN}/signin?error=Configuration`);
     expect(sessionCookieOf(callback)).toBeUndefined();
     expect(requests).toEqual([]);
   });
