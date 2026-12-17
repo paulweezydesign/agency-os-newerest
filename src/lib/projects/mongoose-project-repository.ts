@@ -78,7 +78,7 @@ export const createMongooseProjectRepository = (): ProjectRepository => ({
     }
 
     const doc = await model
-      .findOneAndUpdate({ _id: id, tenantId }, { githubRepo }, { new: true })
+      .findOneAndUpdate({ _id: id, tenantId }, { githubRepo }, { returnDocument: "after" })
       .exec();
     return doc ? toProject(doc) : null;
   },

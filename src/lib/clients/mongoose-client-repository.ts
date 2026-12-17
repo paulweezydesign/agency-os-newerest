@@ -89,7 +89,7 @@ export const createMongooseClientRepository = (): ClientRepository => ({
             ? { contactEmail: input.contactEmail }
             : {}),
         },
-        { new: true },
+        { returnDocument: "after" },
       )
       .exec();
 
