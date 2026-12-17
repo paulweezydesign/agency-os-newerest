@@ -68,7 +68,7 @@ const reserveWorkflowClient = async (input: WorkflowInput, contactEmail: string)
       { workflowRunId: { $exists: false }, pipelineStage: "lead", leadScore: 0 },
     ],
   }, { $set: { workflowRunId: input.runId, leadScore: input.leadScore } },
-  { new: true, runValidators: true }).exec();
+  { returnDocument: "after", runValidators: true }).exec();
   if (!owned) {
     await getClientPipelineRunModel().updateOne({ ...key(input), result: { $exists: false } }, {
       $set: { status: "failed", lastErrorCode: "CLIENT_RESERVATION_CONFLICT" },
@@ -140,7 +140,7 @@ export const prepareClientPipelineWorkflow = async (
         engineState: "idle",
         checkpoints: ["input-persisted"],
       },
-    }, { upsert: true, new: true }).exec();
+    }, { upsert: true, returnDocument: "after" }).exec();
   } catch (error) {
     if (!(error && typeof error === "object" && "code" in error && error.code === 11000)) throw error;
     record = await model.findOne(key(input)).exec();
@@ -320,7 +320,7 @@ export const executeClientPipelineWorkflow = async (supplied: WorkflowInput): Pr
   const prepared = await prepareClientPipelineWorkflow(input);
   const model = getClientPipelineRunModel();
   const claimed = await model.findOneAndUpdate({ ...key(input), engineVersion: 1, engineState: "idle" },
-    { $set: { engineState: "running" } }, { new: true }).exec();
+    { $set: { engineState: "running" } }, { returnDocument: "after" }).exec();
   if (!claimed) {
     const record = await getClientPipelineWorkflowRun(input.tenantId, input.runId);
     if (!record) throw new Error("Workflow missing");
@@ -341,7 +341,7 @@ export const resumeClientPipelineWorkflow = async (tenantId: string, clientId: s
     if (!snapshot || snapshot.status !== "suspended") throw new WorkflowRequestError(409, "Suspended engine snapshot unavailable");
   });
   const claimed = await getClientPipelineRunModel().findOneAndUpdate({ tenantId, clientId, runId, engineVersion: 1, engineState: "suspended" },
-    { $set: { engineState: "running" } }, { new: true }).exec();
+    { $set: { engineState: "running" } }, { returnDocument: "after" }).exec();
   if (!claimed) throw new WorkflowRequestError(409, "Workflow already claimed or blocked");
   return executeClaimedEngine(workflowInputSchema.parse(claimed.input), "resume");
 };

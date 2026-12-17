@@ -60,7 +60,7 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
         const doc = await model.findOneAndUpdate(
           { tenantId: input.tenantId, requestKey: input.requestKey },
           { $setOnInsert: { ...input, status: "pending", effectRan: false, effectStatus: "idle" } },
-          { upsert: true, new: true, runValidators: true },
+          { upsert: true, returnDocument: "after", runValidators: true },
         ).exec();
         return toPolicyGate(doc);
       } catch (error) {
@@ -120,7 +120,7 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
           effectStatus: decision.status === "approved" ? "running" : "idle",
           decidedAt: new Date(),
         },
-        { new: true },
+        { returnDocument: "after" },
       )
       .exec();
     return doc ? toPolicyGate(doc) : null;
@@ -134,7 +134,7 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
       { $set: { effectRan: true, effectStatus: "succeeded",
         effectReceipt: { key: `policy-gate:${id}`, mode: "dry-run", recordedAt: new Date().toISOString() } },
         $unset: { effectError: 1 } },
-      { new: true },
+      { returnDocument: "after" },
     ).exec();
     return doc ? toPolicyGate(doc) : null;
   },
@@ -143,7 +143,7 @@ export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
     const doc = await getPolicyGateModel().findOneAndUpdate(
       { _id: id, tenantId, status: "approved", effectStatus: "running", effectRan: false },
       { $set: { effectRan: true, effectStatus: "succeeded", ...(effectReference ? { effectReference } : {}) } },
-      { new: true },
+      { returnDocument: "after" },
     ).exec();
     return doc ? toPolicyGate(doc) : null;
   },
