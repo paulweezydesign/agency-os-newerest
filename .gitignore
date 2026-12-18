@@ -41,3 +41,6 @@ next-env.d.ts
 /.scratch/demo-evidence/
 /.scratch/ui-check/
 /.scratch/backups/
+
+# agent eval results (transcripts)
+/evals/results/

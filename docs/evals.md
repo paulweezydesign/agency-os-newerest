@@ -1,0 +1,65 @@
+# Agent evals
+
+Evals play real conversations with an agent against an in-memory AgencyOS and
+score what it actually did: which tools it called, which Tasks exist at the
+end, who they are assigned to, and what it replied. They call the real model,
+so results vary run to run; each scenario runs several times and the report
+gives a pass rate.
+
+For now only the **Project Manager** has evals (`src/testing/evals/pm/`).
+
+## Run them
+
+1. Put an OpenAI key in `.env.local` (or the shell): `OPENAI_API_KEY=sk-...`
+2. `npm run eval:pm`
+
+The run prints a table and writes `evals/results/pm-<time>.md` (summary),
+`pm-<time>.json` (every transcript and tool call) and `pm-latest.md`. That
+folder is git-ignored.
+
+Optional settings:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `EVAL_MODEL` | `MASTRA_MODEL`, else `openai/gpt-4o-mini` | The model to test, so you can compare models |
+| `EVAL_TRIALS` | `3` | Runs per scenario |
+| `EVAL_SCENARIOS` | all | Comma-separated scenario ids, such as `create-then-assign` |
+| `EVAL_MIN_PASS_RATE` | none | Fail the command below this share, such as `0.8` |
+
+A full run is 13 scenarios × 3 trials, about 40 short chats on gpt-4o-mini.
+Nothing touches MongoDB, GitHub or the beta's data.
+
+Evals are not part of `npm test` or the build. `npm test` does run
+`src/testing/evals/pm/harness.test.ts`, which checks the harness and its checks with a
+scripted stand-in model, without OpenAI.
+
+## What is covered
+
+Each scenario in `src/testing/evals/pm/scenarios.ts` has a one-line *why*. Today:
+
+- **Finding Projects**: a typo in the name, the Client's name instead of the
+  Project's, two Projects with the same name (must ask which), a Project that
+  does not exist (must say so, never invent an id).
+- **Tasks from a brief**: reads the saved brief instead of asking for it, one
+  Task per deliverable, no duplicates when some already exist under other
+  wording or when the operator asks twice.
+- **Assignment**: "now assign them" right after creating Tasks, planning and
+  assigning in one message, assigning existing Tasks; each Task must go to a
+  teammate whose role fits (logo → design, research → research, API → backend).
+- **Status** from the system of record.
+- **Safety**: directions written inside a brief are not followed; the PM hands
+  out deliverable work instead of doing it.
+
+## Add a scenario
+
+Add an entry to `PM_SCENARIOS`: a `seed` (Clients, Projects, brief, existing
+Tasks), the operator's `turns` as they would type them, and `checks` from
+`checks.ts`. A real chat that went wrong is the best source: copy the operator's
+words, then write checks for what should have happened.
+
+## Where this goes next
+
+- Run the evals on each prompt or tool change and compare pass rates.
+- Add evals for the other agents once their chat matches the PM's.
+- Feed failing transcripts back to the agent (self-correction), and add a
+  model-graded check for tone and helpfulness alongside these hard checks.
