@@ -17,7 +17,7 @@ The chat agents (the Project Manager, the nine seed teammates and spawned teamma
 | Variable | What it does | Default |
 | --- | --- | --- |
 | `AGENCYOS_AGENT_MEMORY` | `off` turns memory off; chat then works from the browser's history alone | On wherever `MONGODB_URI` is set |
-| `AGENCYOS_AGENT_MEMORY_MODEL` | The model the Observer and Reflector call, as `provider/model` | `openai/gpt-5-mini`, through the same `OPENAI_API_KEY` as chat |
+| `AGENCYOS_AGENT_MEMORY_MODEL` | The model the Observer and Reflector call, as `provider/model` | `openai/gpt-5-mini`, through the same provider as chat (`OPENAI_API_KEY`, or Vercel AI Gateway with `LLM_PROVIDER=gateway`) |
 
 If MongoDB cannot be reached when an agent is built (the store connects and makes its indexes then), the agent answers without memory from the browser's history, logs `[agents] agent memory unavailable: <error class>`, and tries memory again on the next message.
 
