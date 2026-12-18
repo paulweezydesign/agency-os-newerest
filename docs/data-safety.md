@@ -343,7 +343,7 @@ Only the owner can do these:
 - [ ] Create the app's database user with `readWrite` on that database only, put its connection string in Vercel, and redeploy. Do the same for the pilot's user.
 - [ ] Prove the role on your own cluster with a scratch database ([Prove the role](#prove-the-role), part 2). Part 1 passed locally on 2026-12-14; run it again with one command after changing how the app uses the database.
 - [ ] Check what backups the database provider keeps for this cluster and turn them on where they are offered ([If the database is on Atlas](#if-the-database-is-on-atlas)).
-- [ ] Decide how often to back up, for example before every deployment and at least weekly, and who does it.
+- [x] Decide how often to back up, for example before every deployment and at least weekly, and who does it. Decided on 2026-12-17: before every deployment and at least weekly.
 - [ ] Decide where the encrypted copies live (outside the database provider's account and outside Vercel) and who holds the passphrase.
 - [ ] Decide how long copies are kept. Delete older copies and every clear-text folder.
 - [x] Rehearse one restore with your own data into a scratch database ([Get data back](#get-data-back)). Note the backup's age and how long the restore took, and open records you know in the restored copy. Done on 2026-12-17; restore time and backup age were not recorded.
