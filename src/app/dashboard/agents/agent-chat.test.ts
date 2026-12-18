@@ -12,6 +12,7 @@ import {
   INCOMPLETE_REPLY_TEXT,
   NO_REPLY_TEXT,
   sendChatTurn,
+  STOPPED_REPLY_TEXT,
   type ChatMessage,
 } from "./agent-chat";
 import { AGENT_CHAT_FAILED_MESSAGE } from "@/lib/agents/project-manager-chat-api";
@@ -224,7 +225,7 @@ describe("the text of a chat message", () => {
 });
 
 describe("both chat components", () => {
-  it.each(["agent-chat.tsx", "project-manager/project-manager-chat.tsx"])(
+  it.each(["chat-panel.tsx"])(
     "%s sends through the shared turn and shows replies with the shared text",
     (file) => {
       const source = readFileSync(path.join(import.meta.dirname, file), "utf8");
@@ -233,4 +234,80 @@ describe("both chat components", () => {
       expect(source).toMatch(/<ChatMessageText message=\{\w+\} \/>/);
     },
   );
+
+  it.each(["chat-panel.tsx", "project-manager/project-manager-chat.tsx"])(
+    "%s renders the shared ChatPanel",
+    (file) => {
+      const source = readFileSync(path.join(import.meta.dirname, file), "utf8");
+
+      expect(source).toMatch(/<ChatPanel\b/);
+    },
+  );
+});
+
+describe("stopping a reply", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the text so far, marks it stopped and shows no error", async () => {
+    const controller = new AbortController();
+    const encoder = new TextEncoder();
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull: (stream) => {
+        if (!sent) {
+          sent = true;
+          stream.enqueue(encoder.encode("Two Tasks"));
+          return;
+        }
+        controller.abort();
+        stream.error(new DOMException("aborted", "AbortError"));
+      },
+    });
+    answer(new Response(body));
+    const chat = conversation();
+
+    const error = await sendChatTurn({
+      url: "/api/agents/project-manager/chat",
+      message: "List the Tasks.",
+      assistantId: REPLY_ID,
+      setMessages: chat.setMessages,
+      signal: controller.signal,
+    });
+
+    expect(error).toBeNull();
+    expect(chat.reply()).toMatchObject({ content: "Two Tasks", state: "stopped" });
+    expect(textOf(chat.reply()!)).toContain(STOPPED_REPLY_TEXT);
+  });
+
+  it("drops the empty bubble when stopped before the reply starts", async () => {
+    answer(new DOMException("aborted", "AbortError"));
+    const chat = conversation();
+
+    await expect(send(chat, "/api/agents/project-manager/chat")).resolves.toBeNull();
+    expect(chat.reply()).toBeUndefined();
+  });
+});
+
+describe("a reply's formatting", () => {
+  it("renders the agent's Markdown as lists and bold text, not raw asterisks", () => {
+    const html = textOf({
+      id: REPLY_ID,
+      role: "assistant",
+      state: "complete",
+      content: "Created:\n\n1. **Logo Refresh**: primary mark\n2. **Typography**\n   - Description: web and print",
+    });
+
+    expect(html).toContain("<ol");
+    expect(html).toContain("<strong");
+    expect(html).toContain("Logo Refresh");
+    expect(html).not.toContain("**");
+  });
+
+  it("leaves the operator's own message as typed", () => {
+    const html = textOf({ id: "q", role: "user", state: "complete", content: "**not bold**" });
+
+    expect(html).toContain("**not bold**");
+  });
 });

@@ -1,14 +1,16 @@
 "use client";
 
-import { useId, useState, useTransition } from "react";
-import { Button } from "@/components/ui/button";
+import { ChatMarkdown } from "./chat-markdown";
 
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
-  // Only a reply streams; "incomplete" is a reply whose stream was cut off part-way.
-  state: "streaming" | "complete" | "incomplete";
+  // Only a reply streams; "incomplete" is a reply whose stream was cut off part-way,
+  // "stopped" one the operator stopped with the Stop button.
+  state: "streaming" | "complete" | "incomplete" | "stopped";
+  /** When the message was written, in ms since the epoch. */
+  createdAt?: number;
 };
 
 export const createId = () =>
@@ -24,13 +26,13 @@ export const chatServerError = (status: number) =>
   `The message was not answered: the server answered with an error (HTTP ${status}). Try again.`;
 export const NO_REPLY_TEXT = "(No reply)";
 export const INCOMPLETE_REPLY_TEXT = "Incomplete: the reply stopped here.";
+export const STOPPED_REPLY_TEXT = "You stopped this reply.";
+
+const isAbort = (error: unknown) =>
+  error instanceof DOMException && error.name === "AbortError";
 
 type UpdateMessages = (update: (prev: ChatMessage[]) => ChatMessage[]) => void;
 
-/**
- * Sends one message and streams the reply into the bubble `assistantId`.
- * Resolves with the error to show, or null; it never throws.
- */
 /** The most earlier turns sent with a message; the server refuses more. */
 const HISTORY_TURNS = 20;
 const HISTORY_CHARS = 8000;
@@ -45,18 +47,25 @@ export const chatHistory = (messages: ChatMessage[]) =>
       content: content.trim().slice(0, HISTORY_CHARS),
     }));
 
+/**
+ * Sends one message and streams the reply into the bubble `assistantId`.
+ * Resolves with the error to show, or null; it never throws. Aborting `signal`
+ * stops the reply where it is and is not an error.
+ */
 export const sendChatTurn = async ({
   url,
   message,
   history = [],
   assistantId,
   setMessages,
+  signal,
 }: {
   url: string;
   message: string;
   history?: { role: ChatMessage["role"]; content: string }[];
   assistantId: string;
   setMessages: UpdateMessages;
+  signal?: AbortSignal;
 }): Promise<string | null> => {
   const update = (change: Partial<ChatMessage>) =>
     setMessages((prev) =>
@@ -80,10 +89,11 @@ export const sendChatTurn = async ({
           ? { message, stream: true, history }
           : { message, stream: true },
       ),
+      ...(signal ? { signal } : {}),
     });
-  } catch {
+  } catch (error) {
     removeReply();
-    return CHAT_NOT_SENT_MESSAGE;
+    return isAbort(error) ? null : CHAT_NOT_SENT_MESSAGE;
   }
 
   if (!response.ok) {
@@ -117,7 +127,15 @@ export const sendChatTurn = async ({
       replyText += decoder.decode(value, { stream: true });
       update({ content: replyText });
     }
-  } catch {
+  } catch (error) {
+    if (isAbort(error) || signal?.aborted) {
+      if (replyText) {
+        update({ state: "stopped" });
+      } else {
+        removeReply();
+      }
+      return null;
+    }
     // The browser's own text ("network error", "Load failed") says nothing to the operator.
     if (replyText) {
       update({ state: "incomplete" });
@@ -131,122 +149,44 @@ export const sendChatTurn = async ({
   return null;
 };
 
+const TypingDots = () => (
+  <span className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
+    <span className="sr-only">…</span>
+    {[0, 150, 300].map((delay) => (
+      <span
+        key={delay}
+        aria-hidden="true"
+        className="size-1.5 animate-bounce rounded-full bg-slate-400"
+        style={{ animationDelay: `${delay}ms` }}
+      />
+    ))}
+  </span>
+);
+
 export const ChatMessageText = ({ message }: { message: ChatMessage }) => (
   <>
-    <p className="mt-1 whitespace-pre-wrap">
-      {message.content ||
-        (message.state === "streaming" ? "…" : NO_REPLY_TEXT)}
-    </p>
+    <div className="mt-1">
+      {message.content ? (
+        message.role === "assistant" ? (
+          <ChatMarkdown text={message.content} />
+        ) : (
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        )
+      ) : message.state === "streaming" ? (
+        <TypingDots />
+      ) : (
+        <p>{NO_REPLY_TEXT}</p>
+      )}
+    </div>
     {message.state === "incomplete" ? (
       <p className="mt-1 text-xs font-medium text-slate-600">
         {INCOMPLETE_REPLY_TEXT}
       </p>
     ) : null}
+    {message.state === "stopped" ? (
+      <p className="mt-1 text-xs font-medium text-slate-600">
+        {STOPPED_REPLY_TEXT}
+      </p>
+    ) : null}
   </>
 );
-
-type AgentChatProps = {
-  agentName: string;
-};
-
-export const AgentChat = ({ agentName }: AgentChatProps) => {
-  const inputId = useId();
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-
-  const sendMessage = () => {
-    const message = input.trim();
-    if (!message || isPending) {
-      return;
-    }
-
-    const assistantId = createId();
-    const history = chatHistory(messages);
-
-    setInput("");
-    setError(null);
-    setMessages((prev) => [
-      ...prev,
-      { id: createId(), role: "user", content: message, state: "complete" },
-      { id: assistantId, role: "assistant", content: "", state: "streaming" },
-    ]);
-
-    startTransition(async () => {
-      setError(
-        await sendChatTurn({
-          url: `/api/agents/${agentName}/chat`,
-          message,
-          history,
-          assistantId,
-          setMessages,
-        }),
-      );
-    });
-  };
-
-  return (
-    <section className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div
-        role="log"
-        aria-label={`Conversation with ${agentName}`}
-        // The reply streams in piece by piece: hold announcements until it is complete.
-        aria-busy={isPending}
-        tabIndex={0}
-        className="flex max-h-[28rem] min-h-[12rem] flex-col gap-3 overflow-y-auto"
-      >
-        {messages.length === 0 ? (
-          <p className="text-sm text-slate-500">
-            Start a conversation with {agentName}.
-          </p>
-        ) : (
-          messages.map((message) => (
-            <div
-              key={message.id}
-              className={
-                message.role === "user"
-                  ? "ml-8 rounded-lg bg-teal-50 px-3 py-2 text-sm text-teal-950"
-                  : "mr-8 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-800"
-              }
-            >
-              <p className="text-xs uppercase tracking-wide text-slate-500">
-                {message.role}
-              </p>
-              <ChatMessageText message={message} />
-            </div>
-          ))
-        )}
-      </div>
-      {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
-      <form
-        className="flex flex-col gap-1"
-        onSubmit={(event) => {
-          event.preventDefault();
-          sendMessage();
-        }}
-      >
-        <label htmlFor={inputId} className="text-sm text-slate-600">
-          Message {agentName}
-        </label>
-        <div className="flex gap-2">
-          <input
-            id={inputId}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder={`Message ${agentName}`}
-            className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <Button
-            type="submit"
-            disabled={isPending}
-            focusableWhenDisabled
-            className="aria-disabled:opacity-50"
-          >
-            {isPending ? "Sending…" : "Send"}
-          </Button>
-        </div>
-      </form>
-    </section>
-  );
-};
