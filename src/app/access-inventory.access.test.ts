@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { describe, expect, it } from "vitest";
 import { config } from "@/middleware";
-import nextConfig from "../../next.config";
+import { appNextConfig as nextConfig } from "../../next.config";
 
 /**
  * Every HTTP route, Server Action and page, with who may use it and the test
@@ -30,6 +30,7 @@ type RouteEntry = { methods: Partial<Record<Method, Access>>; test: string };
 
 const SESSION_TABLE = "app/api/session-route-access.test.ts";
 const REMAINING_TABLE = "app/api/remaining-route-access.access.test.ts";
+const JOBS_TABLE = "app/api/jobs-route-access.access.test.ts";
 
 const ROUTES: Record<string, RouteEntry> = {
   "app/api/agents/[name]/chat/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
@@ -41,6 +42,8 @@ const ROUTES: Record<string, RouteEntry> = {
   "app/api/clients/route.ts": { methods: { GET: "operator", POST: "operator" }, test: SESSION_TABLE },
   "app/api/health/route.ts": { methods: { GET: "public" }, test: "app/api/health/route.test.ts" },
   "app/api/integrations/[integrationId]/check/route.ts": { methods: { POST: "operator" }, test: "app/api/integrations/[integrationId]/check/route.test.ts" },
+  "app/api/jobs/[jobId]/decision/route.ts": { methods: { POST: "operator" }, test: JOBS_TABLE },
+  "app/api/jobs/[jobId]/route.ts": { methods: { GET: "operator" }, test: JOBS_TABLE },
   "app/api/monday-sync-logs/route.ts": { methods: { GET: "operator" }, test: SESSION_TABLE },
   "app/api/operator-pilot/[id]/route.ts": { methods: { GET: "operator", PATCH: "operator" }, test: REMAINING_TABLE },
   "app/api/operator-pilot/route.ts": { methods: { GET: "operator", POST: "operator" }, test: REMAINING_TABLE },
@@ -56,6 +59,7 @@ const ROUTES: Record<string, RouteEntry> = {
   "app/api/projects/[projectId]/design-reviews/[reviewId]/decision/route.ts": { methods: { POST: "Client who owns the Project" }, test: SESSION_TABLE },
   "app/api/projects/[projectId]/design-reviews/route.ts": { methods: { GET: "operator, or Client who owns the Project", POST: "operator" }, test: SESSION_TABLE },
   "app/api/projects/[projectId]/github/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
+  "app/api/projects/[projectId]/jobs/route.ts": { methods: { GET: "operator", POST: "operator" }, test: JOBS_TABLE },
   "app/api/projects/[projectId]/route.ts": { methods: { GET: "operator" }, test: SESSION_TABLE },
   "app/api/projects/[projectId]/spend/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
   "app/api/projects/[projectId]/tasks/route.ts": { methods: { GET: "operator", POST: "operator" }, test: SESSION_TABLE },
@@ -112,7 +116,17 @@ const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs)$/;
 const TEST_FILE = /\.test\.tsx?$/;
 const posix = (file: string) => file.split(path.sep).join("/");
 
-const allFiles = readdirSync(SRC, { recursive: true, encoding: "utf8" }).map(posix).sort();
+// withWorkflow (next.config.ts) writes the Vercel Workflow runtime routes under
+// app/.well-known/workflow/ when the config loads. They are generated and gitignored,
+// and they carry no app access: the webhook route only resumes hooks made with
+// createWebhook, and the job kickoff uses createHook, resumed only from the operator
+// decision route (src/app/api/jobs/[jobId]/decision/route.ts).
+const GENERATED = /^app\/\.well-known\/workflow\//;
+
+const allFiles = readdirSync(SRC, { recursive: true, encoding: "utf8" })
+  .map(posix)
+  .filter((file) => !GENERATED.test(file))
+  .sort();
 const sourceFiles = allFiles.filter((file) => SOURCE_FILE.test(file) && !TEST_FILE.test(file));
 const read = (file: string) => readFileSync(path.join(SRC, file), "utf8");
 

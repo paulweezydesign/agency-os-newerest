@@ -44,3 +44,4 @@ next-env.d.ts
 
 # agent eval results (transcripts)
 /evals/results/
+/.swc

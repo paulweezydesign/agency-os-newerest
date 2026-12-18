@@ -9,6 +9,7 @@ import {
   readIntegration,
   type EnvSource,
 } from "@/lib/integrations/registry";
+import { isGatewayReachable, readLlmProvider } from "@/lib/llm/model";
 import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
 import { AGENT_MEMORY_FALLBACK, agentChatMemory } from "./agent-memory";
 
@@ -128,7 +129,13 @@ export class AgentChatUnavailable extends Error {
 
 /** Every chat agent factory calls this first, so nothing is built or read while chat cannot run. */
 export const requireAgentChatModel = (env: EnvSource = process.env): void => {
-  if (!readIntegration("openai", env).configured) {
+  if (readLlmProvider(env) === "gateway") {
+    if (!isGatewayReachable(env)) {
+      throw new AgentChatUnavailable(
+        "Agent chat is set to run through AI Gateway (LLM_PROVIDER=gateway), but the gateway can't sign in here. Set AI_GATEWAY_API_KEY, or run on Vercel where the deployment's OIDC token is used.",
+      );
+    }
+  } else if (!readIntegration("openai", env).configured) {
     throw notConfiguredError("openai", env);
   }
   // Mastra's model router and the AI SDK's OpenAI provider send every chat request, with the key, to OPENAI_BASE_URL when it is set.
