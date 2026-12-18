@@ -87,7 +87,7 @@ Each step says where the detail is. Tick a box only after its "you should see".
 12. - [x] **Rehearse one restore** of that backup into a scratch database, and open records you know in the copy ([Get data back](data-safety.md#get-data-back)). Note how long it took.
    - Done on December 17, 2026. Restore time and backup age were not recorded.
 13. - [x] **Decide the routine:** how often you back up (for example before every deployment and at least weekly), where the copies live, who holds the passphrase, and how long copies are kept.
-   - Decided on December 17, 2026: back up before every deployment and at least weekly. Where copies live, who holds the passphrase and how long copies are kept were not recorded.
+   - Decided on December 17, 2026: back up before every deployment and at least weekly. Encrypted copies live in Google Drive, Paul holds the passphrase, and copies are kept for 90 days.
 14. - [ ] **Rotate any secret that was ever pasted into a chat, ticket, email or screenshot**, then redeploy.
 
 ### Record the release

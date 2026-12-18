@@ -344,8 +344,8 @@ Only the owner can do these:
 - [ ] Prove the role on your own cluster with a scratch database ([Prove the role](#prove-the-role), part 2). Part 1 passed locally on 2026-12-14; run it again with one command after changing how the app uses the database.
 - [ ] Check what backups the database provider keeps for this cluster and turn them on where they are offered ([If the database is on Atlas](#if-the-database-is-on-atlas)).
 - [x] Decide how often to back up, for example before every deployment and at least weekly, and who does it. Decided on 2026-12-17: before every deployment and at least weekly.
-- [ ] Decide where the encrypted copies live (outside the database provider's account and outside Vercel) and who holds the passphrase.
-- [ ] Decide how long copies are kept. Delete older copies and every clear-text folder.
+- [x] Decide where the encrypted copies live (outside the database provider's account and outside Vercel) and who holds the passphrase. Decided on 2026-12-17: Google Drive; Paul holds the passphrase.
+- [x] Decide how long copies are kept. Delete older copies and every clear-text folder. Decided on 2026-12-17: 90 days.
 - [x] Rehearse one restore with your own data into a scratch database ([Get data back](#get-data-back)). Note the backup's age and how long the restore took, and open records you know in the restored copy. Done on 2026-12-17; restore time and backup age were not recorded.
 - [ ] Rotate every secret that was ever pasted into a chat, ticket, email or screenshot: the database user's password, `AUTH_SECRET`, `AUTH_GITHUB_SECRET` and any provider key. Then redeploy.
 - [ ] Check in Vercel's environment settings that the variables in the "must stay unset" table are unset for Production, and for every Preview that holds real data.
