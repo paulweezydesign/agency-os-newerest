@@ -1,6 +1,6 @@
 "use client";
 
-import { ChatPanel } from "../chat-panel";
+import { ChatPanel, chatStorageKey } from "../chat-panel";
 
 export const PROJECT_MANAGER_SUGGESTIONS = [
   "Find the Project for the Client ",
@@ -9,10 +9,10 @@ export const PROJECT_MANAGER_SUGGESTIONS = [
   "Open a pull request for the Task ",
 ];
 
-export const ProjectManagerChat = () => (
+export const ProjectManagerChat = ({ userId }: { userId: string }) => (
   <ChatPanel
     url="/api/agents/project-manager/chat"
-    storageKey="agencyos:chat:project-manager"
+    storageKey={chatStorageKey(userId, "project-manager")}
     agentLabel="Project Manager"
     emptyText="Ask the Project Manager to find a Project, read its brief, or list and create Tasks. It plans and organizes the work; it does not do the deliverables itself."
     suggestions={PROJECT_MANAGER_SUGGESTIONS}

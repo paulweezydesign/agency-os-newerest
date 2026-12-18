@@ -31,8 +31,8 @@ const AgentPage = async ({ params }: AgentPageProps) => {
   const context = getSessionContext(authSession);
   const access = resolveDashboardAccess(context);
 
-  if (access.status === "redirect") {
-    redirect(access.to);
+  if (access.status === "redirect" || !context) {
+    redirect(access.status === "redirect" ? access.to : "/signin");
   }
 
   return (
@@ -55,7 +55,7 @@ const AgentPage = async ({ params }: AgentPageProps) => {
         </Link>
       </header>
 
-      <AgentChat agentName={name} />
+      <AgentChat agentName={name} userId={context.userId} />
     </main>
   );
 };

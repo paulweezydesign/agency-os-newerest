@@ -22,8 +22,8 @@ const ProjectManagerAgentPage = async () => {
   );
   const access = resolveDashboardAccess(context);
 
-  if (access.status === "redirect") {
-    redirect(access.to);
+  if (access.status === "redirect" || !context) {
+    redirect(access.status === "redirect" ? access.to : "/signin");
   }
 
   return (
@@ -49,7 +49,7 @@ const ProjectManagerAgentPage = async () => {
         </Link>
       </header>
 
-      <ProjectManagerChat />
+      <ProjectManagerChat userId={context.userId} />
     </main>
   );
 };

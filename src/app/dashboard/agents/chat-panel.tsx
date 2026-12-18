@@ -281,6 +281,8 @@ export const ChatPanel = ({
   const canRetry =
     !isSending &&
     (Boolean(error) ||
+      // A reply stopped before any text leaves the operator's message last.
+      last?.role === "user" ||
       (last?.role === "assistant" &&
         (last.state === "incomplete" || last.state === "stopped")));
 
@@ -453,14 +455,22 @@ export const ChatPanel = ({
   );
 };
 
+/**
+ * Where one signed-in user's conversation with one agent is kept, so another
+ * account signed in on the same browser never sees or sends it.
+ */
+export const chatStorageKey = (userId: string, agentName: string) =>
+  `agencyos:chat:${userId}:${agentName}`;
+
 type AgentChatProps = {
   agentName: string;
+  userId: string;
 };
 
-export const AgentChat = ({ agentName }: AgentChatProps) => (
+export const AgentChat = ({ agentName, userId }: AgentChatProps) => (
   <ChatPanel
     url={`/api/agents/${agentName}/chat`}
-    storageKey={`agencyos:chat:${agentName}`}
+    storageKey={chatStorageKey(userId, agentName)}
     agentLabel={agentName}
     emptyText={`Start a conversation with ${agentName}.`}
   />
