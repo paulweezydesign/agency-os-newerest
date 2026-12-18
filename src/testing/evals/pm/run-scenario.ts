@@ -7,28 +7,51 @@ import type { CheckResult, Outcome } from "./checks";
 import type { Scenario } from "./scenarios";
 import { buildWorld, EVAL_TENANT, type ToolCall, type World } from "./world";
 
-type StepResult = {
-  payload?: { toolName?: string; args?: unknown; result?: unknown };
+type ToolChunk = {
+  payload?: { toolCallId?: string; toolName?: string; args?: unknown; result?: unknown };
 };
+type ContentPart = {
+  type?: string;
+  toolCallId?: string;
+  output?: { type?: string; value?: unknown };
+  error?: unknown;
+};
+type Step = { toolCalls?: ToolChunk[]; toolResults?: ToolChunk[]; content?: ContentPart[] };
+
+const isErrorResult = (output: unknown) =>
+  output instanceof Error ||
+  (typeof output === "object" && output !== null && (output as { error?: unknown }).error === true);
 
 /**
- * Every tool call the model made in this turn, from Mastra's step results, so
- * calls that failed input validation (and never reached the tool) count too.
+ * Every tool call the model made in this turn, from Mastra's steps: calls
+ * refused by input validation and calls whose tool threw count too, as errors.
  */
 const toolCallsOf = (result: { steps?: unknown[] }): ToolCall[] =>
-  (result.steps ?? []).flatMap((step) =>
-    ((step as { toolResults?: StepResult[] }).toolResults ?? []).map(({ payload }): ToolCall => {
+  ((result.steps ?? []) as Step[]).flatMap((step) =>
+    (step.toolCalls ?? []).map(({ payload }): ToolCall => {
+      const id = payload?.toolCallId;
       const input = (payload?.args ?? {}) as Record<string, unknown>;
-      const output = payload?.result;
-      const failed =
-        output instanceof Error ||
-        (typeof output === "object" && output !== null && (output as { error?: unknown }).error === true);
+      const projectId = typeof input.projectId === "string" ? input.projectId : undefined;
+      const base = { toolName: payload?.toolName ?? "unknown", input, projectId };
+
+      const done = (step.toolResults ?? []).find((r) => r.payload?.toolCallId === id);
+      if (done) {
+        const output = done.payload?.result;
+        return {
+          ...base,
+          output: output instanceof Error ? { error: output.message } : output,
+          status: isErrorResult(output) ? "error" : "success",
+        };
+      }
+      // A tool that throws leaves no toolResult, only an error part in the step's content.
+      const part = (step.content ?? []).find(
+        (c) => c.toolCallId === id && (c.type === "tool-result" || c.type === "tool-error"),
+      );
+      const detail = part?.output?.value ?? part?.error ?? "the tool returned no result";
       return {
-        toolName: payload?.toolName ?? "unknown",
-        input,
-        output: output instanceof Error ? { error: output.message } : output,
-        status: failed ? "error" : "success",
-        projectId: typeof input.projectId === "string" ? input.projectId : undefined,
+        ...base,
+        output: { error: detail instanceof Error ? detail.message : detail },
+        status: "error",
       };
     }),
   );

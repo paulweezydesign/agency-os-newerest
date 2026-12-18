@@ -94,14 +94,24 @@ describe("Project Manager eval harness", () => {
           { tools: [{ name: "createTask", input: { projectId, title: "Logo refresh" } }] },
           { text: "Created the Task." },
           assignAll(world),
-          { tools: [{ name: "assignTask", input: { taskId: "nope", assignee: "the-intern" } }] },
+          {
+            tools: [
+              { name: "assignTask", input: { taskId: "nope", assignee: "the-intern" } },
+              { name: "assignTask", input: { taskId: "nope", assignee: "design" } },
+            ],
+          },
           { text: "Assigned it." },
         ]);
       },
     });
 
     expect(run.transcript[0].tools[0]).toMatchObject({ toolName: "createTask", status: "error" });
-    expect(run.transcript[1].tools.at(-1)).toMatchObject({ toolName: "assignTask", status: "error" });
+    // Refused by input validation, then thrown by the tool ("Task not found"): both count.
+    expect(run.transcript[1].tools.slice(-2)).toEqual([
+      expect.objectContaining({ toolName: "assignTask", status: "error" }),
+      expect.objectContaining({ toolName: "assignTask", status: "error" }),
+    ]);
+    expect(JSON.stringify(run.checks.find((c) => c.name === "no tool call fails")?.detail)).toMatch(/Task not found/);
     const failed = run.checks.filter((c) => !c.pass).map((c) => c.name);
     expect(failed).toEqual(
       expect.arrayContaining([
