@@ -6,6 +6,8 @@ import { getSessionContext } from "@/lib/auth/session-context";
 import {
   isSeedTeammateRole,
   PROJECT_MANAGER_ROLE,
+  rosterDisplayName,
+  rosterRoleSummary,
 } from "@/lib/agents/seed-roster";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { AgentChat } from "../chat-panel";
@@ -42,20 +44,24 @@ const AgentPage = async ({ params }: AgentPageProps) => {
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
           </p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">{name}</h1>
-          <p className="mt-2 text-slate-600">
-            Seed roster teammate — scoped tools and policy-gate safety rules.
-          </p>
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900">
+            {rosterDisplayName(name)}
+          </h1>
+          <p className="mt-2 text-slate-600">{rosterRoleSummary(name)}</p>
         </div>
         <Link
           href="/dashboard/agents"
           className="inline-flex h-8 items-center rounded-lg border border-slate-300 px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
         >
-          Roster
+          Team
         </Link>
       </header>
 
-      <AgentChat agentName={name} userId={context.userId} />
+      <AgentChat
+        agentName={name}
+        agentLabel={rosterDisplayName(name)}
+        userId={context.userId}
+      />
     </main>
   );
 };
