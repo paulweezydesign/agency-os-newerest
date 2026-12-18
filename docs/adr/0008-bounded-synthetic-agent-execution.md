@@ -1,4 +1,6 @@
-# Bounded synthetic agent execution
+---
+title: "Bounded synthetic agent execution"
+---
 
 Status: implemented behind a disabled runtime boundary; live provider acceptance is pending.
 

@@ -1,4 +1,6 @@
-# Runbooks
+---
+title: "Runbooks"
+---
 
 ## Local bootstrap
 

@@ -1,4 +1,6 @@
-# PR30 / durable Mastra / operator UI verification
+---
+title: "PR30 / durable Mastra / operator UI verification"
+---
 
 Date: 2026-11-04. Local branch `integrate/30-durable-mastra-operator-ui`.
 Foundation fetched and independently checked with git ls-remote: `16d4228d3f216218e1473177d44f1e42e4235e71` (draft PR #30). UI source likewise verified: `cb367cd54ec938c09a3a1c79ee32579a24159e9e`. Initial worktree was clean. This is a separate branch based on the foundation, not a wholesale merge; neither source branch nor theme PR #25 was modified.

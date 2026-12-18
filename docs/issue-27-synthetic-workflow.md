@@ -1,4 +1,6 @@
-# Synthetic lead workflow
+---
+title: "Synthetic lead workflow"
+---
 
 Integration foundation: PR #30 at `16d4228d3f216218e1473177d44f1e42e4235e71`. Selected operator UX and Mongo engine patterns come from `cb367cd54ec938c09a3a1c79ee32579a24159e9e`; neither branch was merged wholesale. PR #30's reservation and receipt services remain authoritative.
 

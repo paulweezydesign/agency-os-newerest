@@ -1,4 +1,6 @@
-# Agent evals
+---
+title: "Agent evals"
+---
 
 Evals play real conversations with an agent against an in-memory AgencyOS and
 score what it actually did: which tools it called, which Tasks exist at the

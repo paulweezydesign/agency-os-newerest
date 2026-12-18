@@ -1,4 +1,6 @@
-# Connecting outside services
+---
+title: "Connecting outside services"
+---
 
 AgencyOS talks to each outside service through a small HTTP adapter of its own (no vendor SDKs). Every service is off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). The variable names live in one place, `src/lib/integrations/registry.ts`, and `.env.example` lists all of them.
 

@@ -1,4 +1,6 @@
-# AgencyOS — Implementation Plan
+---
+title: "AgencyOS — Implementation Plan"
+---
 
 Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` and `docs/adr/`.
 
