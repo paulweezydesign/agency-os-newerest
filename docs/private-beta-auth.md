@@ -140,6 +140,8 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `clients/[clientId]/workflow` | GET, POST | Operator, and only while the dry-run workflow is switched on | `src/lib/client-pipeline/workflow-api.ts:15` | `workflow-api.ts:30`, `:50`, `:68`; the run must belong to the Client in the URL (`:51`) |
 | `health` | GET | Public, by design | None | Reads no tenant data; answers one status word |
 | `integrations/[integrationId]/check` | POST | Operator | `route.ts:13` | Reads no tenant data |
+| `jobs/[jobId]` | GET | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13` | `src/lib/jobs/jobs-api.ts:98`; the Job is read with the session's tenant |
+| `jobs/[jobId]/decision` | POST | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13` | `src/lib/jobs/jobs-api.ts:112`; the decision is recorded under the session's tenant |
 | `monday-sync-logs` | GET | Operator | `route.ts:10` | `src/lib/monday-sync/sync-logs-api.ts:29` |
 | `operator-pilot` | GET, POST | Operator; 404 for everyone while the pilot is off | `src/lib/operator-pilot/api.ts:87` | `api.ts:96`, `:113`, `:119` |
 | `operator-pilot/[id]` | GET, PATCH | Operator; 404 for everyone while the pilot is off | `src/lib/operator-pilot/api.ts:87` | `api.ts:97`, `:138` |
@@ -157,6 +159,7 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `projects/[projectId]/design-reviews` | POST | Operator | `route.ts:36` | `design-reviews-api.ts:67` |
 | `projects/[projectId]/design-reviews/[reviewId]/decision` | POST | Client who owns the Project | `route.ts:17`; owner check at `design-reviews-api.ts:144` | `design-reviews-api.ts:151` |
 | `projects/[projectId]/github` | POST | Operator | `route.ts:14` | `src/lib/projects/projects-api.ts:232` |
+| `projects/[projectId]/jobs` | GET, POST | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13`, `:23` | `src/lib/jobs/jobs-api.ts:84`, `:63` |
 | `projects/[projectId]/spend` | POST | Operator | `route.ts:15` | `src/lib/projects/projects-api.ts:165` |
 | `projects/[projectId]/tasks` | GET, POST | Operator | `route.ts:18`, `:34` | `src/lib/tasks/tasks-api.ts:109`, `:77` |
 | `projects/[projectId]/uat` | GET | Operator, or Client who owns the Project | `route.ts:20`, `:30`; owner check at `route.ts:40` | `route.ts:24`, `:45` |

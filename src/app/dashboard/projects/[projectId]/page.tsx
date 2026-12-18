@@ -16,11 +16,15 @@ import { getTaskService } from "@/lib/tasks/get-task-service";
 import { getDesignReviewService } from "@/lib/design-reviews/get-design-review-service";
 import { describeIntegration } from "@/lib/integrations/registry";
 import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
+import { jobKickoffEnabled } from "@/lib/jobs/config";
+import { getKickoffService } from "@/lib/jobs/get-kickoff-service";
+import { handleListJobs } from "@/lib/jobs/jobs-api";
 import { BindGithubForm } from "./bind-github-form";
 import { CreateArtifactForm } from "./create-artifact-form";
 import { CreateDesignReviewForm } from "./create-design-review-form";
 import { CreateTaskForm } from "./create-task-form";
 import { DepositRequests } from "./deposit-requests";
+import { JobKickoff } from "./job-kickoff";
 import { RecordSpendForm } from "./record-spend-form";
 import { RequestDepositForm } from "./request-deposit-form";
 import { SendSowButton } from "./send-sow-button";
@@ -85,6 +89,13 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
     context!.tenantId,
     project.id,
   );
+  const jobsResult = jobKickoffEnabled()
+    ? await handleListJobs({
+        session: authSession,
+        service: await getKickoffService(),
+        projectId: project.id,
+      })
+    : null;
   const burnPercent =
     project.budget > 0
       ? Math.round((project.spend / project.budget) * 100)
@@ -113,6 +124,13 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
           Back to client
         </Link>
       </header>
+
+      {jobsResult ? (
+        <JobKickoff
+          projectId={project.id}
+          initialJobs={jobsResult.status === 200 ? jobsResult.body : []}
+        />
+      ) : null}
 
       <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm md:grid-cols-3">
         <div>

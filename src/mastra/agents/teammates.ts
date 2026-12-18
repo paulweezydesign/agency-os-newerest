@@ -19,6 +19,7 @@ import {
   createTeammateWorkTools,
   type TeammateWorkDeps,
 } from "../tools/teammate-work-tools";
+import { getModel } from "@/lib/llm/model";
 import { withoutMastraLogger } from "./without-mastra-logger";
 
 export type TeammateAgentDeps = {
@@ -127,7 +128,7 @@ export const createTeammateAgent = (
     id: role,
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role, Boolean(deps.work)),
-    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? getModel(role),
     ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools,
   }));
@@ -163,7 +164,7 @@ Never invent task state. Reply like a teammate in a chat: short, specific and fr
     id: options.id,
     name: options.specialization,
     instructions,
-    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    model: deps.model ?? getModel("spawned"),
     ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools: {
       ...(deps.work

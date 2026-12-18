@@ -6,6 +6,7 @@ import { noopLogger } from "@mastra/core/logger";
 import type { MastraCompositeStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
 import type { EnvSource } from "@/lib/integrations/registry";
+import { toModelConfig } from "@/lib/llm/model";
 
 /**
  * Observational memory for the chat agents (Project Manager, seed teammates,
@@ -146,7 +147,7 @@ export const getAgentMemory = async (
       await storage.close().catch(() => undefined);
       throw error;
     }
-    return createAgentMemory({ storage, model: agentMemoryModel(env) });
+    return createAgentMemory({ storage, model: toModelConfig(agentMemoryModel(env), env) });
   })().catch((error: unknown) => {
     cached = null;
     throw error;
