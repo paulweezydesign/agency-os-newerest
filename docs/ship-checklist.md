@@ -63,7 +63,8 @@ Each step says where the detail is. Tick a box only after its "you should see".
 ### Set up hosting
 
 3. - [x] **Choose the one Vercel project that is the beta.** Chosen on December 14, 2026: `agency-os-newerest` in the `pwdesigns-new-team` team. The first deployment with the beta variables came from merging this note. Three Vercel projects, in two Vercel teams, build this repository on every push: two are named `agency-os-newerest` and one `agency-os-newerest-jlte`. Each deployed the last merge to `main` to its own Production. In each of the two you do not choose, disconnect the repository or delete the project. Each project has its own variables, its own addresses and its own copy of the allowlist.
-4. - [ ] **Turn on Deployment Protection** for that project, at least Standard Protection, so the generated URL of every older deployment is closed to the public. Older deployments keep the allowlist and the secrets they were built with ([Removing an account](private-beta-auth.md#removing-an-account)).
+4. - [x] **Turn on Deployment Protection** for that project, at least Standard Protection, so the generated URL of every older deployment is closed to the public. Older deployments keep the allowlist and the secrets they were built with ([Removing an account](private-beta-auth.md#removing-an-account)).
+   - Turned on by Paul on December 17, 2026.
 5. - [x] **Create the beta's own database and its user.** A database used for nothing else, and a user with `readWrite` on that database only ([The app's database user](data-safety.md#the-apps-database-user)). Turn on the database provider's own backups where they are offered ([If the database is on Atlas](data-safety.md#if-the-database-is-on-atlas)).
    - **Let Vercel reach it.** Vercel's functions connect from addresses that change, so on Atlas the IP access list has to allow every address, `0.0.0.0/0` ([Atlas: Integrate with Vercel](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/)). The other way is Vercel's Static IPs, a paid option for Pro and Enterprise teams that applies to every environment of the project; the addresses are shared with other Vercel customers ([Vercel: Static IPs](https://vercel.com/docs/networking/static-ips)). With every address allowed, the user's password is all that stands between the internet and the data, and its role decides what a leaked password exposes: use a generated password, and the `readWrite` user, never an administrator. If you connected Atlas through Vercel's integration, it created a `Vercel-Admin-…` user with `readWriteAnyDatabase` and set `MONGODB_URI` to it: replace `MONGODB_URI` with the `readWrite` user's connection string, redeploy, then delete that user ([Network access from Vercel](data-safety.md#network-access-from-vercel)).
 6. - [x] **Create the GitHub OAuth App** for the production address, with the callback `https://<production domain>/api/auth/callback/github` ([Operator sign-in](private-beta-auth.md#operator-sign-in)).
@@ -78,8 +79,10 @@ Each step says where the detail is. Tick a box only after its "you should see".
 
 ### Check the hosted site
 
-9. - [ ] **Do the ten-minute check below.**
-10. - [ ] **Point an uptime monitor at `/api/health`** ([Health check](runbooks.md#health-check), "From an uptime monitor").
+9. - [x] **Do the ten-minute check below.**
+   - Done on December 17, 2026: all 13 steps passed. On December 18 the audit log was confirmed to show one entry per action (one correlation id listed three entries, each a different step of one request).
+10. - [x] **Point an uptime monitor at `/api/health`** ([Health check](runbooks.md#health-check), "From an uptime monitor").
+   - Set up by Paul on December 18, 2026.
 
 ### Protect the data
 
@@ -88,6 +91,7 @@ Each step says where the detail is. Tick a box only after its "you should see".
    - Done on December 17, 2026. Restore time and backup age were not recorded.
 13. - [x] **Decide the routine:** how often you back up (for example before every deployment and at least weekly), where the copies live, who holds the passphrase, and how long copies are kept.
    - Decided on December 17, 2026: back up before every deployment and at least weekly. Encrypted copies live in Google Drive, Paul holds the passphrase, and copies are kept for 90 days.
+   - Confirmed by Paul on December 18, 2026: a backup before every deployment and at least weekly, the encrypted copy in his Google Drive, the passphrase in his password manager. How long copies are kept was not part of that confirmation.
 14. - [ ] **Rotate any secret that was ever pasted into a chat, ticket, email or screenshot**, then redeploy.
 
 ### Record the release
@@ -181,10 +185,10 @@ Fill this in when the beta goes live, and again for each later release.
 
 | | |
 | --- | --- |
-| Date | |
-| Commit on `main` | |
-| Vercel deployment | |
-| Operator | |
-| Who can roll back | |
-| Backup id taken before the release | |
-| Ten-minute check done by | |
+| Date | _Draft, to confirm on release day._ Beta checks finished December 18, 2026. |
+| Commit on `main` | _Draft:_ `cb58b83` (pull request #63). Replace with the commit live on release day if more pull requests merge first. |
+| Vercel deployment | _Draft:_ the Production deployment of `cb58b83` in `agency-os-newerest` (`pwdesigns-new-team`). Replace with the release day's deployment. |
+| Operator | Paul (the GitHub account in `AGENCYOS_GITHUB_ADMIN_IDS`) |
+| Who can roll back | _To confirm:_ Paul, as owner of the `pwdesigns-new-team` Vercel team |
+| Backup id taken before the release | _To fill in:_ the encrypted copy in Google Drive taken before the release deployment (the December 17 backup if nothing has deployed since) |
+| Ten-minute check done by | Paul, December 17, 2026 (audit log entry check December 18) |
