@@ -1,4 +1,6 @@
-# Webhook safety
+---
+title: "Webhook safety"
+---
 
 AgencyOS receives three webhooks: Stripe (`/api/webhooks/stripe`), Linear (`/api/webhooks/linear`) and Monday.com (`/api/webhooks/monday`). Each route is off until its signing secret is set, and each one checks the provider's signature over the exact bytes it received before it parses anything or touches the database. [Connecting outside services](integrations.md) says how to set each one up.
 

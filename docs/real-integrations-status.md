@@ -1,4 +1,6 @@
-# Real integrations: what is done and what is left
+---
+title: "Real integrations: what is done and what is left"
+---
 
 Updated December 15, 2026. This covers the work that replaced AgencyOS's in-memory stand-ins with real services ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)), and the fixes after it. Each piece of work has a ticket in `.scratch/real-integrations/issues/`; the ticket's status line says where it stands.
 

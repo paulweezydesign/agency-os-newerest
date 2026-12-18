@@ -1,4 +1,6 @@
-# Data safety
+---
+title: "Data safety"
+---
 
 How to keep the private beta's data safe: a backup that has been restored at least once, a database user that can do no more than the app needs, and secrets kept where they belong.
 

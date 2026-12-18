@@ -1,4 +1,6 @@
-# AgencyOS v1 — private beta readiness
+---
+title: "AgencyOS v1 — private beta readiness"
+---
 
 **Where each item below stands today, and what is left, is in [the ship checklist](ship-checklist.md), updated December 14, 2026.** This page is kept as the original statement of the goal and the blockers.
 

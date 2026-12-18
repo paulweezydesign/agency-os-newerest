@@ -1,4 +1,6 @@
-# Private-beta authentication configuration
+---
+title: "Private-beta authentication configuration"
+---
 
 ## Operator sign-in
 

@@ -1,4 +1,6 @@
-# Workflows
+---
+title: "Workflows"
+---
 
 ## Lead → onboard (client pipeline)
 

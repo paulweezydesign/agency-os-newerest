@@ -1,4 +1,6 @@
-# Agent memory
+---
+title: "Agent memory"
+---
 
 The chat agents (the Project Manager, the nine seed teammates and spawned teammates) keep [Mastra's observational memory](https://mastra.ai/docs/memory/observational-memory), so they remember what an operator told them, what they did and how it went, from one chat to the next.
 
