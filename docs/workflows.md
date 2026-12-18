@@ -29,7 +29,7 @@ title: "Workflows"
 
 - **Change Request** — impact fields; agency + client decision path, stored in MongoDB.
 - **UAT** — checklist items + sign-off (no e-sign vendor), stored in MongoDB.
-- **Deposit** — approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
+- **Deposit** — an operator starts one from the Deposits section of the Project page: entering an amount in dollars and choosing **Request deposit** opens an `invoice_or_deposit` policy gate, and nothing goes to Stripe until it is approved. Approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
 
 ## Scenario tests
 
