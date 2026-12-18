@@ -52,7 +52,8 @@ export const RecordSpendForm = ({ projectId }: RecordSpendFormProps) => {
       </button>
       {state.error ? (
         <p id={errorId} role="alert" className="basis-full text-sm text-red-700">
-          {state.error}
+          {/* One field: what is wrong with it is said right under it, by name. */}
+          {state.fieldErrors?.amount ?? state.error}
         </p>
       ) : null}
     </form>

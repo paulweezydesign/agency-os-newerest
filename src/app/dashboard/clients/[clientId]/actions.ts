@@ -6,11 +6,14 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { refusedState, type FieldErrors } from "@/lib/forms/field-errors";
 import { handleCreateProject } from "@/lib/projects/projects-api";
 import { getProjectService } from "@/lib/projects/get-project-service";
 
 export type CreateProjectActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
 };
 
 export const createProjectAction = async (
@@ -40,7 +43,5 @@ export const createProjectAction = async (
     redirect(`/dashboard/projects/${result.body.id}`);
   }
 
-  const message =
-    "error" in result.body ? result.body.error : "Unable to create project";
-  return { error: message };
+  return refusedState(result.body, "Unable to create project");
 };

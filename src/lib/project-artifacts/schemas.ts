@@ -13,8 +13,8 @@ export const projectArtifactSchema = z.object({
 });
 
 export const createArtifactInputSchema = z.object({
-  title: z.string().trim().min(1, "Title is required"),
-  body: z.string().trim().min(1, "Body is required"),
+  title: z.string().trim().min(1, "Enter a title."),
+  body: z.string().trim().min(1, "Write the body; it can't be only spaces."),
 });
 
 export const sendSowInputSchema = z.object({

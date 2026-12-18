@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { invalidRequestBody, type FieldErrors } from "@/lib/forms/field-errors";
 import { readCorrelationId } from "@/lib/agent-action-logs/correlation-id";
 import { AuditEntryNotWrittenError } from "@/lib/agent-action-logs/write-entry";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
@@ -6,7 +7,7 @@ import type { AuthSession } from "@/lib/auth/session-context";
 import type { ClientService } from "./client-service";
 import { createClientInputSchema, type Client } from "./schemas";
 
-type ErrorBody = { error: string };
+type ErrorBody = { error: string; fieldErrors?: FieldErrors };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
@@ -72,7 +73,7 @@ export const handleCreateClient = async ({
     return { status: 201, body: created };
   } catch (error) {
     if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
+      return { status: 400, body: invalidRequestBody(error) };
     }
 
     if (error instanceof AuditEntryNotWrittenError) {

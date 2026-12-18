@@ -43,6 +43,22 @@ describe("createClientAction", () => {
     vi.restoreAllMocks();
   });
 
+  it("names each refused field: a name of spaces and an email Zod refuses", async () => {
+    signIn("agent-operator");
+    useLog(createInMemoryAgentActionLogRepository());
+    const data = form("   ");
+    data.set("contactEmail", "a@b");
+
+    expect(await createClientAction({}, data)).toEqual({
+      error: "Nothing was saved: 2 fields need a change.",
+      fieldErrors: {
+        name: "Enter the client's name.",
+        contactEmail: "Enter one email address, such as name@example.com.",
+      },
+    });
+    expect(await world.service!.list("tenant-default")).toEqual([]);
+  });
+
   it.each(["agent-operator", "admin"])(
     "writes one clients.create entry naming the %s and a fresh correlation id per submit",
     async (role) => {

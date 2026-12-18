@@ -6,11 +6,14 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { refusedState, type FieldErrors } from "@/lib/forms/field-errors";
 import { handleCreateClient } from "@/lib/clients/clients-api";
 import { getClientService } from "@/lib/clients/get-client-service";
 
 export type CreateClientActionState = {
   error?: string;
+  /** What is wrong with each refused field, shown next to it. */
+  fieldErrors?: FieldErrors;
 };
 
 export const createClientAction = async (
@@ -36,7 +39,5 @@ export const createClientAction = async (
     redirect(`/dashboard/clients/${result.body.id}`);
   }
 
-  const message =
-    "error" in result.body ? result.body.error : "Unable to create client";
-  return { error: message };
+  return refusedState(result.body, "Unable to create client");
 };

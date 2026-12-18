@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
+import { invalidRequestBody, type FieldErrors } from "@/lib/forms/field-errors";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { ProjectNotFoundError } from "@/lib/projects/project-service";
@@ -14,7 +15,7 @@ import {
   type ProjectArtifact,
 } from "./schemas";
 
-type ErrorBody = { error: string };
+type ErrorBody = { error: string; fieldErrors?: FieldErrors };
 
 export type ApiResult<T> =
   | { status: 200 | 201; body: T }
@@ -133,7 +134,7 @@ export const handleCreateArtifact = async ({
       return { status: 404, body: { error: "Project not found" } };
     }
     if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
+      return { status: 400, body: invalidRequestBody(error) };
     }
     throw error;
   }
@@ -178,7 +179,7 @@ export const handleSendSow = async ({
       return { status: 400, body: { error: error.message } };
     }
     if (error instanceof ZodError) {
-      return { status: 400, body: { error: "Invalid request" } };
+      return { status: 400, body: invalidRequestBody(error) };
     }
     throw error;
   }

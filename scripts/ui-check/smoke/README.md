@@ -17,8 +17,10 @@ and what was seen. It does not fix anything.
    through the form and listed. The app is then stopped and started again on
    the same database, and the Client is still listed, with the same values on
    its page and from the API.
-3. **Projects and Tasks.** A Project is created under that Client through the
-   form. A Task is created with the form and moved to "In progress" on the
+3. **Projects and Tasks.** A Project whose Timeline end is before its start
+   is refused: the message is shown under Timeline end, that field alone is
+   marked invalid and takes focus, and every field keeps what was typed. A
+   Project is then created under that Client through the form. A Task is created with the form and moved to "In progress" on the
    board. Its assignee is changed through `PATCH /api/tasks/:id`, because the
    board has no control for it. Each of these actions is looked up in the
    audit log.

@@ -99,7 +99,10 @@ describe("clients API handlers", () => {
 
     expect(result).toEqual({
       status: 400,
-      body: { error: "Invalid request" },
+      body: {
+        error: "Invalid request",
+        fieldErrors: { contactEmail: "Enter one email address, such as name@example.com." },
+      },
     });
     expect(await service.list("tenant-default")).toHaveLength(0);
   });
