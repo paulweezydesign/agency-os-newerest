@@ -134,6 +134,13 @@ describe("findProjectsIn", () => {
     ]);
   });
 
+  it("counts short words that match exactly alongside a typo", () => {
+    const withShort = [...all, project("UI UX refresh", "Acme")];
+    expect(findProjectsIn(withShort, "UI UX refesh").projects.map((p) => p.projectId)).toEqual([
+      "UI UX refresh",
+    ]);
+  });
+
   it("does not match short words loosely or match on one word of many", () => {
     expect(findProjectsIn(all, "cat").match).toBe("none");
     expect(findProjectsIn(all, "brand new website launch campaign").match).toBe("none");

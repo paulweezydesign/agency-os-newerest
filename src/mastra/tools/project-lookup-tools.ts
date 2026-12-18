@@ -77,6 +77,7 @@ const editDistance = (a: string, b: string): number => {
 
 /** A typo away: one edit for words of 4 to 7 letters, two for longer ones. */
 const isCloseWord = (queryWord: string, nameWord: string) => {
+  if (queryWord === nameWord) return true;
   if (nameWord.includes(queryWord) || queryWord.includes(nameWord)) {
     return Math.min(queryWord.length, nameWord.length) >= 3;
   }
