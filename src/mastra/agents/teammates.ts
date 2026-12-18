@@ -1,5 +1,6 @@
 import { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
+import { agentMemoryOption, type ChatAgentMemory } from "@/lib/agents/agent-memory";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
 import {
@@ -26,6 +27,8 @@ export type TeammateAgentDeps = {
   /** Tasks, Projects and briefs, so the teammate knows its own work. */
   work?: TeammateWorkDeps;
   model?: MastraModelConfig;
+  /** Observational memory: the operator's earlier chats with this teammate, condensed. */
+  memory?: ChatAgentMemory;
 };
 
 export type SpawnedTeammateOptions = {
@@ -125,6 +128,7 @@ export const createTeammateAgent = (
     name: displayNameForRole(role),
     instructions: buildTeammateInstructions(role, Boolean(deps.work)),
     model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools,
   }));
 };
@@ -160,6 +164,7 @@ Never invent task state. Reply like a teammate in a chat: short, specific and fr
     name: options.specialization,
     instructions,
     model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools: {
       ...(deps.work
         ? createTeammateWorkTools({
