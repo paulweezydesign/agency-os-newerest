@@ -1,8 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildReport, toMarkdown } from "./report";
-import { runScenario, type ScenarioRun } from "./run-scenario";
+import { toMarkdown } from "./report";
+import { runPmSuite } from "./run-suite";
 import { PM_SCENARIOS } from "./scenarios";
 
 /**
@@ -21,35 +21,21 @@ const minPassRate = process.env.EVAL_MIN_PASS_RATE ? Number(process.env.EVAL_MIN
 const scenarios = only.length > 0 ? PM_SCENARIOS.filter((s) => only.includes(s.id)) : PM_SCENARIOS;
 const hasKey = Boolean(process.env.OPENAI_API_KEY?.trim());
 
-const CONCURRENCY = 4;
-
-const runAll = async () => {
-  const jobs = scenarios.flatMap((s) => Array.from({ length: trials }, () => s));
-  const runs: ScenarioRun[] = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, async () => {
-      while (next < jobs.length) {
-        const scenario = jobs[next++];
-        const run = await runScenario(scenario, { model });
-        runs.push(run);
-        console.log(`${run.pass ? "PASS" : "FAIL"} ${scenario.id} (${(run.ms / 1000).toFixed(1)}s)`);
-      }
-    }),
-  );
-  return runs;
-};
-
 describe.skipIf(!hasKey)("Project Manager evals", () => {
   it(`runs ${scenarios.length} scenarios × ${trials} on ${model}`, async () => {
-    const startedAt = new Date().toISOString();
-    const runs = await runAll();
-    const report = buildReport(scenarios, runs, { model, startedAt, trials });
+    const report = await runPmSuite({
+      model,
+      judge: model,
+      trials,
+      only,
+      onRun: (run) =>
+        console.log(`${run.pass ? "PASS" : "FAIL"} ${run.scenarioId} (${(run.ms / 1000).toFixed(1)}s)`),
+    });
     const markdown = toMarkdown(report);
 
     const dir = path.resolve(process.cwd(), "evals/results");
     await mkdir(dir, { recursive: true });
-    const stamp = startedAt.replace(/[:.]/g, "-");
+    const stamp = report.startedAt.replace(/[:.]/g, "-");
     await writeFile(path.join(dir, `pm-${stamp}.json`), JSON.stringify(report, null, 2));
     await writeFile(path.join(dir, `pm-${stamp}.md`), markdown);
     await writeFile(path.join(dir, "pm-latest.md"), markdown);

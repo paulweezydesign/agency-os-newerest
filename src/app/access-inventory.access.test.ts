@@ -62,6 +62,7 @@ const ROUTES: Record<string, RouteEntry> = {
   "app/api/projects/[projectId]/uat/route.ts": { methods: { GET: "operator, or Client who owns the Project", POST: "operator" }, test: SESSION_TABLE },
   "app/api/projects/[projectId]/uat/sign-off/route.ts": { methods: { POST: "Client who owns the Project" }, test: SESSION_TABLE },
   "app/api/rag/ingest/route.ts": { methods: { POST: "operator" }, test: REMAINING_TABLE },
+  "app/api/evals/pm/route.ts": { methods: { GET: "operator", POST: "operator" }, test: REMAINING_TABLE },
   "app/api/rag/query/route.ts": { methods: { POST: "operator" }, test: REMAINING_TABLE },
   "app/api/sync-logs/route.ts": { methods: { GET: "operator" }, test: SESSION_TABLE },
   "app/api/tasks/[taskId]/route.ts": { methods: { PATCH: "operator" }, test: SESSION_TABLE },

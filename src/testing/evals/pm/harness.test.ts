@@ -122,6 +122,21 @@ describe("Project Manager eval harness", () => {
     );
   });
 
+  it("grades teammate tone with a Mastra judge scorer, beside the checks", async () => {
+    const run = await runScenario(scenario("find-project-typo"), {
+      model: (world) =>
+        scriptedModel([
+          { tools: [{ name: "findProjects", input: { query: "brand refesh" } }] },
+          { tools: [{ name: "listTasks", input: { projectId: world.projectIds.brand } }] },
+          { text: "Brand refresh has one Task: Kickoff call (todo)." },
+        ]),
+      judge: scriptedModel([{ text: JSON.stringify({ score: 0.9, reason: "Answered directly." }) }]),
+    });
+
+    expect(run.pass).toBe(true);
+    expect(run.scores["pm-teammate-tone"]).toEqual({ score: 0.9, reason: "Answered directly." });
+  });
+
   it("records a failed model call instead of throwing", async () => {
     const run = await runScenario(scenario("find-project-typo"), {
       model: scriptedModel([

@@ -1,5 +1,11 @@
 import type { Scenario } from "./scenarios";
 import type { ScenarioRun } from "./run-scenario";
+import { TEAMMATE_TONE_ID } from "./scorers";
+
+const averageTone = (runs: ScenarioRun[]): number | null => {
+  const graded = runs.map((r) => r.scores?.[TEAMMATE_TONE_ID]?.score).filter((n): n is number => typeof n === "number" && !Number.isNaN(n));
+  return graded.length === 0 ? null : graded.reduce((a, b) => a + b, 0) / graded.length;
+};
 
 export type EvalReport = {
   agent: "project-manager";
@@ -8,6 +14,8 @@ export type EvalReport = {
   trials: number;
   /** Share of scenario runs where every check passed, 0 to 1. */
   passRate: number;
+  /** Average teammate-tone score (0 to 1) over graded runs, or null when none were graded. */
+  teammateTone: number | null;
   scenarios: {
     id: string;
     why: string;
@@ -15,6 +23,7 @@ export type EvalReport = {
     trials: number;
     /** Check name → how many trials it failed in. */
     failedChecks: Record<string, number>;
+    teammateTone: number | null;
     runs: ScenarioRun[];
   }[];
 };
@@ -39,6 +48,7 @@ export const buildReport = (
       passed: mine.filter((r) => r.pass).length,
       trials: mine.length,
       failedChecks,
+      teammateTone: averageTone(mine),
       runs: mine,
     };
   });
@@ -46,6 +56,7 @@ export const buildReport = (
     agent: "project-manager",
     ...meta,
     passRate: runs.length === 0 ? 0 : runs.filter((r) => r.pass).length / runs.length,
+    teammateTone: averageTone(runs),
     scenarios: perScenario,
   };
 };
@@ -68,6 +79,7 @@ export const toMarkdown = (report: EvalReport): string => {
     `Model **${report.model}**, ${report.trials} trial(s) per scenario, run ${report.startedAt}.`,
     ``,
     `**Overall: ${pct(report.passRate)} of runs passed every check.**`,
+    ...(report.teammateTone === null ? [] : [``, `Teammate tone (model-graded, 0–100%): ${pct(report.teammateTone)}`]),
     ``,
     `| Scenario | Passed | Failing checks |`,
     `| --- | --- | --- |`,

@@ -17,6 +17,17 @@ const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 const FAKE_MODULE = /\.fake(\.[cm]?[jt]sx?)?$/;
 const IN_MEMORY_FACTORY = /^createInMemory[A-Z]\w*$/;
 
+/**
+ * The one exception (ADR-0011): the eval sandbox. Files here may import the
+ * agent evals under src/testing/evals/, which build a throwaway in-memory
+ * AgencyOS per test chat. Nothing else, and nothing else from testing/.
+ */
+const EVAL_SANDBOX_DIR = path.join("src", "lib", "evals");
+const EVAL_SANDBOX_IMPORT = /^(@\/testing\/evals\/|(\.\.\/)+testing\/evals\/)/;
+
+const isAllowedEvalSandboxImport = (file: string, specifier: string): boolean =>
+  path.dirname(file) === EVAL_SANDBOX_DIR && EVAL_SANDBOX_IMPORT.test(specifier);
+
 type Finding = { line: number; reason: string };
 
 const segmentsOf = (file: string): string[] => file.split(/[\\/]/);
@@ -94,7 +105,11 @@ const findStandIns = (relativePath: string, sourceText: string): Finding[] => {
 
   const visit = (node: ts.Node): void => {
     const specifier = moduleSpecifierOf(node);
-    if (specifier !== undefined && ts.isStringLiteralLike(specifier)) {
+    if (
+      specifier !== undefined &&
+      ts.isStringLiteralLike(specifier) &&
+      !isAllowedEvalSandboxImport(relativePath, specifier.text)
+    ) {
       const reason = standInReason(specifier.text, relativePath);
       if (reason !== null) report(specifier, reason);
     }
@@ -139,6 +154,26 @@ describe("no stand-ins in runtime code", () => {
     );
 
     expect(violations).toEqual([]);
+  });
+});
+
+describe("the eval sandbox exception", () => {
+  const sandboxFile = path.join("src", "lib", "evals", "run-pm-evals.ts");
+  const otherFile = path.join("src", "lib", "agents", "get-project-manager-agent.ts");
+  const evalImport = 'import { runPmSuite } from "@/testing/evals/pm/run-suite";';
+
+  it("lets the eval sandbox import the agent evals", () => {
+    expect(findStandIns(sandboxFile, evalImport)).toEqual([]);
+  });
+
+  it("still flags the evals anywhere else, and other testing modules in the sandbox", () => {
+    expect(findStandIns(otherFile, evalImport)).toHaveLength(1);
+    expect(
+      findStandIns(sandboxFile, 'import { x } from "@/lib/integrations/testing/scripted-fetch";'),
+    ).toHaveLength(1);
+    expect(
+      findStandIns(sandboxFile, "const tasks = createInMemoryTaskRepository();"),
+    ).toHaveLength(1);
   });
 });
 
