@@ -4,6 +4,7 @@ import { useId, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ChatMessageText,
+  chatHistory,
   createId,
   sendChatTurn,
   type ChatMessage,
@@ -23,6 +24,7 @@ export const ProjectManagerChat = () => {
     }
 
     const assistantId = createId();
+    const history = chatHistory(messages);
 
     setInput("");
     setError(null);
@@ -37,6 +39,7 @@ export const ProjectManagerChat = () => {
         await sendChatTurn({
           url: "/api/agents/project-manager/chat",
           message,
+          history,
           assistantId,
           setMessages,
         }),

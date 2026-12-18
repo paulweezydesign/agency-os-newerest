@@ -30,16 +30,60 @@ export type ChatStreamOutput = {
   error?: Error;
 };
 
+export type ChatTurn =
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string };
+
+/** One new message, or the earlier turns of this chat followed by it. */
+export type ChatInput = string | ChatTurn[];
+
 export type ChatAgent = {
   generate: (
-    message: string,
+    message: ChatInput,
     options: { requestContext: RequestContext },
   ) => Promise<{ text: string }>;
   stream: (
-    message: string,
+    message: ChatInput,
     options: { requestContext: RequestContext },
   ) => Promise<ChatStreamOutput>;
 };
+
+/** The most earlier turns a chat request may carry, and the longest each may be. */
+export const CHAT_HISTORY_MAX_TURNS = 20;
+export const CHAT_HISTORY_MAX_CHARS = 8000;
+
+const chatTurnSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().trim().min(1).max(CHAT_HISTORY_MAX_CHARS),
+});
+
+/**
+ * The browser keeps the chat and sends its earlier turns with each message, so
+ * the agent can follow up on what it said ("create the tasks from that brief").
+ * They come from the signed-in operator's own browser, like the message itself.
+ */
+export const chatBodySchema = z.object({
+  message: z.string().trim().min(1, "message is required"),
+  stream: z.boolean().optional(),
+  history: z.array(chatTurnSchema).max(CHAT_HISTORY_MAX_TURNS).optional(),
+});
+
+/** What the agent is sent: the message alone, or the earlier turns then the message. */
+export const toChatInput = ({
+  message,
+  history,
+}: {
+  message: string;
+  history?: { role: "user" | "assistant"; content: string }[];
+}): ChatInput =>
+  history && history.length > 0
+    ? [
+        ...history.map(({ role, content }): ChatTurn =>
+          role === "user" ? { role, content } : { role, content },
+        ),
+        { role: "user", content: message },
+      ]
+    : message;
 
 export type ProjectManagerChatAgent = ChatAgent;
 
@@ -90,7 +134,7 @@ const reportChatFailure = (agentName: string, error: unknown): void => {
 /** The reply text, or null when the model call failed (already logged). */
 export const generateReply = async (
   agent: ChatAgent,
-  message: string,
+  message: ChatInput,
   requestContext: RequestContext,
   agentName: string,
 ): Promise<string | null> => {
@@ -111,7 +155,7 @@ export const generateReply = async (
  */
 export const streamReply = async (
   agent: ChatAgent,
-  message: string,
+  message: ChatInput,
   requestContext: RequestContext,
   agentName: string,
 ): Promise<ReadableStream<Uint8Array> | null> => {
@@ -174,11 +218,6 @@ export const streamReply = async (
     },
   });
 };
-
-const chatBodySchema = z.object({
-  message: z.string().trim().min(1, "message is required"),
-  stream: z.boolean().optional(),
-});
 
 const toAuthError = (
   status: "unauthenticated" | "forbidden",
@@ -249,7 +288,8 @@ export const handleProjectManagerChat = async ({
     access.context.tenantId,
     correlationId,
   );
-  const { message, stream } = parsed.data;
+  const { stream } = parsed.data;
+  const message = toChatInput(parsed.data);
 
   if (stream) {
     const replyStream = await streamReply(

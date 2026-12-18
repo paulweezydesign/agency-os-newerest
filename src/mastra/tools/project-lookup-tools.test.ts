@@ -7,7 +7,7 @@ import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createProjectManagerAgent } from "../agents/project-manager";
-import { createFindProjectsTool } from "./project-lookup-tools";
+import { createFindProjectsTool, findProjectsIn } from "./project-lookup-tools";
 import { PROJECT_MANAGER_AGENT_NAME } from "./task-tools";
 
 const TENANT = "tenant-default";
@@ -20,7 +20,7 @@ const setup = async () => {
     createInMemoryBudgetAlertRepository(),
   );
   const actionLogs = createInMemoryAgentActionLogRepository();
-  const weezy = await clientService.create({ tenantId: TENANT, name: "Paul Weezy Design" });
+  const weezy = await clientService.create({ tenantId: TENANT, name: "Paul Weezy Desgin" });
   const tutus = await clientService.create({ tenantId: TENANT, name: "Ashleys tutus" });
   const other = await clientService.create({ tenantId: "tenant-other", name: "Other" });
   const timeline = { budget: 5000, timelineStart: "2026-12-01", timelineEnd: "2026-12-31" };
@@ -63,16 +63,26 @@ describe("findProjects tool", () => {
           projectId: brand.id,
           name: "Brand refresh with deliverables",
           clientId: weezy.id,
-          clientName: "Paul Weezy Design",
+          clientName: "Paul Weezy Desgin",
         },
       ],
+      match: "exact",
     });
   });
 
-  it("finds a Project by its Client's name, whatever the spelling of spaces and case", async () => {
+  it("finds a Project by its Client's name, whatever the spaces and case", async () => {
     const { tool, brand } = await setup();
-    const result = await tool.execute!({ query: "paul-weezy-design" }, context("c2"));
-    expect(result).toMatchObject({ projects: [{ projectId: brand.id }] });
+    const result = await tool.execute!({ query: "paul-weezy-desgin" }, context("c2"));
+    expect(result).toMatchObject({ projects: [{ projectId: brand.id }], match: "exact" });
+  });
+
+  it("finds a Client saved with a typo when the operator spells it correctly", async () => {
+    const { tool, brand } = await setup();
+    const result = await tool.execute!({ query: "Paul Weezy Design" }, context("c2b"));
+    expect(result).toEqual({
+      projects: [expect.objectContaining({ projectId: brand.id })],
+      match: "close",
+    });
   });
 
   it("lists every Project in the Tenant without a query and logs the call", async () => {
@@ -97,7 +107,36 @@ describe("findProjects tool", () => {
     const { tool } = await setup();
     expect(await tool.execute!({ query: "nonexistent" }, context("c4"))).toEqual({
       projects: [],
+      match: "none",
     });
+  });
+});
+
+describe("findProjectsIn", () => {
+  const project = (name: string, clientName: string) => ({
+    projectId: name,
+    name,
+    clientId: clientName,
+    clientName,
+  });
+  const all = [
+    project("Brand refresh with deliverables", "Paul Weezy Desgin"),
+    project("Ashleys tutus", "Ashleys tutus"),
+  ];
+
+  it("allows a swapped pair of letters and a missing letter", () => {
+    expect(findProjectsIn(all, "brand refesh").projects.map((p) => p.projectId)).toEqual([
+      "Brand refresh with deliverables",
+    ]);
+    expect(findProjectsIn(all, "ashley tutu").match).toBe("exact");
+    expect(findProjectsIn(all, "ashelys").projects.map((p) => p.projectId)).toEqual([
+      "Ashleys tutus",
+    ]);
+  });
+
+  it("does not match short words loosely or match on one word of many", () => {
+    expect(findProjectsIn(all, "cat").match).toBe("none");
+    expect(findProjectsIn(all, "brand new website launch campaign").match).toBe("none");
   });
 });
 
