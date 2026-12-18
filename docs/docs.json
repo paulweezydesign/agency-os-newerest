@@ -3,35 +3,72 @@
   "theme": "mint",
   "name": "AgencyOS",
   "colors": {
-    "primary": "#0D9373",
-    "light": "#07C983",
-    "dark": "#0D9373"
+    "primary": "#D1006A",
+    "light": "#FF1F8E",
+    "dark": "#D1006A"
+  },
+  "background": {
+    "color": {
+      "light": "#F7F4F5",
+      "dark": "#0B0A0D"
+    }
   },
   "navigation": {
     "groups": [
       {
         "group": "Get started",
-        "pages": ["index", "runbooks", "local-workflow-demo", "architecture", "workflows"]
+        "pages": [
+          "index",
+          "runbooks",
+          "local-workflow-demo",
+          "architecture",
+          "workflows"
+        ]
       },
       {
         "group": "Integrations and safety",
-        "pages": ["integrations", "real-integrations-status", "webhook-safety", "data-safety", "private-beta-auth", "openai-bounded-provider"]
+        "pages": [
+          "integrations",
+          "real-integrations-status",
+          "webhook-safety",
+          "data-safety",
+          "private-beta-auth",
+          "openai-bounded-provider"
+        ]
       },
       {
         "group": "Agents",
-        "pages": ["agent-memory", "evals", "issue-27-synthetic-workflow"]
+        "pages": [
+          "agent-memory",
+          "evals",
+          "issue-27-synthetic-workflow"
+        ]
       },
       {
         "group": "Operations and release",
-        "pages": ["operator-pilot", "ship-checklist", "release-v1", "v1-release-readiness", "accessibility-check"]
+        "pages": [
+          "operator-pilot",
+          "ship-checklist",
+          "release-v1",
+          "v1-release-readiness",
+          "accessibility-check"
+        ]
       },
       {
         "group": "Planning",
-        "pages": ["plan", "v1-execution-plan"]
+        "pages": [
+          "plan",
+          "v1-execution-plan"
+        ]
       },
       {
         "group": "Verification reports",
-        "pages": ["agent-run-replicaset-verification", "bounded-agent-run-verification", "combined-candidate-verification", "integration-30-verification"]
+        "pages": [
+          "agent-run-replicaset-verification",
+          "bounded-agent-run-verification",
+          "combined-candidate-verification",
+          "integration-30-verification"
+        ]
       },
       {
         "group": "Architecture decisions",

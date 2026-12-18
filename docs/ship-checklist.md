@@ -23,8 +23,8 @@ A private beta for one operator:
 | Sign-in | Done in the code | A production build offers GitHub only and refuses the seed passwords and a local demo session, even with the demo flag set. The allowlist is read again on every request, so a removed account is refused on its next request to a deployment built after the change. [Private-beta authentication](private-beta-auth.md) |
 | Who may call what | Done in the code | Every route, Server Action and page is listed with its rule and the test that pins it. The list fails when a new one appears without a rule. `npm run test:access` runs these tests alone. |
 | Outside services | Done in the code | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, the three webhook routes answered 503, and agent chat and the knowledge base refused at once with the same message. |
-| Production build | Done locally | `npm run prod:check` builds the committed code in production mode and checks it over HTTP: signed out, with three sessions it must refuse, signed in, and after a restart. It passed 61 of 61 checks at commit `c6b8bf4`, and again at `d0996ee` on the follow-up branch. [What it checks](../scripts/prod-check/README.md) |
-| Approval queue | Done locally | The browser smoke test denied a gate (nothing sent), had an approval refused while email is not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. [What it checks](../scripts/ui-check/smoke/README.md) |
+| Production build | Done locally | `npm run prod:check` builds the committed code in production mode and checks it over HTTP: signed out, with three sessions it must refuse, signed in, and after a restart. It passed 61 of 61 checks at commit `c6b8bf4`, and again at `d0996ee` on the follow-up branch. [What it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/prod-check/README.md) |
+| Approval queue | Done locally | The browser smoke test denied a gate (nothing sent), had an approval refused while email is not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. [What it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/smoke/README.md) |
 | Data safety | Tool, rehearsal and role check done locally | A backup tool, a restore rehearsed into a second database with every kind of record the app stores, and two scans of the whole history for secrets (none found). The smallest database roles were proven on a local MongoDB with access control on: `npm run check:db-roles` runs the app, the operator pilot and the backup tool as restricted users and checks that each is refused everything else. [Data safety](data-safety.md) |
 | Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
 | Audit trail | Done in the code | Tasks, Clients, Projects, approvals, the client pipeline and the agents' tools each write an audit entry. If the entry for a Client or Project write cannot be written, the write is taken back and the operator is told nothing was saved. The browser smoke test creates a Project and finds its entry. Operators read the entries at `/dashboard/audit-log`, newest first, 50 to a page, filtered by correlation id if wanted. [Audit trail](architecture.md#audit-trail) |
@@ -38,7 +38,7 @@ Pull request #40 was merged before these were finished. They reached `main` in p
 Other sessions brought related work to `main` on their own before #48:
 
 - **Pull request #44** writes an audit entry when a Client or a Project is created, in the API handlers, and adds a page at `/dashboard/audit-log` that shows the latest 100 entries in plain words ("Client created: Acme Co").
-- **Pull request #43** keeps what was typed when a form's save fails, on the seven forms that save through `useActionState`. #48 kept it, with one change: when the request itself does not go through, the form no longer carries over an earlier answer's invalid mark or success message ([ticket 11](../.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)).
+- **Pull request #43** keeps what was typed when a form's save fails, on the seven forms that save through `useActionState`. #48 kept it, with one change: when the request itself does not go through, the form no longer carries over an earlier answer's invalid mark or success message ([ticket 11](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/issues/11-a-form-that-fails-to-save-loses-what-was-typed.md)).
 
 What #48 added on top of them:
 
@@ -48,7 +48,7 @@ What #48 added on top of them:
 - **The end of the accessibility pass**: the final run and its record, and the fix that makes the smoke test pass 42 of 42.
 - **AgencyOS's own error pages**, and failure messages that say what happened in agent chat, the design review form, Record spend and Bind GitHub. On Record spend and Bind GitHub the field is marked invalid only when its value was refused; `main` marks it for any error.
 - **Two more tests for the agent chat fix**, for behaviours that had none.
-- **Tickets for the smaller faults found on the way** ([Private beta follow-ups](../.scratch/private-beta/spec.md)).
+- **Tickets for the smaller faults found on the way** ([Private beta follow-ups](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/spec.md)).
 
 
 ## What only the owner can do, in order
@@ -139,7 +139,7 @@ npm run ui:check -- --out /tmp/ui-check
 npm run ui:smoke -- --out /tmp/smoke
 ```
 
-The first is lint, the typecheck, the tests and the production build, as Vercel runs it. The others are described in [the production build check](../scripts/prod-check/README.md), [the interface check](../scripts/ui-check/README.md) and [the smoke test](../scripts/ui-check/smoke/README.md). Take a backup before you deploy.
+The first is lint, the typecheck, the tests and the production build, as Vercel runs it. The others are described in [the production build check](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/prod-check/README.md), [the interface check](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/README.md) and [the smoke test](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/smoke/README.md). Take a backup before you deploy.
 
 After a change to how the app talks to MongoDB (a new collection, a new kind of query, a new index), also run the role check, which needs a MongoDB 8.0 `mongod` binary instead of `MONGODB_TEST_URI` ([Prove the role](data-safety.md#prove-the-role)):
 
@@ -158,7 +158,7 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 ## Decisions waiting on the owner
 
 - **Client email in the beta.** As it ships, an approved client email is refused because Resend is not connected. If you want approved emails to go out, connect Resend first and alone ([Email: Resend](integrations.md#email-resend)). Each email still needs your approval.
-- **How long a sign-in lasts.** A session lasts 30 days, and a copy of its cookie can be renewed for as long as the account stays on the allowlist ([Removing an account](private-beta-auth.md#removing-an-account)). Shortening it is a small code change. The options are in [ticket 02](../.scratch/private-beta/issues/02-how-long-a-session-lasts-and-what-ends-it.md).
+- **How long a sign-in lasts.** A session lasts 30 days, and a copy of its cookie can be renewed for as long as the account stays on the allowlist ([Removing an account](private-beta-auth.md#removing-an-account)). Shortening it is a small code change. The options are in [ticket 02](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/issues/02-how-long-a-session-lasts-and-what-ends-it.md).
 - **A rate limit at Vercel's edge** for the sign-in paths. Not needed for sign-in itself, which takes no password; it only limits floods ([Sign-in endpoints](private-beta-auth.md#sign-in-endpoints-and-why-there-is-no-rate-limiter)).
 - **The Vercel plan.** On the Hobby plan runtime logs are kept for one hour and a rollback can only go to the deployment just before the current one ([Hosted logs](runbooks.md#hosted-logs)).
 
@@ -176,7 +176,7 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 ## Later work
 
 - Ticket 35 (recognise a tracker's echo by version): its Linear half is built and waits on your decisions and Linear's live checks before Linear is switched on; its Monday.com half waits on Monday.com's live checks. Also tickets 36 to 39 from the combined review of tickets 30 to 33 and 35, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
-- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](../.scratch/private-beta/spec.md). None blocks the first operator. One belongs before a service is switched on: ticket 08 before Stripe. Tickets 10 and 17, which keep OpenAI's errors out of the function log once the AI model key is set, are resolved.
+- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/spec.md). None blocks the first operator. One belongs before a service is switched on: ticket 08 before Stripe. Tickets 10 and 17, which keep OpenAI's errors out of the function log once the AI model key is set, are resolved.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
 - Form errors that name the field.

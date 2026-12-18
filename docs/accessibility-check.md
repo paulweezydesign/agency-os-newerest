@@ -11,7 +11,7 @@ both themes."
 A browser check opens every page state it knows in Chromium, in the dark and
 the light theme, at a desktop size (1280 x 800) and a phone size (390 x 844).
 It runs the app locally with `next dev`, on its own test database, with no
-provider key set. [What it checks in detail](../scripts/ui-check/README.md).
+provider key set. [What it checks in detail](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/README.md).
 
 For each page state, theme and size it checks:
 
@@ -40,7 +40,7 @@ The report is `summary.md` in the `--out` folder, with `report.json` and one
 screenshot per page state, theme and size. `--only <text>` checks only the
 states whose name contains the text (several, separated by commas). The self-test
 needs no app and no database. The smoke test is the browser test of the
-"Minimum functional acceptance" list ([what it checks](../scripts/ui-check/smoke/README.md)).
+"Minimum functional acceptance" list ([what it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/smoke/README.md)).
 
 ## Result
 
@@ -187,7 +187,7 @@ In the last verification (commit `b147bdd`):
   in the dark theme.
 - The check opens the app at `localhost` instead of `127.0.0.1`, so the page
   guard's redirects stay on the same origin
-  ([ticket 13](../.scratch/private-beta/issues/13-opened-at-127-0-0-1-the-app-redirects-to-localhost.md)).
+  ([ticket 13](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/issues/13-opened-at-127-0-0-1-the-app-redirects-to-localhost.md)).
   The two chat failure states now show the app's own refusal while no model
   key is set.
 
