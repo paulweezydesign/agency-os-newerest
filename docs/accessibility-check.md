@@ -1,4 +1,6 @@
-# Accessibility check
+---
+title: "Accessibility check"
+---
 
 This is the evidence for the release gate in [release-v1.md](release-v1.md):
 "Validate keyboard navigation, mobile layouts, focus, and AA text contrast in

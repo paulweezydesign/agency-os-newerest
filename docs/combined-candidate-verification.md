@@ -1,4 +1,6 @@
-# Combined candidate verification
+---
+title: "Combined candidate verification"
+---
 
 Verified locally on 2026-11-14. Integration branch: `fix/agencyos-verified-integration`. Tested application code: `3401ceb9e9f80883f65eed02d6f598775a4c1dc8`, based on provider commit `9ba0a3700cf4e9e51e11c6116a63aeb9b7e24e09`.
 

@@ -1,4 +1,6 @@
-# AgencyOS v1 release readiness: November 29, 2026
+---
+title: "AgencyOS v1 release readiness: November 29, 2026"
+---
 
 **For what is left today, see [the ship checklist](ship-checklist.md), updated December 14, 2026.** This report is kept as the record of what was verified on November 29.
 

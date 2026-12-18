@@ -1,4 +1,6 @@
-# Operator pilot: one lead, no automatic sends
+---
+title: "Operator pilot: one lead, no automatic sends"
+---
 
 The operator pilot is an explicit opt-in separate from the verified demo. It uses the existing AgencyOS operator sign-in, but independent lead records and a dedicated MongoDB database. The legacy client pipeline doesn't read pilot leads. No payments, email provider, or policy-gate dispatch are wired into the pilot. No agent runs unless the separate, default-off [AI draft suggestions](#optional-ai-draft-suggestions-fictional-leads-only) switch is on.
 

@@ -1,4 +1,6 @@
-# OpenAI provider: fictional Task to brief
+---
+title: "OpenAI provider: fictional Task to brief"
+---
 
 This connects the bounded agent-run path to the requested **GPT-6 Astra** (`gpt-6-astra`) through OpenAI's Responses API. It does not connect general agent chat or enable production. The user supplies the key directly to their own server after pulling the code.
 

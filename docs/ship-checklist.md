@@ -1,4 +1,6 @@
-# Ship checklist: the private beta
+---
+title: "Ship checklist: the private beta"
+---
 
 Updated December 15, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
 
