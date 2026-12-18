@@ -7,6 +7,7 @@ import {
   CHAT_CUT_OFF_MESSAGE,
   CHAT_NOT_SENT_MESSAGE,
   ChatMessageText,
+  chatHistory,
   chatServerError,
   INCOMPLETE_REPLY_TEXT,
   NO_REPLY_TEXT,
@@ -160,6 +161,48 @@ describe.each([
 
     expect(chat.reply()).toMatchObject({ content: "", state: "complete" });
     expect(textOf(chat.reply()!)).toContain(NO_REPLY_TEXT);
+  });
+});
+
+describe("chat history sent with a message", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps finished turns only, trimmed, and at most the last 20", () => {
+    const messages: ChatMessage[] = [
+      ...Array.from({ length: 22 }, (_, i): ChatMessage => ({
+        id: `m${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: ` turn ${i} `,
+        state: "complete",
+      })),
+      { id: "cut", role: "assistant", content: "half", state: "incomplete" },
+      { id: "empty", role: "assistant", content: "", state: "complete" },
+    ];
+    const history = chatHistory(messages);
+    expect(history).toHaveLength(20);
+    expect(history[0]).toEqual({ role: "user", content: "turn 2" });
+    expect(history.at(-1)).toEqual({ role: "assistant", content: "turn 21" });
+  });
+
+  it("is posted with the message", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const chat = conversation();
+    await sendChatTurn({
+      url: "/api/agents/project-manager/chat",
+      message: "create the tasks from that brief",
+      history: [{ role: "user", content: "find Paul Weezy Desgin" }],
+      assistantId: REPLY_ID,
+      setMessages: chat.setMessages,
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      message: "create the tasks from that brief",
+      stream: true,
+      history: [{ role: "user", content: "find Paul Weezy Desgin" }],
+    });
   });
 });
 

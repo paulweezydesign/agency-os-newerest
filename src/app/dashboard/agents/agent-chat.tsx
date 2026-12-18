@@ -31,14 +31,30 @@ type UpdateMessages = (update: (prev: ChatMessage[]) => ChatMessage[]) => void;
  * Sends one message and streams the reply into the bubble `assistantId`.
  * Resolves with the error to show, or null; it never throws.
  */
+/** The most earlier turns sent with a message; the server refuses more. */
+const HISTORY_TURNS = 20;
+const HISTORY_CHARS = 8000;
+
+/** The finished turns before a new message, so the agent can follow up on them. */
+export const chatHistory = (messages: ChatMessage[]) =>
+  messages
+    .filter((entry) => entry.state === "complete" && entry.content.trim())
+    .slice(-HISTORY_TURNS)
+    .map(({ role, content }) => ({
+      role,
+      content: content.trim().slice(0, HISTORY_CHARS),
+    }));
+
 export const sendChatTurn = async ({
   url,
   message,
+  history = [],
   assistantId,
   setMessages,
 }: {
   url: string;
   message: string;
+  history?: { role: ChatMessage["role"]; content: string }[];
   assistantId: string;
   setMessages: UpdateMessages;
 }): Promise<string | null> => {
@@ -59,7 +75,11 @@ export const sendChatTurn = async ({
         "Content-Type": "application/json",
         "x-correlation-id": createId(),
       },
-      body: JSON.stringify({ message, stream: true }),
+      body: JSON.stringify(
+        history.length > 0
+          ? { message, stream: true, history }
+          : { message, stream: true },
+      ),
     });
   } catch {
     removeReply();
@@ -143,6 +163,7 @@ export const AgentChat = ({ agentName }: AgentChatProps) => {
     }
 
     const assistantId = createId();
+    const history = chatHistory(messages);
 
     setInput("");
     setError(null);
@@ -157,6 +178,7 @@ export const AgentChat = ({ agentName }: AgentChatProps) => {
         await sendChatTurn({
           url: `/api/agents/${agentName}/chat`,
           message,
+          history,
           assistantId,
           setMessages,
         }),

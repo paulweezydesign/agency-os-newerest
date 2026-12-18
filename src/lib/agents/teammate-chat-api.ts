@@ -4,8 +4,10 @@ import { z } from "zod";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import {
+  chatBodySchema,
   chatFailed,
   generateReply,
+  toChatInput,
   streamReply,
   type ChatAgent,
 } from "./project-manager-chat-api";
@@ -29,11 +31,6 @@ export type TeammateChatApiResult =
   | { status: 400 | 401 | 403 | 502; body: ErrorBody; stream?: undefined };
 
 export type TeammateChatAgent = ChatAgent;
-
-const chatBodySchema = z.object({
-  message: z.string().trim().min(1, "message is required"),
-  stream: z.boolean().optional(),
-});
 
 const requireOperator = (session: AuthSession) => {
   const access = resolveOperatorApiAccess(session);
@@ -95,7 +92,7 @@ export const handleTeammateChat = async ({
   if (parsed.data.stream) {
     const replyStream = await streamReply(
       agent,
-      parsed.data.message,
+      toChatInput(parsed.data),
       requestContext,
       agentName,
     );
@@ -115,7 +112,7 @@ export const handleTeammateChat = async ({
 
   const reply = await generateReply(
     agent,
-    parsed.data.message,
+    toChatInput(parsed.data),
     requestContext,
     agentName,
   );

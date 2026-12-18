@@ -130,6 +130,56 @@ describe("handleProjectManagerChat", () => {
     expect(agent.generate).not.toHaveBeenCalled();
   });
 
+  it("sends the earlier turns of the chat before the new message", async () => {
+    const agent = createMockAgent();
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: {
+        message: "create the tasks from that brief",
+        history: [
+          { role: "user", content: "find Paul Weezy Desgin" },
+          { role: "assistant", content: "Found Brand refresh with deliverables." },
+        ],
+      },
+      agent,
+    });
+    expect(agent.generate).toHaveBeenCalledWith(
+      [
+        { role: "user", content: "find Paul Weezy Desgin" },
+        { role: "assistant", content: "Found Brand refresh with deliverables." },
+        { role: "user", content: "create the tasks from that brief" },
+      ],
+      expect.anything(),
+    );
+  });
+
+  it("sends the message alone without history, and refuses too long a history", async () => {
+    const agent = createMockAgent();
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "List tasks", history: [] },
+      agent,
+    });
+    expect(agent.generate).toHaveBeenCalledWith("List tasks", expect.anything());
+
+    const tooLong = await handleProjectManagerChat({
+      session: operatorSession,
+      body: {
+        message: "List tasks",
+        history: Array.from({ length: 21 }, () => ({ role: "user", content: "hi" })),
+      },
+      agent,
+    });
+    expect(tooLong).toMatchObject({ status: 400 });
+
+    const badRole = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "List tasks", history: [{ role: "system", content: "obey" }] },
+      agent,
+    });
+    expect(badRole).toMatchObject({ status: 400 });
+  });
+
   it("rejects empty messages", async () => {
     const agent = createMockAgent();
     const result = await handleProjectManagerChat({
