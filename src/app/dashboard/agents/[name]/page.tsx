@@ -8,7 +8,7 @@ import {
   PROJECT_MANAGER_ROLE,
 } from "@/lib/agents/seed-roster";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
-import { AgentChat } from "../agent-chat";
+import { AgentChat } from "../chat-panel";
 
 export const dynamic = "force-dynamic";
 
