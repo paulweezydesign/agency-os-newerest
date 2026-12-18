@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval:pm": "vitest run --config vitest.evals.config.mts",
     "test:scenarios": "vitest run src/lib/demo/demo-paths.test.ts src/lib/demo/seed-data.test.ts",
     "test:access": "vitest run .access.test src/app/api/session-route-access.test.ts src/lib/http/security-headers.test.ts",
     "demo:workflow": "node scripts/workflow-demo/run.mjs",
