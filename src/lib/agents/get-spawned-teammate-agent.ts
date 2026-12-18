@@ -3,6 +3,7 @@ import type { EnvSource } from "@/lib/integrations/registry";
 import { createSpawnedTeammateAgent } from "@/mastra/agents/teammates";
 import { getSpawnService } from "./get-spawn-service";
 import { loadAgentMemory } from "./agent-memory";
+import { getTeammateWorkDeps } from "./get-teammate-agent";
 import { requireAgentChatModel } from "./project-manager-chat-api";
 
 export const getSpawnedTeammateAgent = async (
@@ -30,6 +31,7 @@ export const getSpawnedTeammateAgent = async (
     {
       actionLogs: createMongooseAgentActionLogRepository(),
       memory: await loadAgentMemory(env),
+      work: await getTeammateWorkDeps(),
     },
   );
 };

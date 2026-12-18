@@ -462,16 +462,27 @@ export const ChatPanel = ({
 export const chatStorageKey = (userId: string, agentName: string) =>
   `agencyos:chat:${userId}:${agentName}`;
 
+/** Starter questions for any teammate, so every agent chat opens the same way. */
+export const TEAMMATE_SUGGESTIONS = [
+  "What's assigned to you right now?",
+  "Give me a status update on your Tasks.",
+  "How will you approach your next Task?",
+  "Is anything blocking you?",
+];
+
 type AgentChatProps = {
   agentName: string;
+  /** How the agent is named to people, e.g. "Tech Lead". */
+  agentLabel?: string;
   userId: string;
 };
 
-export const AgentChat = ({ agentName, userId }: AgentChatProps) => (
+export const AgentChat = ({ agentName, agentLabel = agentName, userId }: AgentChatProps) => (
   <ChatPanel
     url={`/api/agents/${agentName}/chat`}
     storageKey={chatStorageKey(userId, agentName)}
-    agentLabel={agentName}
-    emptyText={`Start a conversation with ${agentName}.`}
+    agentLabel={agentLabel}
+    emptyText={`${agentLabel} is on your team. Ask what's assigned to them, where it stands, or how they'll approach it.`}
+    suggestions={TEAMMATE_SUGGESTIONS}
   />
 );

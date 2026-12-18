@@ -3,7 +3,11 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { resolveDashboardAccess } from "@/lib/auth/dashboard-access";
 import { getSessionContext } from "@/lib/auth/session-context";
-import { SEED_ROSTER } from "@/lib/agents/seed-roster";
+import {
+  SEED_ROSTER,
+  rosterDisplayName,
+  rosterRoleSummary,
+} from "@/lib/agents/seed-roster";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 
 export const dynamic = "force-dynamic";
@@ -25,11 +29,13 @@ const AgentsPage = async () => {
             AgencyOS
           </p>
           <h1 className="mt-2 text-3xl font-semibold text-slate-900">
-            Seed roster
+            Your team
           </h1>
           <p className="mt-2 text-slate-600">
-            Chat with seed teammate agents. The Project Manager may spawn up to
-            10 extra specialists per Project.
+            Chat with anyone on the team. Each teammate knows the Tasks assigned
+            to them and will tell you where they stand and how they plan to do
+            the work. The Project Manager can bring on up to 10 extra
+            specialists per Project.
           </p>
         </div>
         <Link
@@ -47,8 +53,12 @@ const AgentsPage = async () => {
               href={`/dashboard/agents/${role}`}
               className="block rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-teal-700"
             >
-              <p className="font-medium text-slate-900">{role}</p>
-              <p className="mt-1 text-sm text-slate-600">Open chat</p>
+              <p className="font-medium text-slate-900">
+                {rosterDisplayName(role)}
+              </p>
+              <p className="mt-1 text-sm text-slate-600">
+                {rosterRoleSummary(role)}
+              </p>
             </Link>
           </li>
         ))}
