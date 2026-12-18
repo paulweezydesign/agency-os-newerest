@@ -12,6 +12,13 @@ The chat agents (the Project Manager, the nine seed teammates and spawned teamma
 - **In the request, not in the background.** Background buffering is off (`bufferTokens: false`): Vercel can stop a function once its reply is sent, so the Observer and Reflector run inside the chat request that crosses the threshold. That reply is slower, about once per 20,000 tokens of chat.
 - **The browser sends only the new message** to an agent with memory; its earlier turns come from MongoDB. Mastra warns that sending the history as well duplicates turns. Without memory, the browser's last 20 turns go along as before.
 
+## Seeing it in the app
+
+- **The chat panel shows the stored conversation.** When an agent's chat opens, the panel loads the operator's thread with that agent from MongoDB (`GET /api/agents/<agent>/history`, the last 100 messages, as text), so the chat is the same after a reload and on another device. The browser's copy (`localStorage`, up to 100 messages) shows first while that loads, and stays when memory is off or can't be read. A turn whose reply failed or was stopped stays on screen after the stored messages, so **Try again** still works.
+- **New chat clears the screen, not the memory.** It records the moment in this browser, and stored messages from before it stay hidden here. The agent still remembers them, and another device still shows them.
+- **What I know.** A button on each agent's chat opens a read-only drawer (`GET /api/agents/<agent>/memory`) with the agent's current observations for this operator, when they were last updated and how many times the Reflector condensed them, plus working memory (empty until client working memory is added). Before the thread first reaches 20,000 tokens there are no observations, and the drawer says so.
+- Both routes read only the signed-in operator's own thread, named from the session's tenant and user, and write nothing. They are in `src/app/access-inventory.access.test.ts` and [Private beta auth](private-beta-auth.md).
+
 ## Settings
 
 | Variable | What it does | Default |
@@ -28,6 +35,7 @@ Mastra's own logging is off for memory, the Observer and the Reflector, as for t
 ## Known limits
 
 - **Editing or retrying an earlier message** in the chat panel does not rewind the agent's memory: the stored thread keeps the first attempt, and the edit arrives as a new turn.
-- **The chat panel starts empty after a reload**, although the agent remembers. Showing the stored thread in the panel is chat work, not memory work.
+- **New chat is per browser.** Hiding earlier messages is kept in that browser only, and the agent's memory of them is unchanged.
+- **Notes can't be edited or deleted yet.** The What I know drawer is read-only.
 - **Only chat is remembered.** Bounded agent runs (Task to brief), the operator pilot's draft suggestions and the client pipeline do not use memory.
 - **Observations are per thread.** Mastra's resource scope, which would share observations across an operator's agents, is deprecated, so the Project Manager does not see what an operator told the Design teammate.

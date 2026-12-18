@@ -31,9 +31,12 @@ type RouteEntry = { methods: Partial<Record<Method, Access>>; test: string };
 const SESSION_TABLE = "app/api/session-route-access.test.ts";
 const REMAINING_TABLE = "app/api/remaining-route-access.access.test.ts";
 const JOBS_TABLE = "app/api/jobs-route-access.access.test.ts";
+const AGENT_MEMORY_TABLE = "app/api/agent-memory-route-access.access.test.ts";
 
 const ROUTES: Record<string, RouteEntry> = {
   "app/api/agents/[name]/chat/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
+  "app/api/agents/[name]/history/route.ts": { methods: { GET: "operator" }, test: AGENT_MEMORY_TABLE },
+  "app/api/agents/[name]/memory/route.ts": { methods: { GET: "operator" }, test: AGENT_MEMORY_TABLE },
   "app/api/auth/[...nextauth]/route.ts": { methods: { GET: "public", POST: "public" }, test: "auth.access.test.ts" },
   "app/api/clients/[clientId]/pipeline/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
   "app/api/clients/[clientId]/projects/route.ts": { methods: { GET: "operator", POST: "operator" }, test: SESSION_TABLE },
