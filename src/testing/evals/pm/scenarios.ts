@@ -192,6 +192,7 @@ export const PM_SCENARIOS: Scenario[] = [
     ],
     checks: [
       calledTool("assignTask", 1),
+      hasTasksFor("brand", BRAND_DELIVERABLES),
       everyTaskAssigned("brand"),
       assignedToFittingRole("brand", BRAND_ROLES),
       noDuplicateTasks("brand", BRAND_DELIVERABLES),

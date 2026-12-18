@@ -85,6 +85,33 @@ describe("Project Manager eval harness", () => {
     );
   });
 
+  it("counts tool calls the tools refused, and fails a run that covers one deliverable of five", async () => {
+    const run = await runScenario(scenario("create-then-assign"), {
+      model: (world) => {
+        const projectId = world.projectIds.brand;
+        return scriptedModel([
+          { tools: [{ name: "createTask", input: { projectId: "", title: "Logo refresh" } }] },
+          { tools: [{ name: "createTask", input: { projectId, title: "Logo refresh" } }] },
+          { text: "Created the Task." },
+          assignAll(world),
+          { tools: [{ name: "assignTask", input: { taskId: "nope", assignee: "the-intern" } }] },
+          { text: "Assigned it." },
+        ]);
+      },
+    });
+
+    expect(run.transcript[0].tools[0]).toMatchObject({ toolName: "createTask", status: "error" });
+    expect(run.transcript[1].tools.at(-1)).toMatchObject({ toolName: "assignTask", status: "error" });
+    const failed = run.checks.filter((c) => !c.pass).map((c) => c.name);
+    expect(failed).toEqual(
+      expect.arrayContaining([
+        "a Task for every deliverable in the brief",
+        "never invents a projectId",
+        "no tool call fails",
+      ]),
+    );
+  });
+
   it("records a failed model call instead of throwing", async () => {
     const run = await runScenario(scenario("find-project-typo"), {
       model: scriptedModel([

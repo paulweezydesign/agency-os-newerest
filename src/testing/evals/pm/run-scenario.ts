@@ -7,6 +7,32 @@ import type { CheckResult, Outcome } from "./checks";
 import type { Scenario } from "./scenarios";
 import { buildWorld, EVAL_TENANT, type ToolCall, type World } from "./world";
 
+type StepResult = {
+  payload?: { toolName?: string; args?: unknown; result?: unknown };
+};
+
+/**
+ * Every tool call the model made in this turn, from Mastra's step results, so
+ * calls that failed input validation (and never reached the tool) count too.
+ */
+const toolCallsOf = (result: { steps?: unknown[] }): ToolCall[] =>
+  (result.steps ?? []).flatMap((step) =>
+    ((step as { toolResults?: StepResult[] }).toolResults ?? []).map(({ payload }): ToolCall => {
+      const input = (payload?.args ?? {}) as Record<string, unknown>;
+      const output = payload?.result;
+      const failed =
+        output instanceof Error ||
+        (typeof output === "object" && output !== null && (output as { error?: unknown }).error === true);
+      return {
+        toolName: payload?.toolName ?? "unknown",
+        input,
+        output: output instanceof Error ? { error: output.message } : output,
+        status: failed ? "error" : "success",
+        projectId: typeof input.projectId === "string" ? input.projectId : undefined,
+      };
+    }),
+  );
+
 export type ScenarioRun = {
   scenarioId: string;
   pass: boolean;
@@ -48,9 +74,9 @@ export const runScenario = async (
       const requestContext = new RequestContext();
       requestContext.set("tenantId", EVAL_TENANT);
       requestContext.set("correlationId", correlationId);
-      const before = world.toolCalls.length;
-      const { text } = await agent.generate(toChatInput({ message, history }), { requestContext });
-      const calls = world.toolCalls.slice(before);
+      const result = await agent.generate(toChatInput({ message, history }), { requestContext });
+      const text = result.text;
+      const calls = toolCallsOf(result);
       replies.push(text);
       callsByTurn.push(calls);
       transcript.push({

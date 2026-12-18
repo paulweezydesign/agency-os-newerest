@@ -1,6 +1,4 @@
-import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
-import type { AgentActionLogCreateInput } from "@/lib/agent-action-logs/schemas";
 import { createSpawnService } from "@/lib/agents/spawn-service";
 import { createInMemorySpawnedAgentRepository } from "@/lib/agents/spawned-agent-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
@@ -15,7 +13,6 @@ import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import type { Task, TaskStatus } from "@/lib/tasks/schemas";
 import { createTaskService } from "@/lib/tasks/task-service";
 import type { ProjectManagerAgentDeps } from "@/mastra/agents/project-manager";
-import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
 
 export const EVAL_TENANT = "tenant-eval";
 
@@ -34,7 +31,7 @@ export type WorldSeed = {
   }[];
 };
 
-/** One tool call the Project Manager made, as its tool logged it. */
+/** One tool call the Project Manager made, including calls its tools refused. */
 export type ToolCall = {
   toolName: string;
   input: Record<string, unknown>;
@@ -47,37 +44,13 @@ export type World = {
   deps: ProjectManagerAgentDeps;
   /** Project key → projectId. */
   projectIds: Record<string, string>;
-  /** Every tool call the Project Manager made, in order. */
-  toolCalls: ToolCall[];
   tasksOf: (projectKey: string) => Promise<Task[]>;
   allProjectIds: () => string[];
 };
 
-/** Keeps the Project Manager's own tool entries in call order. */
-const recording = (
-  inner: AgentActionLogRepository,
-  calls: ToolCall[],
-): AgentActionLogRepository => ({
-  ...inner,
-  append: async (input: AgentActionLogCreateInput) => {
-    // Services log as the actor too ("tasks.create"); tool names have no dot.
-    if (input.agentName === PROJECT_MANAGER_AGENT_NAME && !input.toolName.includes(".")) {
-      calls.push({
-        toolName: input.toolName,
-        input: (input.input ?? {}) as Record<string, unknown>,
-        output: input.output,
-        status: input.status,
-        projectId: input.projectId ?? undefined,
-      });
-    }
-    return inner.append(input);
-  },
-});
-
 /** An in-memory AgencyOS with the seed in it: nothing touches MongoDB, GitHub or OpenAI. */
 export const buildWorld = async (seed: WorldSeed): Promise<World> => {
-  const toolCalls: ToolCall[] = [];
-  const actionLogs = recording(createInMemoryAgentActionLogRepository(), toolCalls);
+  const actionLogs = createInMemoryAgentActionLogRepository();
   const clientService = createClientService(createInMemoryClientRepository());
   const projectService = createProjectService(
     createInMemoryProjectRepository(),
@@ -134,8 +107,6 @@ export const buildWorld = async (seed: WorldSeed): Promise<World> => {
       }
     }
   }
-  // Seeding logs as "admin", so nothing above is a Project Manager call.
-  toolCalls.length = 0;
 
   return {
     deps: {
@@ -148,7 +119,6 @@ export const buildWorld = async (seed: WorldSeed): Promise<World> => {
       github: createInMemoryGitHubClient(),
     },
     projectIds,
-    toolCalls,
     tasksOf: (key) => taskService.listByProject(EVAL_TENANT, projectIds[key]),
     allProjectIds: () => Object.values(projectIds),
   };
