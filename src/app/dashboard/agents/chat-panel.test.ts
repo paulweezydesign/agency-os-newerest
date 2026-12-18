@@ -5,6 +5,7 @@ import type { ChatMessage } from "./agent-chat";
 import { ChatMarkdown, parseBlocks } from "./chat-markdown";
 import {
   SAVED_MESSAGES,
+  chatStorageKey,
   loadConversation,
   retryPlan,
   saveConversation,
@@ -116,5 +117,13 @@ describe("chat Markdown", () => {
 
   it("does not link javascript: URLs", () => {
     expect(html("[x](javascript:alert(1))")).not.toContain("href");
+  });
+});
+
+describe("where a conversation is saved", () => {
+  it("is separate for each signed-in user", () => {
+    expect(chatStorageKey("user-a", "project-manager")).not.toBe(
+      chatStorageKey("user-b", "project-manager"),
+    );
   });
 });
