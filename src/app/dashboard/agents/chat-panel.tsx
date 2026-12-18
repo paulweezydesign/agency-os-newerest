@@ -479,7 +479,7 @@ type AgentChatProps = {
 
 export const AgentChat = ({ agentName, agentLabel = agentName, userId }: AgentChatProps) => (
   <ChatPanel
-    url={`/api/agents/${agentName}/chat`}
+    url={`/api/agents/${encodeURIComponent(agentName)}/chat`}
     storageKey={chatStorageKey(userId, agentName)}
     agentLabel={agentLabel}
     emptyText={`${agentLabel} is on your team. Ask what's assigned to them, where it stands, or how they'll approach it.`}

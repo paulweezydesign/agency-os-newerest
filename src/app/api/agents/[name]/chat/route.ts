@@ -9,6 +9,7 @@ import {
   toAgentChatUnavailable,
 } from "@/lib/agents/project-manager-chat-api";
 import { isSeedTeammateRole } from "@/lib/agents/seed-roster";
+import { agentNameFromSegment } from "@/lib/agents/spawned-teammates";
 import { handleTeammateChat } from "@/lib/agents/teammate-chat-api";
 import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
@@ -36,7 +37,7 @@ const respond = (
 };
 
 const answerChat = async (request: Request, context: RouteContext) => {
-  const { name } = await context.params;
+  const name = agentNameFromSegment((await context.params).name);
   const session = toAuthSession(await auth());
   const body: unknown = await request.json().catch(() => ({}));
 

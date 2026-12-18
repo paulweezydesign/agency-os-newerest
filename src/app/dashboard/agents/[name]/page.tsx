@@ -3,12 +3,18 @@ import { notFound, redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { resolveDashboardAccess } from "@/lib/auth/dashboard-access";
 import { getSessionContext } from "@/lib/auth/session-context";
+import { getSpawnService } from "@/lib/agents/get-spawn-service";
 import {
   isSeedTeammateRole,
   PROJECT_MANAGER_ROLE,
   rosterDisplayName,
   rosterRoleSummary,
 } from "@/lib/agents/seed-roster";
+import {
+  agentNameFromSegment,
+  getSpawnedTeammate,
+} from "@/lib/agents/spawned-teammates";
+import { getProjectService } from "@/lib/projects/get-project-service";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { AgentChat } from "../chat-panel";
 
@@ -19,13 +25,14 @@ type AgentPageProps = {
 };
 
 const AgentPage = async ({ params }: AgentPageProps) => {
-  const { name } = await params;
+  const name = agentNameFromSegment((await params).name);
 
   if (name === PROJECT_MANAGER_ROLE) {
     redirect("/dashboard/agents/project-manager");
   }
 
-  if (!isSeedTeammateRole(name)) {
+  const isSpawned = name.startsWith("spawned:");
+  if (!isSeedTeammateRole(name) && !isSpawned) {
     notFound();
   }
 
@@ -37,6 +44,23 @@ const AgentPage = async ({ params }: AgentPageProps) => {
     redirect(access.status === "redirect" ? access.to : "/signin");
   }
 
+  let label: string;
+  let summary: string;
+  if (isSeedTeammateRole(name)) {
+    label = rosterDisplayName(name);
+    summary = rosterRoleSummary(name);
+  } else {
+    const specialist = await getSpawnedTeammate(context.tenantId, name, {
+      spawnService: await getSpawnService(),
+      projectService: await getProjectService(),
+    });
+    if (!specialist) {
+      notFound();
+    }
+    label = specialist.specialization;
+    summary = `Specialist on ${specialist.projectName}. The Project Manager brought them on because: ${specialist.justification}`;
+  }
+
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 px-6 py-10">
       <header className="flex items-start justify-between gap-4">
@@ -44,10 +68,8 @@ const AgentPage = async ({ params }: AgentPageProps) => {
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-teal-800">
             AgencyOS
           </p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">
-            {rosterDisplayName(name)}
-          </h1>
-          <p className="mt-2 text-slate-600">{rosterRoleSummary(name)}</p>
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900">{label}</h1>
+          <p className="mt-2 text-slate-600">{summary}</p>
         </div>
         <Link
           href="/dashboard/agents"
@@ -57,11 +79,7 @@ const AgentPage = async ({ params }: AgentPageProps) => {
         </Link>
       </header>
 
-      <AgentChat
-        agentName={name}
-        agentLabel={rosterDisplayName(name)}
-        userId={context.userId}
-      />
+      <AgentChat agentName={name} agentLabel={label} userId={context.userId} />
     </main>
   );
 };

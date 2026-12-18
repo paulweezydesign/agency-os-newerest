@@ -9,6 +9,13 @@ import {
   rosterRoleSummary,
 } from "@/lib/agents/seed-roster";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { getSpawnService } from "@/lib/agents/get-spawn-service";
+import {
+  listSpawnedTeammates,
+  type SpawnedTeammateProfile,
+} from "@/lib/agents/spawned-teammates";
+import { getClientService } from "@/lib/clients/get-client-service";
+import { getProjectService } from "@/lib/projects/get-project-service";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +26,22 @@ const AgentsPage = async () => {
 
   if (access.status === "redirect") {
     redirect(access.to);
+  }
+
+  let specialists: SpawnedTeammateProfile[] | null = [];
+  if (context) {
+    try {
+      specialists = await listSpawnedTeammates(context.tenantId, {
+        clientService: await getClientService(),
+        projectService: await getProjectService(),
+        spawnService: await getSpawnService(),
+      });
+    } catch (error) {
+      console.error(
+        `[agents] listing specialists failed: ${error instanceof Error ? error.name : "unknown error"}`,
+      );
+      specialists = null;
+    }
   }
 
   return (
@@ -63,6 +86,43 @@ const AgentsPage = async () => {
           </li>
         ))}
       </ul>
+
+      <section className="flex flex-col gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">Specialists</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Teammates the Project Manager brought on for one Project.
+          </p>
+        </div>
+        {specialists === null ? (
+          <p role="alert" className="text-sm text-red-700">
+            The specialists could not be loaded. Reload the page to try again.
+          </p>
+        ) : specialists.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            None yet. Ask the Project Manager to bring one on when a Project
+            needs a skill the team does not have.
+          </p>
+        ) : (
+          <ul className="grid gap-3 md:grid-cols-2">
+            {specialists.map((specialist) => (
+              <li key={specialist.id}>
+                <Link
+                  href={`/dashboard/agents/${encodeURIComponent(specialist.id)}`}
+                  className="block rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm hover:border-teal-700"
+                >
+                  <p className="font-medium text-slate-900">
+                    {specialist.specialization}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {specialist.projectName} for {specialist.clientName}
+                  </p>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 };
