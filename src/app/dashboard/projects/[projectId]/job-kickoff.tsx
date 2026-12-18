@@ -26,6 +26,7 @@ const newRequestKey = () =>
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+/** onFinished reloads the page: when the SOW is ready for a decision, and when the Job ends. */
 const JobCard = ({ initial, onFinished }: { initial: Job; onFinished: () => void }) => {
   const [job, setJob] = useState(initial);
   const [deciding, setDeciding] = useState(false);
@@ -39,6 +40,9 @@ const JobCard = ({ initial, onFinished }: { initial: Job; onFinished: () => void
       if (response?.ok) {
         const next = (await response.json()) as Job;
         setJob(next);
+        // The draft SOW is saved by the time the Job waits for a decision, so
+        // reload the page's artifacts then, not only when the Job finishes.
+        if (next.state === "awaiting_approval" && job.state !== "awaiting_approval") onFinished();
         if (!isJobRunning(next.state) && !finishedRef.current) {
           finishedRef.current = true;
           onFinished();

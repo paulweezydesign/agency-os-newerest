@@ -11,6 +11,7 @@ import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
 import { createInMemoryJobRepository } from "./job-repository";
 import {
+  JobApprovalNotDeliveredError,
   JobApprovalUnavailableError,
   JobConflictError,
   createKickoffService,
@@ -166,13 +167,46 @@ describe("kickoff service", () => {
   });
 
   it("puts the Job back to waiting when the workflow can't take the decision", async () => {
-    const ctx = await setup({ runs: { resumeApproval: vi.fn(async () => { throw new Error("hook not found"); }) } });
+    const ctx = await setup({
+      runs: { resumeApproval: vi.fn(async () => { throw new JobApprovalNotDeliveredError(); }) },
+    });
     const waiting = await runToApproval(ctx);
 
     await expect(
       ctx.service.decide({ tenantId: TENANT, jobId: waiting.id, decision: "approve", actorId: "user-operator" }),
     ).rejects.toBeInstanceOf(JobApprovalUnavailableError);
     expect(await ctx.service.get(TENANT, waiting.id)).toMatchObject({ state: "awaiting_approval", decision: null });
+  });
+
+  it("keeps the decision when delivery may have landed", async () => {
+    const ctx = await setup({ runs: { resumeApproval: vi.fn(async () => { throw new Error("socket hang up"); }) } });
+    const waiting = await runToApproval(ctx);
+
+    const decided = await ctx.service.decide({
+      tenantId: TENANT,
+      jobId: waiting.id,
+      decision: "approve",
+      actorId: "user-operator",
+    });
+    expect(decided).toMatchObject({ state: "creating_tasks", decision: { decision: "approve" } });
+    expect(await ctx.service.get(TENANT, waiting.id)).toMatchObject({ state: "creating_tasks" });
+  });
+
+  it("doesn't rewind a Job the workflow already moved on", async () => {
+    let ctx: Awaited<ReturnType<typeof setup>>;
+    const resumeApproval = vi.fn(async (jobId: string) => {
+      // The workflow took the decision and finished before the refusal came back.
+      await ctx.service.createTasks(TENANT, jobId);
+      await ctx.service.complete(TENANT, jobId);
+      throw new JobApprovalNotDeliveredError();
+    });
+    ctx = await setup({ runs: { resumeApproval } });
+    const waiting = await runToApproval(ctx);
+
+    await expect(
+      ctx.service.decide({ tenantId: TENANT, jobId: waiting.id, decision: "approve", actorId: "user-operator" }),
+    ).rejects.toBeInstanceOf(JobApprovalUnavailableError);
+    expect(await ctx.service.get(TENANT, waiting.id)).toMatchObject({ state: "completed" });
   });
 
   it("creates the planned Tasks once, even when the step runs again", async () => {

@@ -29,6 +29,7 @@ The kickoff runs on Vercel Workflow (`workflow` package, wrapped in `next.config
 - Each step retries on its own. A missing Job or Project, or a Job in the wrong state, stops the run instead and marks the Job failed with a plain message.
 - Pressing **Start job** twice with the same form sends the same request key, so it starts one Job.
 - The Task plan is saved on the Job before any Task is made, and a Task the Project already has with the same title is reused, so a retried step never doubles Tasks.
+- A decision is sent to the workflow once. If the workflow says it wasn't waiting, the Job goes back to waiting so the operator can try again, unless the workflow has already moved it on. Any other error may mean the decision landed, so the decision is kept and logged with a warning rather than rolled back or sent again.
 - One small gap remains: if a step crashes after saving the brief or SOW artifact but before recording its id on the Job, the retry drafts that artifact again. The Job then points at the second one.
 
 ## Who can resume a waiting job

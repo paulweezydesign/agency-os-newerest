@@ -40,10 +40,25 @@ export class JobApprovalUnavailableError extends Error {
   }
 }
 
+/**
+ * The workflow refused the decision, so nothing was delivered. resumeApproval
+ * throws this only when that is certain; any other error may mean the
+ * decision did land.
+ */
+export class JobApprovalNotDeliveredError extends Error {
+  constructor(message = "The kickoff wasn't waiting for this decision.") {
+    super(message);
+    this.name = "JobApprovalNotDeliveredError";
+  }
+}
+
 export type KickoffRuns = {
   /** Starts the durable kickoff workflow and returns its run id. */
   start: (input: { tenantId: string; jobId: string }) => Promise<string>;
-  /** Hands the operator's decision to the workflow waiting on it. */
+  /**
+   * Hands the operator's decision to the workflow waiting on it. Throws
+   * JobApprovalNotDeliveredError when the workflow certainly didn't take it.
+   */
   resumeApproval: (jobId: string, payload: JobApprovalPayload) => Promise<void>;
 };
 
@@ -279,8 +294,26 @@ export const createKickoffService = (deps: KickoffServiceDeps) => {
       try {
         await deps.runs.resumeApproval(jobId, { decision, decidedBy: actorId });
       } catch (error) {
-        // Put the Job back so the operator can try again.
-        await deps.jobs.update(tenantId, jobId, { decision: null, state: "awaiting_approval" });
+        if (!(error instanceof JobApprovalNotDeliveredError)) {
+          // The decision may already be with the workflow. Rolling back or
+          // sending it again could undo or repeat it, so keep it and log.
+          await log(
+            job,
+            actorId,
+            "jobs.decide",
+            { decision, sowArtifactId: job.sowArtifactId },
+            { state: decided.state, warning: `Delivery not confirmed: ${errorMessage(error)}` },
+          );
+          return decided;
+        }
+        // Nothing was delivered. Put the Job back so the operator can try
+        // again, but only if nothing has moved it on since.
+        await deps.jobs.update(
+          tenantId,
+          jobId,
+          { decision: null, state: "awaiting_approval" },
+          { states: [decided.state] },
+        );
         await log(job, actorId, "jobs.decide", { decision }, { error: errorMessage(error) }, "error");
         throw new JobApprovalUnavailableError();
       }
