@@ -1,5 +1,7 @@
+import { Mastra } from "@mastra/core";
 import type { MastraMemory } from "@mastra/core/memory";
 import type { MastraModelConfig } from "@mastra/core/llm";
+import type { RequestContext } from "@mastra/core/request-context";
 import { noopLogger } from "@mastra/core/logger";
 import type { MastraCompositeStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
@@ -39,30 +41,68 @@ export type AgentMemoryOptions = {
   messageTokens?: number;
 };
 
+/**
+ * Two views of the same stored threads: `observational` is what the agents
+ * use; `history` reads and saves the same thread with plain message history
+ * (the last 20 messages), for a turn whose Observer call failed.
+ */
+export type ChatAgentMemory = {
+  observational: MastraMemory;
+  history: MastraMemory;
+};
+
+/** RequestContext key: true makes the agent answer this turn from `history`. */
+export const AGENT_MEMORY_FALLBACK = "agencyos.agentMemoryFallback";
+
+/** The fallback's window: the same 20 turns the browser used to send. */
+export const AGENT_MEMORY_FALLBACK_MESSAGES = 20;
+
+const quiet = (memory: MastraMemory): MastraMemory => {
+  // Same reason as withoutMastraLogger: a failed Observer call's error can carry the prompt.
+  memory.__setLogger(noopLogger);
+  // The Observer and Reflector are agents Mastra builds inside the memory, with
+  // the console logger unless a Mastra instance gives them its own; this one has none.
+  memory.__registerMastra(new Mastra({ logger: false }));
+  return memory;
+};
+
 export const createAgentMemory = ({
   storage,
   model,
   messageTokens = AGENT_MEMORY_MESSAGE_TOKENS,
-}: AgentMemoryOptions): MastraMemory => {
-  const memory = new Memory({
-    storage,
-    options: {
-      observationalMemory: {
-        model,
-        scope: "thread",
-        observation: {
-          messageTokens,
-          // Vercel can stop a function once the reply is sent, which would cut
-          // background buffering short. Observe and reflect in the request instead.
-          bufferTokens: false,
+}: AgentMemoryOptions): ChatAgentMemory => ({
+  observational: quiet(
+    new Memory({
+      storage,
+      options: {
+        observationalMemory: {
+          model,
+          scope: "thread",
+          observation: {
+            messageTokens,
+            // Vercel can stop a function once the reply is sent, which would cut
+            // background buffering short. Observe and reflect in the request instead.
+            bufferTokens: false,
+          },
         },
       },
-    },
-  });
-  // Same reason as withoutMastraLogger: a failed Observer call's error can carry the prompt.
-  memory.__setLogger(noopLogger);
-  return memory;
-};
+    }),
+  ),
+  history: quiet(
+    new Memory({
+      storage,
+      options: { lastMessages: AGENT_MEMORY_FALLBACK_MESSAGES },
+    }),
+  ),
+});
+
+/** The `memory` an Agent is built with: observational, unless this turn falls back. */
+export const agentMemoryOption =
+  (memory: ChatAgentMemory) =>
+  ({ requestContext }: { requestContext: RequestContext }): MastraMemory =>
+    requestContext.get(AGENT_MEMORY_FALLBACK) === true
+      ? memory.history
+      : memory.observational;
 
 /** Where an operator's chat with one agent is stored. */
 export const agentChatMemory = ({
@@ -78,12 +118,12 @@ export const agentChatMemory = ({
   thread: `agent-chat:${tenantId}:${userId}:${agentName}`,
 });
 
-let cached: Promise<MastraMemory | null> | null = null;
+let cached: Promise<ChatAgentMemory | null> | null = null;
 
 /** The chat agents' memory, or null when it is off or there is no database. */
 export const getAgentMemory = async (
   env: EnvSource = process.env,
-): Promise<MastraMemory | null> => {
+): Promise<ChatAgentMemory | null> => {
   if (!isAgentMemoryEnabled(env)) {
     return null;
   }
@@ -97,6 +137,15 @@ export const getAgentMemory = async (
       uri: env.MONGODB_URI!.trim(),
       dbName: mongoose.connection.db!.databaseName,
     });
+    // Mastra's store connects and makes its indexes on first use, inside the
+    // chat call, where a failure would fail the reply. Do it here instead, so
+    // loadAgentMemory can fall back to chat without memory.
+    try {
+      await storage.init();
+    } catch (error) {
+      await storage.close().catch(() => undefined);
+      throw error;
+    }
     return createAgentMemory({ storage, model: agentMemoryModel(env) });
   })().catch((error: unknown) => {
     cached = null;
@@ -111,7 +160,7 @@ export const getAgentMemory = async (
  */
 export const loadAgentMemory = async (
   env: EnvSource = process.env,
-): Promise<MastraMemory | undefined> => {
+): Promise<ChatAgentMemory | undefined> => {
   try {
     return (await getAgentMemory(env)) ?? undefined;
   } catch (error) {

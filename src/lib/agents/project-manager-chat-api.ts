@@ -10,7 +10,7 @@ import {
   type EnvSource,
 } from "@/lib/integrations/registry";
 import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
-import { agentChatMemory } from "./agent-memory";
+import { AGENT_MEMORY_FALLBACK, agentChatMemory } from "./agent-memory";
 
 type ErrorBody = { error: string };
 
@@ -29,7 +29,12 @@ export type ApiResult<T> =
 export type ChatStreamOutput = {
   textStream: AsyncIterable<string>;
   error?: Error;
+  /** Set when a processor stopped the turn before the model ran, such as observational memory whose Observer call failed. */
+  tripwire?: ChatTripwire;
 };
+
+/** Only processorId is read: Mastra's reason can quote a provider's error message. */
+export type ChatTripwire = { processorId?: string };
 
 export type ChatTurn =
   | { role: "user"; content: string }
@@ -50,7 +55,7 @@ export type ChatAgent = {
   generate: (
     message: ChatInput,
     options: ChatCallOptions,
-  ) => Promise<{ text: string }>;
+  ) => Promise<{ text: string; tripwire?: ChatTripwire }>;
   stream: (
     message: ChatInput,
     options: ChatCallOptions,
@@ -161,6 +166,25 @@ const reportChatFailure = (agentName: string, error: unknown): void => {
   console.error(`[agents] ${agentName} chat failed: ${kind}`);
 };
 
+/** The tripwire observational memory sets when its Observer or Reflector call failed. */
+const isMemoryFailure = (tripwire: ChatTripwire | undefined): boolean =>
+  tripwire?.processorId === "observational-memory";
+
+/**
+ * When observational memory could not observe, Mastra stops the turn with an
+ * empty reply, and keeps doing so on every turn until the Observer works
+ * again. The turn is answered again from plain message history on the same
+ * thread instead, so a broken Observer costs memory, not chat.
+ */
+const reportMemoryFailure = (agentName: string): void => {
+  console.error(`[agents] ${agentName} memory observation failed; answered from recent messages`);
+};
+
+const callOptions = (
+  requestContext: RequestContext,
+  memory: ChatMemoryScope | undefined,
+): ChatCallOptions => (memory ? { requestContext, memory } : { requestContext });
+
 /** The reply text, or null when the model call failed (already logged). */
 export const generateReply = async (
   agent: ChatAgent,
@@ -170,16 +194,26 @@ export const generateReply = async (
   memory?: ChatMemoryScope,
 ): Promise<string | null> => {
   try {
-    const generated = await agent.generate(
-      message,
-      memory ? { requestContext, memory } : { requestContext },
-    );
+    let generated = await agent.generate(message, callOptions(requestContext, memory));
+    if (memory && isMemoryFailure(generated.tripwire)) {
+      reportMemoryFailure(agentName);
+      requestContext.set(AGENT_MEMORY_FALLBACK, true);
+      generated = await agent.generate(message, callOptions(requestContext, memory));
+    }
+    if (generated.tripwire) {
+      throw new ChatStopped();
+    }
     return generated.text;
   } catch (error) {
     reportChatFailure(agentName, error);
     return null;
   }
 };
+
+/** A processor stopped the turn; its reason is not logged, since it can quote a provider error. */
+class ChatStopped extends Error {
+  override name = "ChatStopped";
+}
 
 /**
  * Waits for the first piece of text, so a model call that fails before any
@@ -194,18 +228,12 @@ export const streamReply = async (
   agentName: string,
   memory?: ChatMemoryScope,
 ): Promise<ReadableStream<Uint8Array> | null> => {
-  let output: ChatStreamOutput;
-  let iterator: AsyncIterator<string>;
-  try {
-    output = await agent.stream(
-      message,
-      memory ? { requestContext, memory } : { requestContext },
-    );
+  let output!: ChatStreamOutput;
+  let iterator!: AsyncIterator<string>;
+  const start = async () => {
+    output = await agent.stream(message, callOptions(requestContext, memory));
     iterator = output.textStream[Symbol.asyncIterator]();
-  } catch (error) {
-    reportChatFailure(agentName, error);
-    return null;
-  }
+  };
 
   const nextText = async (): Promise<string | null> => {
     for (;;) {
@@ -213,6 +241,9 @@ export const streamReply = async (
       if (step.done) {
         if (output.error) {
           throw output.error;
+        }
+        if (output.tripwire) {
+          throw new ChatStopped();
         }
         return null;
       }
@@ -224,7 +255,19 @@ export const streamReply = async (
 
   let pending: string | null;
   try {
-    pending = await nextText();
+    await start();
+    try {
+      pending = await nextText();
+    } catch (error) {
+      // A tripwire stops the turn before any text, so nothing was sent yet.
+      if (!(memory && error instanceof ChatStopped && isMemoryFailure(output.tripwire))) {
+        throw error;
+      }
+      reportMemoryFailure(agentName);
+      requestContext.set(AGENT_MEMORY_FALLBACK, true);
+      await start();
+      pending = await nextText();
+    }
   } catch (error) {
     reportChatFailure(agentName, error);
     return null;

@@ -183,6 +183,48 @@ describe("handleProjectManagerChat", () => {
     );
   });
 
+  it("answers again from recent messages when observational memory could not observe", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const seen: unknown[] = [];
+    const agent: ProjectManagerChatAgent = {
+      ...createMockAgent(),
+      hasOwnMemory: () => true,
+      generate: vi.fn(async (_message, { requestContext }) => {
+        seen.push(requestContext.get("agencyos.agentMemoryFallback"));
+        return seen.length === 1
+          ? { text: "", tripwire: { processorId: "observational-memory" } }
+          : { text: "Here is the plan." };
+      }),
+    };
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "What's the plan?" },
+      agent,
+    });
+    expect(result).toMatchObject({ status: 200, body: { message: "Here is the plan." } });
+    expect(seen).toEqual([undefined, true]);
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager memory observation failed; answered from recent messages",
+    );
+    logged.mockRestore();
+  });
+
+  it("answers 502, not an empty reply, when any other processor stops the turn", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const agent: ProjectManagerChatAgent = {
+      ...createMockAgent(),
+      generate: vi.fn(async () => ({ text: "", tripwire: { processorId: "moderation" } })),
+    };
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "hi" },
+      agent,
+    });
+    expect(result.status).toBe(502);
+    expect(logged).toHaveBeenCalledWith("[agents] project-manager chat failed: ChatStopped");
+    logged.mockRestore();
+  });
+
   it("keeps sending the browser's history to an agent without memory", async () => {
     const agent = { ...createMockAgent(), hasOwnMemory: () => false };
     await handleProjectManagerChat({

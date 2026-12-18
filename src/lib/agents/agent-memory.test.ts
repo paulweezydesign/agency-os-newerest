@@ -1,5 +1,5 @@
 import { InMemoryStore } from "@mastra/core/storage";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_MEMORY_DEFAULT_MODEL,
   agentChatMemory,
@@ -40,7 +40,8 @@ describe("agent memory settings", () => {
       storage: new InMemoryStore(),
       model: AGENT_MEMORY_DEFAULT_MODEL,
     });
-    const config = memory.getMergedThreadConfig();
+    const config = memory.observational.getMergedThreadConfig();
+    expect(memory.history.getMergedThreadConfig().observationalMemory).toBeFalsy();
     expect(config.observationalMemory).toMatchObject({
       model: AGENT_MEMORY_DEFAULT_MODEL,
       scope: "thread",
@@ -51,5 +52,20 @@ describe("agent memory settings", () => {
   it("gives no memory when it is off", async () => {
     await expect(getAgentMemory({ AGENCYOS_AGENT_MEMORY: "off", MONGODB_URI: "mongodb://x" })).resolves.toBeNull();
     await expect(getAgentMemory({})).resolves.toBeNull();
+  });
+});
+
+describe("loadAgentMemory", () => {
+  it("answers without memory, logging only the error class, when the store cannot be reached", async () => {
+    const { loadAgentMemory } = await import("./agent-memory");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const connect = await import("@/lib/db/mongodb");
+    vi.spyOn(connect, "connectMongo").mockRejectedValueOnce(
+      Object.assign(new Error("connect ECONNREFUSED secret-host:27017"), { name: "MongooseServerSelectionError" }),
+    );
+    await expect(loadAgentMemory({ MONGODB_URI: "mongodb://secret-host/agencyos" })).resolves.toBeUndefined();
+    expect(logged).toHaveBeenCalledWith("[agents] agent memory unavailable: MongooseServerSelectionError");
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("secret-host");
+    logged.mockRestore();
   });
 });

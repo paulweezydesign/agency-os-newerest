@@ -6,9 +6,13 @@ import type {
 } from "@ai-sdk/provider";
 import { RequestContext } from "@mastra/core/request-context";
 import { MongoDBStore } from "@mastra/mongodb";
-import { afterAll, describe, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { APICallError } from "@ai-sdk/provider";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { agentChatMemory, createAgentMemory } from "@/lib/agents/agent-memory";
+import { handleTeammateChat } from "@/lib/agents/teammate-chat-api";
+import type { AuthSession } from "@/lib/auth/session-context";
 import { createTeammateAgent } from "@/mastra/agents/teammates";
 
 const uri = process.env.MONGODB_TEST_URI;
@@ -98,7 +102,7 @@ describe.skipIf(!uri)("agent observational memory on MongoDB", () => {
       memory: scope,
     });
 
-    const stored = await memory.recall({ threadId: scope.thread, resourceId: scope.resource });
+    const stored = await memory.observational.recall({ threadId: scope.thread, resourceId: scope.resource });
     expect(stored.messages.length).toBeGreaterThan(0);
 
     const record = await (await storage!.getStore("memory"))!.getObservationalMemory(
@@ -112,5 +116,62 @@ describe.skipIf(!uri)("agent observational memory on MongoDB", () => {
     expect(prompts.length - agentPrompts.length).toBeGreaterThan(0);
     expect(agentPrompts).toHaveLength(3);
     expect(agentPrompts.at(-1)).toContain(OBSERVATION);
+  }, 60_000);
+  it("keeps chat answering from recent messages, and prints nothing of the error, when the Observer's model call fails", async () => {
+    const MARKER = "observer-marker-5c1d";
+    const refuse = async (): Promise<never> => {
+      throw new APICallError({
+        message: `Incorrect API key provided: ${MARKER}`,
+        url: `https://${MARKER}.example.invalid/v1/chat/completions`,
+        requestBodyValues: { model: MARKER },
+        statusCode: 401,
+        responseBody: JSON.stringify({ error: { message: MARKER } }),
+      });
+    };
+    const observer: LanguageModelV2 = {
+      specificationVersion: "v2",
+      provider: "stand-in",
+      modelId: "observer",
+      supportedUrls: {},
+      doGenerate: refuse,
+      doStream: refuse,
+    };
+    const { model, prompts } = standInModel();
+    const memory = createAgentMemory({ storage: storage!, model: observer, messageTokens: 50 });
+    const agent = createTeammateAgent("design", {
+      actionLogs: createInMemoryAgentActionLogRepository(),
+      model,
+      memory,
+    });
+    const session: AuthSession = {
+      user: { id: `operator-${randomUUID()}`, role: "agent-operator", tenantId: "tenant-memory" },
+    };
+    const send = async (message: string, stream: boolean) => {
+      const result = await handleTeammateChat({ session, body: { message, stream }, agent, agentName: "design" });
+      if (!result.stream) return result.status === 200 ? result.body.message : `status ${result.status}`;
+      return new Response(result.stream).text();
+    };
+
+    const printed: string[] = [];
+    const capture = (...args: unknown[]) => {
+      printed.push(args.map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: 6 }))).join(" "));
+    };
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(capture),
+    );
+    const replies: string[] = [];
+    try {
+      replies.push(await send("Please send me design reviews every Friday with screenshots of every page in the set.", false));
+      replies.push(await send("Keep the copy short.", true));
+      replies.push(await send("What's your plan?", false));
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+
+    expect(replies).toEqual(["Noted.", "Noted.", "Noted."]);
+    expect(printed).toContain("[agents] design memory observation failed; answered from recent messages");
+    expect(printed.join("\n")).not.toContain(MARKER);
+    // The fallback still answers from the stored thread: the first message is in the last prompt.
+    expect(prompts.at(-1)).toContain("design reviews every Friday");
   }, 60_000);
 });
