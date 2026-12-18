@@ -75,6 +75,7 @@ describe("project-manager agent", () => {
 
     expect(agent.id).toBe("project-manager");
     expect(Object.keys(tools).sort()).toEqual([
+      "assignTask",
       "createTask",
       "listTasks",
       "openPullRequestFromTask",

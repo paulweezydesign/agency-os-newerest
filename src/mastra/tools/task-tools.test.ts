@@ -10,8 +10,10 @@ import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
 import {
   PROJECT_MANAGER_AGENT_NAME,
+  createAssignTaskTool,
   createCreateTaskTool,
   createListTasksTool,
+  assignTaskInputSchema,
   createTaskToolInputSchema,
   listTasksInputSchema,
 } from "./task-tools";
@@ -158,5 +160,62 @@ describe("project-manager task tools", () => {
         }),
       ]),
     );
+  });
+
+  it("returns the existing Task instead of creating one with the same title", async () => {
+    const { taskService, actionLogs, project } = await createDeps();
+    const createTask = createCreateTaskTool({ taskService, actionLogs });
+    const first = (await createTask.execute!(
+      { projectId: project.id, title: "Logo refresh" },
+      withContext("tenant-default", "corr-dup-1"),
+    )) as { task: { id: string } };
+    const second = await createTask.execute!(
+      { projectId: project.id, title: "  logo   Refresh " },
+      withContext("tenant-default", "corr-dup-2"),
+    );
+    expect(second).toEqual({
+      task: expect.objectContaining({ id: first.task.id }),
+      existing: true,
+    });
+    expect(await taskService.listByProject("tenant-default", project.id)).toHaveLength(1);
+  });
+
+  it("creates a Task already assigned to a teammate", async () => {
+    const { taskService, actionLogs, project } = await createDeps();
+    const createTask = createCreateTaskTool({ taskService, actionLogs });
+    await expect(
+      createTask.execute!(
+        { projectId: project.id, title: "Color palette", assignee: "design" },
+        withContext("tenant-default", "corr-assign-new"),
+      ),
+    ).resolves.toMatchObject({ task: { assignee: "design" } });
+  });
+
+  it("assigns an existing Task to a teammate and logs it", async () => {
+    const { taskService, actionLogs, project } = await createDeps();
+    const task = await taskService.create({
+      tenantId: "tenant-default",
+      projectId: project.id,
+      title: "Homepage redesign",
+      correlationId: "seed",
+      actorName: "admin",
+    });
+    const assignTask = createAssignTaskTool({ taskService, actionLogs });
+    await expect(
+      assignTask.execute!(
+        { taskId: task.id, assignee: "frontend" },
+        withContext("tenant-default", "corr-assign-1"),
+      ),
+    ).resolves.toMatchObject({ task: { id: task.id, assignee: "frontend" } });
+    expect(await actionLogs.listByCorrelationId("tenant-default", "corr-assign-1")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolName: "assignTask", status: "success", taskId: task.id }),
+      ]),
+    );
+  });
+
+  it("refuses an assignee who is not a teammate", () => {
+    expect(assignTaskInputSchema.safeParse({ taskId: "t1", assignee: "bob@example.com" }).success).toBe(false);
+    expect(assignTaskInputSchema.safeParse({ taskId: "t1", assignee: "spawned:brand-strategist" }).success).toBe(true);
   });
 });

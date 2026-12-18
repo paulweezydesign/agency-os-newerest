@@ -2,6 +2,10 @@ import { createTool } from "@mastra/core/tools";
 import type { ToolExecutionContext } from "@mastra/core/tools";
 import { z } from "zod";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  isSeedTeammateRole,
+  SEED_TEAMMATE_ROLES,
+} from "@/lib/agents/seed-roster";
 import type { TaskService } from "@/lib/tasks/task-service";
 
 export const PROJECT_MANAGER_AGENT_NAME = "project-manager";
@@ -13,11 +17,32 @@ export const listTasksInputSchema = z.object({
   projectId: z.string().min(1, "projectId is required").describe(PROJECT_ID_HINT),
 });
 
+const ASSIGNEE_HINT = `A teammate: one of ${SEED_TEAMMATE_ROLES.join(", ")}, or a spawned teammate's "spawned:" name.`;
+
+/** A seed teammate role or a spawned teammate. */
+export const teammateAssigneeSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) => isSeedTeammateRole(value) || /^spawned:[^\s]{1,200}$/.test(value),
+    `Assign to a teammate: ${SEED_TEAMMATE_ROLES.join(", ")}, or a spawned: teammate`,
+  )
+  .describe(ASSIGNEE_HINT);
+
 export const createTaskToolInputSchema = z.object({
   projectId: z.string().min(1, "projectId is required").describe(PROJECT_ID_HINT),
   title: z.string().trim().min(1, "Task title is required"),
   description: z.string().trim().optional(),
+  assignee: teammateAssigneeSchema.optional(),
 });
+
+export const assignTaskInputSchema = z.object({
+  taskId: z.string().min(1, "taskId is required").describe("The Task's id from listTasks or createTask."),
+  assignee: teammateAssigneeSchema,
+});
+
+const sameTitle = (a: string, b: string) =>
+  a.trim().toLowerCase().replace(/\s+/g, " ") === b.trim().toLowerCase().replace(/\s+/g, " ");
 
 export type ProjectManagerTaskToolDeps = {
   taskService: TaskService;
@@ -85,17 +110,36 @@ export const createCreateTaskTool = ({
   createTool({
     id: "createTask",
     description:
-      "Create a Task in AgencyOS for a project. Orchestration only — never execute deliverable work yourself.",
+      "Create a Task in AgencyOS for a project, optionally assigned to a teammate. If the Project already has a Task with the same title, that Task is returned with existing: true and nothing is created. Orchestration only — never execute deliverable work yourself.",
     inputSchema: createTaskToolInputSchema,
     execute: async (input, context) => {
       const { tenantId, correlationId } = readRequestFields(context);
 
       try {
+        const existing = (
+          await taskService.listByProject(tenantId, input.projectId)
+        ).find((task) => sameTitle(task.title, input.title));
+        if (existing) {
+          await actionLogs.append({
+            tenantId,
+            agentName: PROJECT_MANAGER_AGENT_NAME,
+            toolName: "createTask",
+            input,
+            output: { task: existing, existing: true },
+            status: "success",
+            correlationId,
+            projectId: input.projectId,
+            taskId: existing.id,
+          });
+          return { task: existing, existing: true };
+        }
+
         const task = await taskService.create({
           tenantId,
           projectId: input.projectId,
           title: input.title,
           description: input.description,
+          assignee: input.assignee,
           correlationId,
           actorName: PROJECT_MANAGER_AGENT_NAME,
         });
@@ -131,9 +175,59 @@ export const createCreateTaskTool = ({
     },
   });
 
+export const createAssignTaskTool = ({
+  taskService,
+  actionLogs,
+}: ProjectManagerTaskToolDeps) =>
+  createTool({
+    id: "assignTask",
+    description:
+      "Assign an existing Task to a teammate, or reassign it. Use it to hand out Tasks after listing or creating them.",
+    inputSchema: assignTaskInputSchema,
+    execute: async (input, context) => {
+      const { tenantId, correlationId } = readRequestFields(context);
+      try {
+        const task = await taskService.update({
+          tenantId,
+          taskId: input.taskId,
+          assignee: input.assignee,
+          correlationId,
+          actorName: PROJECT_MANAGER_AGENT_NAME,
+        });
+        await actionLogs.append({
+          tenantId,
+          agentName: PROJECT_MANAGER_AGENT_NAME,
+          toolName: "assignTask",
+          input,
+          output: { task },
+          status: "success",
+          correlationId,
+          projectId: task.projectId,
+          taskId: task.id,
+        });
+        return { task };
+      } catch (error) {
+        await actionLogs.append({
+          tenantId,
+          agentName: PROJECT_MANAGER_AGENT_NAME,
+          toolName: "assignTask",
+          input,
+          output: {
+            error: error instanceof Error ? error.message : "Unknown error",
+          },
+          status: "error",
+          correlationId,
+          taskId: input.taskId,
+        });
+        throw error;
+      }
+    },
+  });
+
 export const createProjectManagerTaskTools = (
   deps: ProjectManagerTaskToolDeps,
 ) => ({
   listTasks: createListTasksTool(deps),
   createTask: createCreateTaskTool(deps),
+  assignTask: createAssignTaskTool(deps),
 });

@@ -81,6 +81,7 @@ describe("createMastraApp", () => {
 
     const tools = app.listTools() ?? {};
     expect(Object.keys(tools).sort()).toEqual([
+      "assignTask",
       "createTask",
       "listTasks",
       "openPullRequestFromTask",
