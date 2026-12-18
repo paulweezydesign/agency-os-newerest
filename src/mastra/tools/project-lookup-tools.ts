@@ -20,6 +20,8 @@ export type ProjectLookupToolDeps = {
   clientService: Pick<ClientService, "list">;
   projectService: Pick<ProjectService, "listByClient">;
   actionLogs: AgentActionLogRepository;
+  /** Who the action log names; the Project Manager unless a teammate uses the tool. */
+  agentName?: string;
 };
 
 export type FoundProject = {
@@ -117,6 +119,7 @@ export const createFindProjectsTool = ({
   clientService,
   projectService,
   actionLogs,
+  agentName = PROJECT_MANAGER_AGENT_NAME,
 }: ProjectLookupToolDeps) =>
   createTool({
     id: "findProjects",
@@ -142,7 +145,7 @@ export const createFindProjectsTool = ({
 
       await actionLogs.append({
         tenantId,
-        agentName: PROJECT_MANAGER_AGENT_NAME,
+        agentName,
         toolName: "findProjects",
         input,
         output: result,

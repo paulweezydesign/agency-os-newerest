@@ -23,6 +23,33 @@ export const SEED_ROSTER: readonly SeedRosterRole[] = [
 
 export const SPAWN_CAP_PER_PROJECT = 10;
 
+const ROSTER_PROFILES: Record<SeedRosterRole, { name: string; summary: string }> = {
+  "project-manager": {
+    name: "Project Manager",
+    summary: "Plans the work: finds Projects, reads briefs, creates Tasks and assigns them to the team.",
+  },
+  "tech-lead": {
+    name: "Tech Lead",
+    summary: "Owns technical decisions and reviews the engineering approach.",
+  },
+  design: { name: "Design", summary: "Shapes the look, feel and user experience." },
+  research: { name: "Research", summary: "Digs into markets, users and sources, with citations." },
+  frontend: { name: "Frontend", summary: "Builds the web pages and interface." },
+  backend: { name: "Backend", summary: "Builds the APIs, data and integrations." },
+  qa: { name: "QA", summary: "Tests the work and reports defects." },
+  prospector: { name: "Prospector", summary: "Finds and qualifies new leads." },
+  nurture: { name: "Nurture", summary: "Keeps leads warm until they are ready to buy." },
+  onboarding: { name: "Onboarding", summary: "Gets new Clients set up and moving." },
+};
+
+/** How a roster role is named to people, e.g. "Tech Lead" for tech-lead. */
+export const rosterDisplayName = (role: SeedRosterRole): string =>
+  ROSTER_PROFILES[role].name;
+
+/** One line on what a roster role does on the team. */
+export const rosterRoleSummary = (role: SeedRosterRole): string =>
+  ROSTER_PROFILES[role].summary;
+
 export const isSeedTeammateRole = (name: string): name is SeedTeammateRole =>
   (SEED_TEAMMATE_ROLES as readonly string[]).includes(name);
 

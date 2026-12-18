@@ -1,7 +1,11 @@
 import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
+import { getClientService } from "@/lib/clients/get-client-service";
 import { getExaClient } from "@/lib/exa/get-exa-client";
 import type { EnvSource } from "@/lib/integrations/registry";
 import { getKnowledgeBase } from "@/lib/rag/get-knowledge-base";
+import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
+import { getProjectService } from "@/lib/projects/get-project-service";
+import { getTaskService } from "@/lib/tasks/get-task-service";
 import {
   createTeammateAgent,
   type TeammateAgent,
@@ -9,9 +13,15 @@ import {
 import { requireAgentChatModel } from "./project-manager-chat-api";
 import { isSeedTeammateRole, type SeedTeammateRole } from "./seed-roster";
 
-const cache = new Map<SeedTeammateRole, TeammateAgent>();
+/** What every teammate reads to know its own Tasks and Projects. */
+export const getTeammateWorkDeps = async () => ({
+  taskService: await getTaskService(),
+  projectService: await getProjectService(),
+  clientService: await getClientService(),
+  artifactService: await getArtifactService(),
+});
 
-const PIPELINE_ROLES = new Set(["prospector", "nurture", "onboarding"]);
+const cache = new Map<SeedTeammateRole, TeammateAgent>();
 
 export const getTeammateAgent = async (
   name: string,
@@ -30,6 +40,7 @@ export const getTeammateAgent = async (
   const actionLogs = createMongooseAgentActionLogRepository();
   const agent = createTeammateAgent(name, {
     actionLogs,
+    work: await getTeammateWorkDeps(),
     research:
       name === "research"
         ? {

@@ -78,7 +78,12 @@ const readRequestFields = (
 export const createListTasksTool = ({
   taskService,
   actionLogs,
-}: ProjectManagerTaskToolDeps) =>
+  agentName = PROJECT_MANAGER_AGENT_NAME,
+}: {
+  taskService: Pick<TaskService, "listByProject">;
+  actionLogs: AgentActionLogRepository;
+  agentName?: string;
+}) =>
   createTool({
     id: "listTasks",
     description:
@@ -90,7 +95,7 @@ export const createListTasksTool = ({
 
       await actionLogs.append({
         tenantId,
-        agentName: PROJECT_MANAGER_AGENT_NAME,
+        agentName,
         toolName: "listTasks",
         input,
         output: { tasks },

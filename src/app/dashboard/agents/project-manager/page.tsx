@@ -3,6 +3,11 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { getSessionContext } from "@/lib/auth/session-context";
 import { resolveDashboardAccess } from "@/lib/auth/dashboard-access";
+import {
+  PROJECT_MANAGER_ROLE,
+  rosterDisplayName,
+  rosterRoleSummary,
+} from "@/lib/agents/seed-roster";
 import { ProjectManagerChat } from "./project-manager-chat";
 
 export const dynamic = "force-dynamic";
@@ -34,18 +39,17 @@ const ProjectManagerAgentPage = async () => {
             AgencyOS
           </p>
           <h1 className="mt-2 text-3xl font-semibold text-slate-900">
-            Project Manager
+            {rosterDisplayName(PROJECT_MANAGER_ROLE)}
           </h1>
           <p className="mt-2 text-slate-600">
-            Orchestrator agent — list and create Tasks via tools. No deliverable
-            execution.
+            {rosterRoleSummary(PROJECT_MANAGER_ROLE)}
           </p>
         </div>
         <Link
-          href="/dashboard"
+          href="/dashboard/agents"
           className="inline-flex h-8 items-center rounded-lg border border-slate-300 px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
         >
-          Dashboard
+          Team
         </Link>
       </header>
 
