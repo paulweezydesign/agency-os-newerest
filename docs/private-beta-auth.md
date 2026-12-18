@@ -175,20 +175,21 @@ Tests: `src/app/api/session-route-access.test.ts` (24 route files), `src/app/api
 
 ### Server Actions
 
-A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and then checks the session with `getApiSessionAccessError` (`src/lib/auth/api-session-access.ts`), the same check the API routes make, before it opens its service. A caller who is not an operator gets `Unauthorized` or `Forbidden`, and the server opens no database connection. The action then hands the session to the same handler its API route uses, and the handler checks again. Line numbers were last checked on December 15, 2026.
+A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and then checks the session with `getApiSessionAccessError` (`src/lib/auth/api-session-access.ts`), the same check the API routes make, before it opens its service. A caller who is not an operator gets `Unauthorized` or `Forbidden`, and the server opens no database connection. The action then hands the session to the same handler its API route uses, and the handler checks again. Line numbers were last checked on December 18, 2026.
 
 | File under `src/app/dashboard/` | Action | Who | Checked first at (action) | Checked again at (handler) | Tenant scope |
 | --- | --- | --- | --- | --- | --- |
-| `clients/actions.ts` | `createClientAction` | Operator | `actions.ts:21` | `src/lib/clients/clients-api.ts:48` | `clients-api.ts:65` |
-| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:22` | `src/lib/projects/projects-api.ts:77` | `projects-api.ts:85` |
-| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:30` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
-| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:72` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
-| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:56` | `src/lib/tasks/tasks-api.ts:69` | `tasks-api.ts:77` |
-| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:91` | `tasks-api.ts:126` | `tasks-api.ts:134` |
-| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:114` | `src/lib/projects/projects-api.ts:157` | `projects-api.ts:165` |
-| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:145` | `projects-api.ts:224` | `projects-api.ts:232` |
-| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:194` | `src/lib/project-artifacts/artifacts-api.ts:97` | `artifacts-api.ts:107` |
-| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:225` | `artifacts-api.ts:155` | `artifacts-api.ts:163` |
+| `clients/actions.ts` | `createClientAction` | Operator | `actions.ts:24` | `src/lib/clients/clients-api.ts:49` | `clients-api.ts:66` |
+| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:25` | `src/lib/projects/projects-api.ts:78` | `projects-api.ts:86` |
+| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:35` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
+| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:75` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
+| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:74` | `src/lib/tasks/tasks-api.ts:70` | `tasks-api.ts:78` |
+| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:107` | `tasks-api.ts:127` | `tasks-api.ts:135` |
+| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:130` | `src/lib/projects/projects-api.ts:158` | `projects-api.ts:166` |
+| `projects/[projectId]/actions.ts` | `requestDepositAction` | Operator | `actions.ts:164` | `src/lib/stripe/deposits-api.ts:39` | `deposits-api.ts:56` |
+| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:196` | `projects-api.ts:225` | `projects-api.ts:233` |
+| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:243` | `src/lib/project-artifacts/artifacts-api.ts:98` | `artifacts-api.ts:108` |
+| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:271` | `artifacts-api.ts:156` | `artifacts-api.ts:164` |
 
 Three more actions are written inside pages. Each only calls Auth.js:
 
