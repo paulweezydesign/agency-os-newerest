@@ -91,7 +91,7 @@ Each step says where the detail is. Tick a box only after its "you should see".
    - Done on December 17, 2026. Restore time and backup age were not recorded.
 13. - [x] **Decide the routine:** how often you back up (for example before every deployment and at least weekly), where the copies live, who holds the passphrase, and how long copies are kept.
    - Decided on December 17, 2026: back up before every deployment and at least weekly. Encrypted copies live in Google Drive, Paul holds the passphrase, and copies are kept for 90 days.
-   - Confirmed by Paul on December 18, 2026: a backup before every deployment and at least weekly, the encrypted copy in his Google Drive, the passphrase in his password manager. How long copies are kept was not part of that confirmation.
+   - Confirmed by Paul on December 18, 2026: a backup before every deployment and at least weekly, the encrypted copy in his Google Drive, the passphrase in his password manager. He also confirmed that copies are kept for 90 days.
 14. - [x] **Rotate any secret that was ever pasted into a chat, ticket, email or screenshot**, then redeploy.
    - Paul changed all of the beta's secrets (reported December 18, 2026). Redeploy after the last change so the new values are in use.
 
