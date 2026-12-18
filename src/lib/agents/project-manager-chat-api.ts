@@ -10,6 +10,7 @@ import {
   type EnvSource,
 } from "@/lib/integrations/registry";
 import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
+import { agentChatMemory } from "./agent-memory";
 
 type ErrorBody = { error: string };
 
@@ -37,15 +38,25 @@ export type ChatTurn =
 /** One new message, or the earlier turns of this chat followed by it. */
 export type ChatInput = string | ChatTurn[];
 
+/** Which stored conversation a turn belongs to, for an agent with memory. */
+export type ChatMemoryScope = { resource: string; thread: string };
+
+export type ChatCallOptions = {
+  requestContext: RequestContext;
+  memory?: ChatMemoryScope;
+};
+
 export type ChatAgent = {
   generate: (
     message: ChatInput,
-    options: { requestContext: RequestContext },
+    options: ChatCallOptions,
   ) => Promise<{ text: string }>;
   stream: (
     message: ChatInput,
-    options: { requestContext: RequestContext },
+    options: ChatCallOptions,
   ) => Promise<ChatStreamOutput>;
+  /** Mastra agents have it; true when the agent keeps its own observational memory. */
+  hasOwnMemory?: () => boolean;
 };
 
 /** The most earlier turns a chat request may carry, and the longest each may be. */
@@ -84,6 +95,25 @@ export const toChatInput = ({
         { role: "user", content: message },
       ]
     : message;
+
+/**
+ * What one chat turn sends the agent. An agent with memory loads the earlier
+ * turns from its own store, so it gets only the new message (Mastra warns that
+ * sending the history as well duplicates turns); the operator's thread with
+ * that agent is named in `memory`. Without memory, the browser's history goes
+ * along as before.
+ */
+export const toChatTurn = (
+  agent: ChatAgent,
+  data: {
+    message: string;
+    history?: { role: "user" | "assistant"; content: string }[];
+  },
+  scope: { tenantId: string; userId: string; agentName: string },
+): { input: ChatInput; memory?: ChatMemoryScope } =>
+  agent.hasOwnMemory?.()
+    ? { input: data.message, memory: agentChatMemory(scope) }
+    : { input: toChatInput(data) };
 
 export type ProjectManagerChatAgent = ChatAgent;
 
@@ -137,9 +167,13 @@ export const generateReply = async (
   message: ChatInput,
   requestContext: RequestContext,
   agentName: string,
+  memory?: ChatMemoryScope,
 ): Promise<string | null> => {
   try {
-    const generated = await agent.generate(message, { requestContext });
+    const generated = await agent.generate(
+      message,
+      memory ? { requestContext, memory } : { requestContext },
+    );
     return generated.text;
   } catch (error) {
     reportChatFailure(agentName, error);
@@ -158,11 +192,15 @@ export const streamReply = async (
   message: ChatInput,
   requestContext: RequestContext,
   agentName: string,
+  memory?: ChatMemoryScope,
 ): Promise<ReadableStream<Uint8Array> | null> => {
   let output: ChatStreamOutput;
   let iterator: AsyncIterator<string>;
   try {
-    output = await agent.stream(message, { requestContext });
+    output = await agent.stream(
+      message,
+      memory ? { requestContext, memory } : { requestContext },
+    );
     iterator = output.textStream[Symbol.asyncIterator]();
   } catch (error) {
     reportChatFailure(agentName, error);
@@ -289,7 +327,11 @@ export const handleProjectManagerChat = async ({
     correlationId,
   );
   const { stream } = parsed.data;
-  const message = toChatInput(parsed.data);
+  const { input: message, memory } = toChatTurn(agent, parsed.data, {
+    tenantId: access.context.tenantId,
+    userId: access.context.userId,
+    agentName: PROJECT_MANAGER_AGENT_NAME,
+  });
 
   if (stream) {
     const replyStream = await streamReply(
@@ -297,6 +339,7 @@ export const handleProjectManagerChat = async ({
       message,
       requestContext,
       PROJECT_MANAGER_AGENT_NAME,
+      memory,
     );
     if (!replyStream) {
       return chatFailed();
@@ -317,6 +360,7 @@ export const handleProjectManagerChat = async ({
     message,
     requestContext,
     PROJECT_MANAGER_AGENT_NAME,
+    memory,
   );
   if (reply === null) {
     return chatFailed();

@@ -153,6 +153,51 @@ describe("handleProjectManagerChat", () => {
     );
   });
 
+  it("sends an agent with memory only the new message, on the operator's own thread", async () => {
+    const agent = { ...createMockAgent(), hasOwnMemory: () => true };
+    const history = [
+      { role: "user" as const, content: "find Paul Weezy Desgin" },
+      { role: "assistant" as const, content: "Found Brand refresh." },
+    ];
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "create the tasks from that brief", history },
+      agent,
+    });
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "and assign them", history, stream: true },
+      agent,
+    });
+    const memory = {
+      resource: "operator:tenant-default:user-operator",
+      thread: "agent-chat:tenant-default:user-operator:project-manager",
+    };
+    expect(agent.generate).toHaveBeenCalledWith(
+      "create the tasks from that brief",
+      expect.objectContaining({ memory }),
+    );
+    expect(agent.stream).toHaveBeenCalledWith(
+      "and assign them",
+      expect.objectContaining({ memory }),
+    );
+  });
+
+  it("keeps sending the browser's history to an agent without memory", async () => {
+    const agent = { ...createMockAgent(), hasOwnMemory: () => false };
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: {
+        message: "and assign them",
+        history: [{ role: "user", content: "create the tasks" }],
+      },
+      agent,
+    });
+    const [, options] = vi.mocked(agent.generate).mock.calls[0];
+    expect(vi.mocked(agent.generate).mock.calls[0][0]).toHaveLength(2);
+    expect(options).not.toHaveProperty("memory");
+  });
+
   it("sends the message alone without history, and refuses too long a history", async () => {
     const agent = createMockAgent();
     await handleProjectManagerChat({

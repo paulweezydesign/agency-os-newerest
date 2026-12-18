@@ -317,6 +317,7 @@ From `src/lib/integrations/registry.ts` and from every `process.env` read in `sr
 | `FIGMA_ACCESS_TOKEN` | Figma deep-links on design reviews | Optional | Yes |
 | `EXA_API_KEY` | Web research for the Research teammate | Optional | Yes |
 | `OPENAI_API_KEY`, `AGENCYOS_EMBEDDING_MODEL`, `MASTRA_MODEL` | Agent chat, knowledge base embeddings, draft suggestions. `MASTRA_MODEL` defaults to `openai/gpt-4o-mini` | Optional | The key, yes |
+| `AGENCYOS_AGENT_MEMORY`, `AGENCYOS_AGENT_MEMORY_MODEL` | [Agent memory](agent-memory.md): on wherever `MONGODB_URI` is set unless `off`; the Observer's model defaults to `openai/gpt-5-mini` | Optional | No |
 | `AGENCYOS_OPERATOR_PILOT`, `AGENCYOS_OPERATOR_PILOT_MONGODB_URI`, `AGENCYOS_OPERATOR_PILOT_REAL_LEADS`, `AGENCYOS_OPERATOR_PILOT_AI_DRAFT` | The [operator pilot](operator-pilot.md). Off on Production whatever the values | Only if you run the pilot on a protected Preview | The URI, yes |
 
 `AUTH_TRUST_HOST` is read by Auth.js, not by the app's code ([Private-beta authentication](private-beta-auth.md)). Details of each outside service are in [Connecting outside services](integrations.md).
