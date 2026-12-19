@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "./agent-chat";
 import { agentChatUrls } from "./chat-panel";
-import { MemoryBody, parseMemoryView } from "./memory-drawer";
+import { MemoryBody, parseClientNotes, parseMemoryView } from "./memory-drawer";
 import {
   clearedAtKey,
   loadClearedAt,
@@ -174,7 +174,7 @@ describe("the What I know drawer", () => {
       }),
     );
     expect(html).toContain("The client hates purple.");
-    expect(html).toContain("Nothing saved here yet.");
+    expect(html).toContain("No Client notes yet.");
   });
 
   it("says plainly when there are no notes yet, or memory is off", () => {
@@ -184,5 +184,44 @@ describe("the What I know drawer", () => {
     expect(empty).toContain("No notes yet.");
     const off = renderToStaticMarkup(createElement(MemoryBody, { agentLabel: "Design", state: { kind: "off" } }));
     expect(off).toContain("Agent memory is off");
+  });
+});
+
+describe("the shared Client notes", () => {
+  const memory = JSON.stringify({
+    clients: {
+      "Harbor Dental": { preferences: ["Hates purple"], contacts: ["Dana, office manager"], decisions: [] },
+      "Acme Bakery": { constraints: ["Launch before March 1"] },
+      Empty: {},
+    },
+  });
+
+  it("lists each Client's notes by field, Clients in name order, empty ones left out", () => {
+    expect(parseClientNotes(memory)).toEqual([
+      { client: "Acme Bakery", sections: [{ label: "Constraints", items: ["Launch before March 1"] }] },
+      {
+        client: "Harbor Dental",
+        sections: [
+          { label: "Preferences", items: ["Hates purple"] },
+          { label: "Contacts", items: ["Dana, office manager"] },
+        ],
+      },
+    ]);
+  });
+
+  it("is empty before any Client is noted, and null for text of another shape", () => {
+    expect(parseClientNotes("{}")).toEqual([]);
+    expect(parseClientNotes("# User Profile")).toBeNull();
+    expect(parseClientNotes(JSON.stringify({ clients: ["x"] }))).toBeNull();
+    expect(parseClientNotes(null)).toBeNull();
+  });
+
+  it("shows them in the drawer", () => {
+    const html = renderToStaticMarkup(
+      createElement(MemoryBody, { agentLabel: "Project Manager", state: parseMemoryView({ enabled: true, workingMemory: memory }) }),
+    );
+    expect(html).toContain("Harbor Dental");
+    expect(html).toContain("Hates purple");
+    expect(html).toContain("Client notes, shared by every agent");
   });
 });

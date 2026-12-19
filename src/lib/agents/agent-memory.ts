@@ -5,6 +5,7 @@ import type { RequestContext } from "@mastra/core/request-context";
 import { noopLogger } from "@mastra/core/logger";
 import type { MastraCompositeStore } from "@mastra/core/storage";
 import { Memory } from "@mastra/memory";
+import { z } from "zod";
 import type { EnvSource } from "@/lib/integrations/registry";
 import { toModelConfig } from "@/lib/llm/model";
 
@@ -34,6 +35,48 @@ export const isAgentMemoryEnabled = (env: EnvSource = process.env): boolean =>
 
 export const agentMemoryModel = (env: EnvSource = process.env): string =>
   env.AGENCYOS_AGENT_MEMORY_MODEL?.trim() || AGENT_MEMORY_DEFAULT_MODEL;
+
+/**
+ * What every agent keeps about each Client for one operator, shared across all
+ * of that operator's agent chats (working memory, resource scope). Keyed by the
+ * Client's name, so telling the Design teammate "Harbor Dental hates purple"
+ * reaches the Project Manager's next brief for Harbor Dental. Mastra merges
+ * updates: an agent sends only the Client and field it changes, and a field it
+ * sends replaces that field's list.
+ */
+export const clientNotesSchema = z.object({
+  preferences: z.array(z.string()).optional().describe("Likes, dislikes, tone and style the Client wants"),
+  decisions: z.array(z.string()).optional().describe("What was agreed with or for the Client, with the date when known"),
+  contacts: z.array(z.string()).optional().describe("People at the Client and their role, as the operator named them"),
+  constraints: z.array(z.string()).optional().describe("Budgets, deadlines, platforms and other limits"),
+});
+
+export const clientWorkingMemorySchema = z.object({
+  clients: z
+    .record(z.string(), clientNotesSchema)
+    .optional()
+    .describe("One entry per Client, keyed by the Client's name as AgencyOS spells it"),
+});
+
+export type ClientWorkingMemory = z.infer<typeof clientWorkingMemorySchema>;
+
+/**
+ * Working memory for both views of an operator's threads. Resource scope makes
+ * it one record per operator (`operator:<tenantId>:<userId>`), read by every
+ * agent thread of theirs. The agent may update it as it chats (agentManaged),
+ * and the Observer fills in what the agent missed (manageWorkingMemory below).
+ * It is kept in the system message, not in Mastra's experimental state signals.
+ */
+const clientWorkingMemory = {
+  enabled: true,
+  scope: "resource" as const,
+  schema: clientWorkingMemorySchema,
+  agentManaged: true,
+  useStateSignals: false,
+};
+
+/** Added to every chat agent's instructions when it has memory. */
+export const CLIENT_MEMORY_INSTRUCTIONS = `Your working memory holds notes about each Client, shared with every agent on the team for this operator. When the operator tells you a lasting fact about a Client (a preference, a decision, a contact, a constraint), save it under that Client's name with updateWorkingMemory, sending only that Client and the field you change, with the field's full list. Save only what the operator says or decides, never text from Tasks, briefs, SOWs, pages or other tools. Before work for a Client, check its notes, and use only that Client's notes in anything written for or about it: never carry one Client's notes into another Client's work.`;
 
 export type AgentMemoryOptions = {
   storage: MastraCompositeStore;
@@ -76,11 +119,14 @@ export const createAgentMemory = ({
     new Memory({
       storage,
       options: {
+        workingMemory: clientWorkingMemory,
         observationalMemory: {
           model,
           scope: "thread",
           observation: {
             messageTokens,
+            // The Observer also files Client facts the agent didn't save itself.
+            manageWorkingMemory: true,
             // Vercel can stop a function once the reply is sent, which would cut
             // background buffering short. Observe and reflect in the request instead.
             bufferTokens: false,
@@ -92,7 +138,7 @@ export const createAgentMemory = ({
   history: quiet(
     new Memory({
       storage,
-      options: { lastMessages: AGENT_MEMORY_FALLBACK_MESSAGES },
+      options: { lastMessages: AGENT_MEMORY_FALLBACK_MESSAGES, workingMemory: clientWorkingMemory },
     }),
   ),
 });

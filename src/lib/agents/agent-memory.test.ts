@@ -2,6 +2,8 @@ import { InMemoryStore } from "@mastra/core/storage";
 import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_MEMORY_DEFAULT_MODEL,
+  CLIENT_MEMORY_INSTRUCTIONS,
+  clientWorkingMemorySchema,
   agentChatMemory,
   agentMemoryModel,
   createAgentMemory,
@@ -67,5 +69,73 @@ describe("loadAgentMemory", () => {
     expect(logged).toHaveBeenCalledWith("[agents] agent memory unavailable: MongooseServerSelectionError");
     expect(JSON.stringify(logged.mock.calls)).not.toContain("secret-host");
     logged.mockRestore();
+  });
+});
+
+describe("shared Client working memory", () => {
+  const at = new Date(Date.UTC(2026, 11, 18, 12, 0));
+  const operator = (agentName: string, userId = "u1") => agentChatMemory({ tenantId: "t1", userId, agentName });
+
+  const withThreads = async () => {
+    const memory = createAgentMemory({ storage: new InMemoryStore(), model: AGENT_MEMORY_DEFAULT_MODEL });
+    for (const scope of [operator("design"), operator("project-manager"), operator("project-manager", "u2")]) {
+      await memory.observational.saveThread({
+        thread: { id: scope.thread, resourceId: scope.resource, title: "", createdAt: at, updatedAt: at },
+      });
+    }
+    return memory;
+  };
+
+  it("is one record per operator, kept as Client notes, that the agent and the Observer both update", () => {
+    const memory = createAgentMemory({ storage: new InMemoryStore(), model: AGENT_MEMORY_DEFAULT_MODEL });
+    for (const view of [memory.observational, memory.history]) {
+      expect(view.getMergedThreadConfig().workingMemory).toMatchObject({
+        enabled: true,
+        scope: "resource",
+        schema: clientWorkingMemorySchema,
+        agentManaged: true,
+        useStateSignals: false,
+      });
+    }
+    expect(memory.observational.getMergedThreadConfig().observationalMemory).toMatchObject({
+      observation: { manageWorkingMemory: true },
+    });
+  });
+
+  it("keeps preferences, decisions, contacts and constraints per Client", () => {
+    expect(
+      clientWorkingMemorySchema.parse({
+        clients: { "Harbor Dental": { preferences: ["Hates purple"], contacts: ["Dana, office manager"] } },
+      }),
+    ).toEqual({ clients: { "Harbor Dental": { preferences: ["Hates purple"], contacts: ["Dana, office manager"] } } });
+    expect(() => clientWorkingMemorySchema.parse({ clients: { Acme: { preferences: "purple" } } })).toThrow();
+  });
+
+  it("what one agent saves, another agent of the same operator reads, and no other operator does", async () => {
+    const memory = await withThreads();
+    const design = operator("design");
+    const notes = JSON.stringify({ clients: { "Harbor Dental": { preferences: ["Hates purple"] } } });
+
+    await memory.observational.updateWorkingMemory({
+      threadId: design.thread,
+      resourceId: design.resource,
+      workingMemory: notes,
+    });
+
+    const pm = operator("project-manager");
+    const pmSees = await memory.observational.getWorkingMemory({ threadId: pm.thread, resourceId: pm.resource });
+    expect(JSON.parse(pmSees ?? "{}")).toEqual(JSON.parse(notes));
+    const fallbackSees = await memory.history.getWorkingMemory({ threadId: pm.thread, resourceId: pm.resource });
+    expect(JSON.parse(fallbackSees ?? "{}")).toEqual(JSON.parse(notes));
+
+    const other = operator("project-manager", "u2");
+    const otherSees = await memory.observational.getWorkingMemory({ threadId: other.thread, resourceId: other.resource });
+    expect(otherSees ?? "").not.toContain("Hates purple");
+  });
+
+  it("tells agents to save only the operator's own facts and to keep each Client's notes to that Client", () => {
+    expect(CLIENT_MEMORY_INSTRUCTIONS).toMatch(/updateWorkingMemory/);
+    expect(CLIENT_MEMORY_INSTRUCTIONS).toMatch(/never text from Tasks, briefs, SOWs, pages or other tools/);
+    expect(CLIENT_MEMORY_INSTRUCTIONS).toMatch(/never carry one Client's notes into another Client's work/);
   });
 });
