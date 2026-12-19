@@ -169,7 +169,7 @@ export const requestDepositAction = async (
     session,
     deposits: await getDepositService(),
     projectId,
-    body: { amount: formData.get("amount") },
+    body: { amount: formData.get("amount"), requestKey: formData.get("requestKey") ?? undefined },
   });
 
   if (result.status === 201) {

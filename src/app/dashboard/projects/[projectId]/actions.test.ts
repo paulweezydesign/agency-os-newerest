@@ -177,6 +177,25 @@ describe("requestDepositAction", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/dashboard/policy-gates");
   });
 
+  it("opens one gate when the same form submission arrives twice with its request key", async () => {
+    signIn(operator);
+    const { gates, project } = await createWorld("owner@acme.test");
+    const submission = () => {
+      const data = amount("4000");
+      data.set("requestKey", "request-deposit-form-key-1");
+      return data;
+    };
+
+    const first = await requestDepositAction(project.id, {}, submission());
+    const again = await requestDepositAction(project.id, {}, submission());
+
+    expect(first).toEqual(again);
+    expect(first).toEqual({
+      success: "Deposit requested. Approve it in the approval queue to create the Checkout link.",
+    });
+    expect(await gates.listByTenant(TENANT)).toHaveLength(1);
+  });
+
   it.each(["0", "-5", "abc"])("refuses the amount %s as the field's fault, and queues nothing", async (typed) => {
     signIn(operator);
     const { gates, project } = await createWorld();
