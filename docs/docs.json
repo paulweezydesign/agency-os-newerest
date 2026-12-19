@@ -1,0 +1,91 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "AgencyOS",
+  "colors": {
+    "primary": "#D1006A",
+    "light": "#FF1F8E",
+    "dark": "#D1006A"
+  },
+  "background": {
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#0B0A0D"
+    }
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": [
+          "index",
+          "runbooks",
+          "local-workflow-demo",
+          "architecture",
+          "workflows"
+        ]
+      },
+      {
+        "group": "Integrations and safety",
+        "pages": [
+          "integrations",
+          "real-integrations-status",
+          "webhook-safety",
+          "data-safety",
+          "private-beta-auth",
+          "openai-bounded-provider"
+        ]
+      },
+      {
+        "group": "Agents",
+        "pages": [
+          "agent-memory",
+          "job-kickoff",
+          "evals",
+          "issue-27-synthetic-workflow"
+        ]
+      },
+      {
+        "group": "Operations and release",
+        "pages": [
+          "operator-pilot",
+          "ship-checklist",
+          "release-v1",
+          "v1-release-readiness",
+          "accessibility-check"
+        ]
+      },
+      {
+        "group": "Planning",
+        "pages": [
+          "plan",
+          "v1-execution-plan"
+        ]
+      },
+      {
+        "group": "Verification reports",
+        "pages": [
+          "agent-run-replicaset-verification",
+          "bounded-agent-run-verification",
+          "combined-candidate-verification",
+          "integration-30-verification"
+        ]
+      },
+      {
+        "group": "Architecture decisions",
+        "pages": [
+          "adr/0001-mongodb-as-primary-store",
+          "adr/0002-mastra-in-next-monolith",
+          "adr/0003-task-tracker-sync",
+          "adr/0004-agent-github-pr-not-merge",
+          "adr/0005-defer-esign-stripe-deposits",
+          "adr/0006-figma-deep-link-design-review",
+          "adr/0007-external-api-retries",
+          "adr/0008-bounded-synthetic-agent-execution",
+          "adr/0009-operator-requested-draft-suggestions",
+          "adr/0010-real-integrations-no-stand-ins"
+        ]
+      }
+    ]
+  }
+}

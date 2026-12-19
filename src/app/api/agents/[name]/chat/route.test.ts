@@ -35,6 +35,12 @@ vi.mock("@/lib/agent-action-logs/mongoose-agent-action-log-repository", () => ({
 vi.mock("@/lib/github/get-github-client", () => ({ getGitHubClient: deps.getGitHubClient }));
 vi.mock("@/lib/exa/get-exa-client", () => ({ getExaClient: deps.getExaClient }));
 vi.mock("@/lib/rag/get-knowledge-base", () => ({ getKnowledgeBase: deps.getKnowledgeBase }));
+// Like the other stores above: no database here. Memory's own tests are agent-memory*.test.ts.
+vi.mock("@/lib/agents/agent-memory", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agents/agent-memory")>()),
+  isAgentMemoryEnabled: () => false,
+  loadAgentMemory: async () => undefined,
+}));
 vi.mock("@/mastra/agents/project-manager", () => ({
   createProjectManagerAgent: deps.createProjectManagerAgent,
 }));

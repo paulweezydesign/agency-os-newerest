@@ -1,6 +1,6 @@
 "use client";
 
-import { ChatPanel, chatStorageKey } from "../chat-panel";
+import { ChatPanel, agentChatUrls, chatStorageKey } from "../chat-panel";
 
 export const PROJECT_MANAGER_SUGGESTIONS = [
   "Find the Project for the Client ",
@@ -11,7 +11,7 @@ export const PROJECT_MANAGER_SUGGESTIONS = [
 
 export const ProjectManagerChat = ({ userId }: { userId: string }) => (
   <ChatPanel
-    url="/api/agents/project-manager/chat"
+    {...agentChatUrls("project-manager")}
     storageKey={chatStorageKey(userId, "project-manager")}
     agentLabel="Project Manager"
     emptyText="Ask the Project Manager to find a Project, read its brief, or list and create Tasks. It plans and organizes the work; it does not do the deliverables itself."

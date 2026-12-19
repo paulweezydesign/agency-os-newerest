@@ -10,6 +10,7 @@ import {
   createTeammateAgent,
   type TeammateAgent,
 } from "@/mastra/agents/teammates";
+import { isAgentMemoryEnabled, loadAgentMemory } from "./agent-memory";
 import { requireAgentChatModel } from "./project-manager-chat-api";
 import { isSeedTeammateRole, type SeedTeammateRole } from "./seed-roster";
 
@@ -38,8 +39,10 @@ export const getTeammateAgent = async (
   }
 
   const actionLogs = createMongooseAgentActionLogRepository();
+  const memory = await loadAgentMemory(env);
   const agent = createTeammateAgent(name, {
     actionLogs,
+    memory,
     work: await getTeammateWorkDeps(),
     research:
       name === "research"
@@ -49,6 +52,9 @@ export const getTeammateAgent = async (
           }
         : undefined,
   });
-  cache.set(name, agent);
+  // Without the memory it should have, build again next time so memory comes back once the store is reachable.
+  if (memory || !isAgentMemoryEnabled(env)) {
+    cache.set(name, agent);
+  }
   return agent;
 };

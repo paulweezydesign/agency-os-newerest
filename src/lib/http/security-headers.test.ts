@@ -1,6 +1,6 @@
 import { unstable_getResponseFromNextConfig } from "next/experimental/testing/server";
 import { describe, expect, it } from "vitest";
-import nextConfig from "../../../next.config";
+import { appNextConfig as nextConfig } from "../../../next.config";
 import { SECURITY_HEADERS, securityHeaderRules } from "./security-headers";
 
 const ORIGIN = "https://agencyos.example.com";

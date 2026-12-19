@@ -92,6 +92,26 @@ describe("handleTeammateChat", () => {
     expect(await drain(result.stream)).toEqual({ text: "Done", failure: undefined });
   });
 
+  it("gives a teammate with memory only the new message, on the operator's thread with that teammate", async () => {
+    const agent = agentWith({ hasOwnMemory: () => true });
+    await handleTeammateChat({
+      session: operatorSession,
+      body: {
+        message: "What approach will you take?",
+        history: [{ role: "user", content: "You have the landing page Task" }],
+      },
+      agent,
+      agentName: "spawned:copywriter",
+    });
+    expect(agent.generate).toHaveBeenCalledWith("What approach will you take?", {
+      requestContext: expect.anything(),
+      memory: {
+        resource: "operator:tenant-default:user-operator",
+        thread: "agent-chat:tenant-default:user-operator:spawned:copywriter",
+      },
+    });
+  });
+
   it("answers 502 with a safe message when generate fails", async () => {
     const result = await chat(
       agentWith({

@@ -26,7 +26,11 @@ _Avoid_: Customer, account (unless meaning auth account)
 
 **Project**:
 A scoped engagement for a Client with timeline, budget, tasks, and deliverables.
-_Avoid_: Job, engagement (unless quoting SOW language)
+_Avoid_: Job for the Project itself (a Job is one kickoff run), engagement (unless quoting SOW language)
+
+**Job**:
+One kickoff run for a Project: from one description, the brief, a draft SOW, the operator's approval of that SOW, and the Tasks planned from it. Approving the SOW in a Job is an internal decision that lets the run create Tasks; it sends nothing to the Client, which stays the SOW-send policy gate.
+_Avoid_: Calling the Job's SOW approval a policy gate, or using Job to mean the Project
 
 **Task**:
 A unit of work whose system of record is the internal AgencyOS database; Linear and Monday.com are synced mirrors; GitHub holds code/PRs linked by reference.

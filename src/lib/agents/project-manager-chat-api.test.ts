@@ -153,6 +153,93 @@ describe("handleProjectManagerChat", () => {
     );
   });
 
+  it("sends an agent with memory only the new message, on the operator's own thread", async () => {
+    const agent = { ...createMockAgent(), hasOwnMemory: () => true };
+    const history = [
+      { role: "user" as const, content: "find Paul Weezy Desgin" },
+      { role: "assistant" as const, content: "Found Brand refresh." },
+    ];
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "create the tasks from that brief", history },
+      agent,
+    });
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "and assign them", history, stream: true },
+      agent,
+    });
+    const memory = {
+      resource: "operator:tenant-default:user-operator",
+      thread: "agent-chat:tenant-default:user-operator:project-manager",
+    };
+    expect(agent.generate).toHaveBeenCalledWith(
+      "create the tasks from that brief",
+      expect.objectContaining({ memory }),
+    );
+    expect(agent.stream).toHaveBeenCalledWith(
+      "and assign them",
+      expect.objectContaining({ memory }),
+    );
+  });
+
+  it("answers again from recent messages when observational memory could not observe", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const seen: unknown[] = [];
+    const agent: ProjectManagerChatAgent = {
+      ...createMockAgent(),
+      hasOwnMemory: () => true,
+      generate: vi.fn(async (_message, { requestContext }) => {
+        seen.push(requestContext.get("agencyos.agentMemoryFallback"));
+        return seen.length === 1
+          ? { text: "", tripwire: { processorId: "observational-memory" } }
+          : { text: "Here is the plan." };
+      }),
+    };
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "What's the plan?" },
+      agent,
+    });
+    expect(result).toMatchObject({ status: 200, body: { message: "Here is the plan." } });
+    expect(seen).toEqual([undefined, true]);
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager memory observation failed; answered from recent messages",
+    );
+    logged.mockRestore();
+  });
+
+  it("answers 502, not an empty reply, when any other processor stops the turn", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const agent: ProjectManagerChatAgent = {
+      ...createMockAgent(),
+      generate: vi.fn(async () => ({ text: "", tripwire: { processorId: "moderation" } })),
+    };
+    const result = await handleProjectManagerChat({
+      session: operatorSession,
+      body: { message: "hi" },
+      agent,
+    });
+    expect(result.status).toBe(502);
+    expect(logged).toHaveBeenCalledWith("[agents] project-manager chat failed: ChatStopped");
+    logged.mockRestore();
+  });
+
+  it("keeps sending the browser's history to an agent without memory", async () => {
+    const agent = { ...createMockAgent(), hasOwnMemory: () => false };
+    await handleProjectManagerChat({
+      session: operatorSession,
+      body: {
+        message: "and assign them",
+        history: [{ role: "user", content: "create the tasks" }],
+      },
+      agent,
+    });
+    const [, options] = vi.mocked(agent.generate).mock.calls[0];
+    expect(vi.mocked(agent.generate).mock.calls[0][0]).toHaveLength(2);
+    expect(options).not.toHaveProperty("memory");
+  });
+
   it("sends the message alone without history, and refuses too long a history", async () => {
     const agent = createMockAgent();
     await handleProjectManagerChat({

@@ -7,7 +7,7 @@ import {
   chatBodySchema,
   chatFailed,
   generateReply,
-  toChatInput,
+  toChatTurn,
   streamReply,
   type ChatAgent,
 } from "./project-manager-chat-api";
@@ -89,12 +89,19 @@ export const handleTeammateChat = async ({
   requestContext.set("tenantId", access.context.tenantId);
   requestContext.set("correlationId", correlationId);
 
+  const { input, memory } = toChatTurn(agent, parsed.data, {
+    tenantId: access.context.tenantId,
+    userId: access.context.userId,
+    agentName,
+  });
+
   if (parsed.data.stream) {
     const replyStream = await streamReply(
       agent,
-      toChatInput(parsed.data),
+      input,
       requestContext,
       agentName,
+      memory,
     );
     if (!replyStream) {
       return chatFailed();
@@ -112,9 +119,10 @@ export const handleTeammateChat = async ({
 
   const reply = await generateReply(
     agent,
-    toChatInput(parsed.data),
+    input,
     requestContext,
     agentName,
+    memory,
   );
   if (reply === null) {
     return chatFailed();
