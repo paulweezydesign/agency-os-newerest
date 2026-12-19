@@ -15,6 +15,10 @@ import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { PROJECT_MANAGER_AGENT_NAME } from "@/mastra/tools/task-tools";
 
+// A model that sends no text is stopped after 60 seconds, so chat answers before Vercel ends the
+// function. 300 seconds is the Hobby plan's maximum and every plan's default with Fluid compute.
+export const maxDuration = 300;
+
 type RouteContext = {
   params: Promise<{ name: string }>;
 };

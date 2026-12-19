@@ -1,8 +1,10 @@
+import { createGateway } from "@ai-sdk/gateway";
 import {
   APICallError,
   type LanguageModelV2,
   type LanguageModelV2StreamPart,
 } from "@ai-sdk/provider";
+import type { MastraModelConfig } from "@mastra/core/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { AuthSession } from "@/lib/auth/session-context";
@@ -507,6 +509,241 @@ describe("handleProjectManagerChat when the model call fails", () => {
   });
 });
 
+/** What a promise has settled with so far, so a test can see that it has not settled yet. */
+const watch = <T>(promise: Promise<T>) => {
+  const seen: { value?: T } = {};
+  void promise.then((value) => {
+    seen.value = value;
+  });
+  return seen;
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Settles once the model call is stopped, as Mastra's text stream ends when its abort signal fires. */
+const stopOf = (signal: AbortSignal | undefined) =>
+  new Promise((resolve) => signal?.addEventListener("abort", resolve));
+
+/** Sends `chunks`, then nothing until the call is stopped; what it sends after that must not reach the operator. */
+const stallingAgent = (chunks: string[], stopped: () => void): ProjectManagerChatAgent => ({
+  generate: vi.fn(),
+  stream: vi.fn(async (_message, { abortSignal }) => ({
+    textStream: (async function* () {
+      try {
+        yield* chunks;
+        await stopOf(abortSignal);
+        yield "late text";
+      } finally {
+        stopped();
+      }
+    })(),
+  })),
+});
+
+describe("handleProjectManagerChat when the model stops sending", () => {
+  let logged: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    logged.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("answers 502 when no text comes within a minute, and stops the model call", async () => {
+    const stopped = vi.fn();
+    const answer = watch(streamed(stallingAgent([], stopped)));
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answer.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(answer.value).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager chat failed: ChatTimedOut",
+    );
+  });
+
+  it("leaves the answer from recent messages only what is left of the minute", async () => {
+    const stopped = vi.fn();
+    const stalled = stallingAgent([], stopped);
+    const agent: ProjectManagerChatAgent = {
+      ...stalled,
+      hasOwnMemory: () => true,
+      stream: vi
+        .fn<ProjectManagerChatAgent["stream"]>(stalled.stream)
+        .mockImplementationOnce(async () => {
+          await sleep(40_000);
+          return {
+            ...streamOutput([]),
+            tripwire: { processorId: "observational-memory" },
+          };
+        }),
+    };
+    const answer = watch(streamed(agent));
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answer.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(answer.value).toMatchObject({ status: 502 });
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(logged.mock.calls).toEqual([
+      ["[agents] project-manager memory observation failed; answered from recent messages"],
+      ["[agents] project-manager chat failed: ChatTimedOut"],
+    ]);
+  });
+
+  it("answers 502 when the agent has not started the reply within a minute", async () => {
+    let signal: AbortSignal | undefined;
+    const agent: ProjectManagerChatAgent = {
+      generate: vi.fn(),
+      stream: vi.fn((_message, { abortSignal }) => {
+        signal = abortSignal;
+        return new Promise<ChatStreamOutput>((_, reject) => {
+          abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
+        });
+      }),
+    };
+    const answer = watch(streamed(agent));
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answer.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(answer.value).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(logged.mock.calls).toEqual([["[agents] project-manager chat failed: ChatTimedOut"]]);
+  });
+
+  it("fails the stream when no more text comes for 30 seconds", async () => {
+    const stopped = vi.fn();
+    const result = await streamed(stallingAgent(["Listing "], stopped));
+    if (!result.stream) throw new Error("expected a stream");
+    const reader = result.stream.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe("Listing ");
+
+    const failure = watch(reader.read().then(() => null, (error: unknown) => error));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(failure.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(failure.value).toBeInstanceOf(Error);
+    expect((failure.value as Error).message).toBe(AGENT_CHAT_FAILED_MESSAGE);
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager chat failed: ChatTimedOut",
+    );
+  });
+
+  it("does not cut a slow reply whose pieces keep coming", async () => {
+    const agent: ProjectManagerChatAgent = {
+      generate: vi.fn(),
+      stream: vi.fn(async () => ({
+        textStream: (async function* () {
+          await sleep(59_000);
+          yield "Listing ";
+          await sleep(29_000);
+          yield "the ";
+          await sleep(29_000);
+          yield "Tasks";
+        })(),
+      })),
+    };
+    const answer = watch(streamed(agent));
+    await vi.advanceTimersByTimeAsync(59_000);
+    if (!answer.value?.stream) throw new Error("expected a stream");
+
+    const text = watch(readAll(answer.value.stream));
+    await vi.advanceTimersByTimeAsync(58_000);
+
+    expect(text.value).toBe("Listing the Tasks");
+    expect(logged).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("answers 502 when a reply without streaming takes more than a minute", async () => {
+    let signal: AbortSignal | undefined;
+    const agent: ProjectManagerChatAgent = {
+      // Like Mastra's: a stopped call resolves with no text.
+      generate: vi.fn(async (_message, { abortSignal }) => {
+        signal = abortSignal;
+        await stopOf(abortSignal);
+        return { text: "" };
+      }),
+      stream: vi.fn(),
+    };
+    const answer = watch(
+      handleProjectManagerChat({
+        session: operatorSession,
+        body: { message: "List the Tasks" },
+        agent,
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answer.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(answer.value).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager chat failed: ChatTimedOut",
+    );
+  });
+
+  it("leaves a reply without streaming from recent messages only what is left of the minute", async () => {
+    let signal: AbortSignal | undefined;
+    const agent: ProjectManagerChatAgent = {
+      hasOwnMemory: () => true,
+      generate: vi
+        .fn<ProjectManagerChatAgent["generate"]>(async (_message, { abortSignal }) => {
+          signal = abortSignal;
+          await stopOf(abortSignal);
+          return { text: "" };
+        })
+        .mockImplementationOnce(async () => {
+          await sleep(40_000);
+          return { text: "", tripwire: { processorId: "observational-memory" } };
+        }),
+      stream: vi.fn(),
+    };
+    const answer = watch(
+      handleProjectManagerChat({
+        session: operatorSession,
+        body: { message: "List the Tasks" },
+        agent,
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(answer.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(answer.value).toEqual({
+      status: 502,
+      body: { error: AGENT_CHAT_FAILED_MESSAGE },
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(logged.mock.calls).toEqual([
+      ["[agents] project-manager memory observation failed; answered from recent messages"],
+      ["[agents] project-manager chat failed: ChatTimedOut"],
+    ]);
+  });
+});
+
 // A model that fails the way OpenAI does, without the network: every field Mastra could print carries the marker.
 const MARKER = "provider-marker-3f9a";
 type ModelFailure = "refused" | "dropped";
@@ -544,7 +781,32 @@ const failingModel = (failure: ModelFailure): LanguageModelV2 => {
   };
 };
 
-const projectManagerWith = (model: LanguageModelV2) => {
+// A model that takes the call and then sends nothing; like fetch, it ends only when the call is aborted.
+const stallingModel = (signals: AbortSignal[]): LanguageModelV2 => {
+  const stall = (signal: AbortSignal | undefined) => {
+    if (signal) signals.push(signal);
+    return new Promise<never>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+  };
+  return {
+    specificationVersion: "v2",
+    provider: "stand-in",
+    modelId: "stand-in-model",
+    supportedUrls: {},
+    doGenerate: ({ abortSignal }) => stall(abortSignal),
+    doStream: async ({ abortSignal }) => ({
+      stream: new ReadableStream<LanguageModelV2StreamPart>({
+        start: (controller) => {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          stall(abortSignal).catch((error: unknown) => controller.error(error));
+        },
+      }),
+    }),
+  };
+};
+
+const projectManagerWith = (model: MastraModelConfig) => {
   const projectService = createProjectService(
     createInMemoryProjectRepository(),
     createClientService(createInMemoryClientRepository()),
@@ -576,7 +838,78 @@ describe("the real Project Manager agent when its model call fails", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
+
+  it.each([false, true])(
+    "stops a model call that sends nothing for a minute (stream: %s)",
+    async (stream) => {
+      vi.useFakeTimers();
+      const signals: AbortSignal[] = [];
+      const answer = watch(
+        handleProjectManagerChat({
+          session: operatorSession,
+          body: { message: "List the Tasks", stream },
+          agent: projectManagerWith(stallingModel(signals)),
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(answer.value).toEqual({
+        status: 502,
+        body: { error: AGENT_CHAT_FAILED_MESSAGE },
+      });
+      expect(signals).toHaveLength(1);
+      expect(signals[0].aborted).toBe(true);
+      expect(consoleCalls()).toEqual([
+        ["[agents] project-manager chat failed: ChatTimedOut"],
+      ]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  // The beta's chat runs through AI Gateway: the stop has to reach the gateway's own request.
+  it.each([false, true])(
+    "stops a gateway request that sends nothing for a minute (stream: %s)",
+    async (stream) => {
+      vi.useFakeTimers();
+      const signals: AbortSignal[] = [];
+      const stalledFetch = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal ?? undefined;
+        if (signal) signals.push(signal);
+        return new Promise<Response>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        });
+      });
+      const model = createGateway({
+        apiKey: "test-gateway-key",
+        baseURL: "https://gateway.example.invalid/v3/ai",
+        fetch: stalledFetch,
+      })("openai/gpt-4o-mini");
+      const answer = watch(
+        handleProjectManagerChat({
+          session: operatorSession,
+          body: { message: "List the Tasks", stream },
+          agent: projectManagerWith(model),
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(answer.value).toEqual({
+        status: 502,
+        body: { error: AGENT_CHAT_FAILED_MESSAGE },
+      });
+      expect(stalledFetch).toHaveBeenCalledOnce();
+      expect(signals).toHaveLength(1);
+      expect(signals[0].aborted).toBe(true);
+      expect(consoleCalls()).toEqual([
+        ["[agents] project-manager chat failed: ChatTimedOut"],
+      ]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["refused", false, "AI_APICallError"],
