@@ -85,7 +85,7 @@ export const parseClientNotes = (workingMemory: string | null): ClientNotes[] | 
 };
 
 const ClientNotesList = ({ workingMemory }: { workingMemory: string | null }) => {
-  const notes = parseClientNotes(workingMemory);
+  const notes = workingMemory ? parseClientNotes(workingMemory) : [];
   if (notes === null) {
     return (
       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
