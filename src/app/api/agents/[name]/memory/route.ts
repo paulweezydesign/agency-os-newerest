@@ -6,6 +6,7 @@ import {
   handleClientNotesEdit,
 } from "@/lib/agents/agent-memory-api";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { agentNameFromSegment } from "@/lib/agents/spawned-teammates";
 
 type RouteContext = {
   params: Promise<{ name: string }>;
@@ -13,7 +14,7 @@ type RouteContext = {
 
 /** What one agent remembers about the signed-in operator, for the "What I know" drawer. */
 export const GET = async (_request: Request, context: RouteContext) => {
-  const { name } = await context.params;
+  const name = agentNameFromSegment((await context.params).name);
   const session = toAuthSession(await auth());
   const denied = agentMemoryAccessError(session, name);
   if (denied) return Response.json(denied.body, { status: denied.status });
@@ -30,7 +31,7 @@ export const GET = async (_request: Request, context: RouteContext) => {
 
 /** The operator changes or deletes one of their own shared Client notes, from the drawer. */
 export const PATCH = async (request: Request, context: RouteContext) => {
-  const { name } = await context.params;
+  const name = agentNameFromSegment((await context.params).name);
   const session = toAuthSession(await auth());
   const denied = agentMemoryAccessError(session, name);
   if (denied) return Response.json(denied.body, { status: denied.status });

@@ -540,9 +540,9 @@ type AgentChatProps = {
   userId: string;
 };
 
-/** The three endpoints of one agent's chat. */
+/** The three endpoints of one agent's chat. A spawned specialist's name ("spawned:…") is percent-encoded. */
 export const agentChatUrls = (agentName: string) => {
-  const base = `/api/agents/${agentName}`;
+  const base = `/api/agents/${encodeURIComponent(agentName)}`;
   return {
     url: `${base}/chat`,
     historyUrl: `${base}/history`,

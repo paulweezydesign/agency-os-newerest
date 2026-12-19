@@ -131,10 +131,10 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 
 | Route | Methods | Who | Checked at | Tenant scope |
 | --- | --- | --- | --- | --- |
-| `agents/[name]/chat` | POST | Operator | `route.ts:44`, `:59`, `:79` | `src/lib/agents/project-manager-chat-api.ts:249`, `src/lib/agents/teammate-chat-api.ts:92`, `route.ts:87` |
-| `agents/[name]/history` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:14` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
-| `agents/[name]/memory` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:18` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
-| `agents/[name]/memory` | PATCH | Operator; 404 for a name no chat exists for. Changes only the session's own Client notes | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:35` | `src/lib/agents/agent-memory-api.ts:140`; the record is named from the session's tenant and user only |
+| `agents/[name]/chat` | POST | Operator | `route.ts:45`, `:60`, `:80` | `src/lib/agents/project-manager-chat-api.ts:249`, `src/lib/agents/teammate-chat-api.ts:92`, `route.ts:88` |
+| `agents/[name]/history` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:15` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
+| `agents/[name]/memory` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:19` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
+| `agents/[name]/memory` | PATCH | Operator; 404 for a name no chat exists for. Changes only the session's own Client notes | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:36` | `src/lib/agents/agent-memory-api.ts:140`; the record is named from the session's tenant and user only |
 | `auth/[...nextauth]` | GET, POST | Public (sign-in itself) | Allowlist at `src/auth.ts:63` and `:87` | One fixed tenant, set by the allowlist |
 | `clients` | GET, POST | Operator | `route.ts:13`, `:24` | `src/lib/clients/clients-api.ts:104`, `:65` |
 | `clients/[clientId]` | GET | Operator | `route.ts:15` | `src/lib/clients/clients-api.ts:127` |

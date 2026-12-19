@@ -141,6 +141,10 @@ describe("an agent's chat endpoints", () => {
       memoryUrl: "/api/agents/design/memory",
     });
   });
+
+  it("percent-encode a spawned specialist's name", () => {
+    expect(agentChatUrls("spawned:abc-1").memoryUrl).toBe("/api/agents/spawned%3Aabc-1/memory");
+  });
 });
 
 describe("the What I know drawer", () => {
