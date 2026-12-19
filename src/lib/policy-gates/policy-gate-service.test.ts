@@ -18,12 +18,15 @@ const createService = () => {
   return { service, actionLogs, runEffect };
 };
 
+const networkError = () =>
+  Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+
 // Stores every log entry but the error entries, which fail as a driver's write can.
 const refusingErrorEntries = () => {
   const actionLogs = createInMemoryAgentActionLogRepository();
   const append = actionLogs.append.bind(actionLogs);
   vi.spyOn(actionLogs, "append").mockImplementation((entry) => entry.status === "error"
-    ? Promise.reject(Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" }))
+    ? Promise.reject(networkError())
     : append(entry));
   return actionLogs;
 };
@@ -413,6 +416,37 @@ describe("createPolicyGateService", () => {
       expect(logged).toHaveBeenCalledTimes(2);
       expect(logged.mock.calls.flat().join(" ")).not.toMatch(/Write failed|Slack unavailable/);
       expect(runEffect).toHaveBeenCalledTimes(1);
+      logged.mockRestore();
+    });
+
+    it("answers the stored gate when its request entry cannot be written", async () => {
+      const { repository, actionLogs, notifier, request } = liveSetup();
+      vi.spyOn(actionLogs, "append").mockRejectedValueOnce(networkError());
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const gate = await request();
+
+      expect(await repository.listPendingByTenant("tenant-a")).toEqual([gate]);
+      expect(await actionLogs.listByCorrelationId("tenant-a", "live")).toEqual([]);
+      expect(notifier.notifyPolicyGate).toHaveBeenCalledWith(expect.objectContaining({ event: "requested", gate }));
+      expect(logged.mock.calls.flat().join(" ")).toBe(
+        `[policy-gates] gate ${gate.id} is recorded, but the policyGates.request entry failed: MongoNetworkError`);
+      logged.mockRestore();
+    });
+
+    it("answers the denied gate when its log entry cannot be written", async () => {
+      const { repository, actionLogs, notifier, service, request, decide } = liveSetup();
+      const gate = await request();
+      vi.spyOn(actionLogs, "append").mockRejectedValueOnce(networkError());
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const denied = await service.deny(decide(gate.id));
+
+      expect(denied).toMatchObject({ id: gate.id, status: "denied", effectRan: false });
+      expect(await repository.getByTenantAndId("tenant-a", gate.id)).toEqual(denied);
+      expect(notifier.notifyPolicyGate).toHaveBeenLastCalledWith(expect.objectContaining({ event: "denied" }));
+      expect(logged.mock.calls.flat().join(" ")).toBe(
+        `[policy-gates] gate ${gate.id} is recorded, but the policyGates.deny entry failed: MongoNetworkError`);
       logged.mockRestore();
     });
   });

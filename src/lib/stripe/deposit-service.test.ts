@@ -18,6 +18,7 @@ import {
   applyCheckoutPending,
   createDepositService,
 } from "./deposit-service";
+import { handleStartDeposit } from "./deposits-api";
 import { STRIPE_MAX_AMOUNT_CENTS } from "./stripe-client";
 import { createInMemoryStripeClient } from "./stripe-client.fake";
 
@@ -42,9 +43,10 @@ const setup = () => {
     env: { STRIPE_SECRET_KEY: "test-token", AGENCYOS_APP_URL: "https://agencyos.example.test",
       STRIPE_WEBHOOK_SECRET: "whsec_test_placeholder" },
   });
+  const actionLogs = createInMemoryAgentActionLogRepository();
   const policyGates = createPolicyGateService(
     createInMemoryPolicyGateRepository(),
-    createInMemoryAgentActionLogRepository(),
+    actionLogs,
     effects.run,
     undefined,
     effects.prepare,
@@ -55,6 +57,7 @@ const setup = () => {
     clients,
     projects,
     projectRepository,
+    actionLogs,
     policyGates,
     deposits,
     depositRequests,
@@ -135,6 +138,37 @@ describe("deposit service", () => {
       correlationId: "c1",
     })).rejects.toThrow(/Deposit amount/);
     expect(await policyGates.list("t1")).toEqual([]);
+  });
+
+  it("answers 201 with the stored Deposit gate when the request's log entry cannot be written", async () => {
+    const { clients, projects, deposits, policyGates, actionLogs } = setup();
+    const client = await clients.create({ tenantId: "t1", name: "Acme" });
+    const project = await projects.create({
+      tenantId: "t1",
+      clientId: client.id,
+      name: "P",
+      budget: 5000,
+      timelineStart: "2026-01-01",
+      timelineEnd: "2026-06-01",
+    });
+    vi.spyOn(actionLogs, "append").mockRejectedValueOnce(
+      Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await handleStartDeposit({
+      session: { user: { id: "operator", role: "agent-operator", tenantId: "t1" } },
+      deposits,
+      projectId: project.id,
+      body: { amount: 500 },
+    });
+
+    // A 201 leaves the operator nothing to retry, so the Project keeps one gate.
+    const pending = await policyGates.listPending("t1");
+    expect(pending).toEqual([expect.objectContaining({ actionType: "invoice_or_deposit", projectId: project.id })]);
+    expect(result).toEqual({ status: 201, body: pending[0] });
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${pending[0]!.id} is recorded, but the policyGates.request entry failed: MongoNetworkError`);
+    logged.mockRestore();
   });
 
   it("accepts the largest Deposit Stripe can charge, and nothing above it", () => {
