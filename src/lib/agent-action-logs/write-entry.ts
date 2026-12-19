@@ -73,7 +73,7 @@ export const appendWriteEntry = async (
     const undone = undo ? await undo().then(() => true, () => false) : false;
     // Only the error's class: a database error message can carry a host.
     console.error(
-      `[audit] ${entry.toolName} for ${entry.projectId ?? entry.clientId ?? "unknown record"} (correlation ${
+      `[audit] ${entry.toolName} for ${entry.taskId ?? entry.projectId ?? entry.clientId ?? "unknown record"} (correlation ${
         actor.correlationId
       }) has no audit entry and was ${undone ? "undone" : "kept"}: ${
         error instanceof Error ? error.name : "unknown error"

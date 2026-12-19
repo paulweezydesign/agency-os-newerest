@@ -15,11 +15,14 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService, type ProjectService } from "@/lib/projects/project-service";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import { createDepositService, type DepositService } from "@/lib/stripe/deposit-service";
+import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
+import { createTaskService, type TaskService } from "@/lib/tasks/task-service";
 
 const mocks = vi.hoisted(() => ({
   service: undefined as ArtifactService | undefined,
   projects: undefined as ProjectService | undefined,
   deposits: undefined as DepositService | undefined,
+  tasks: undefined as TaskService | undefined,
 }));
 
 vi.mock("@/auth", () => ({ auth: vi.fn() }));
@@ -33,8 +36,18 @@ vi.mock("@/lib/projects/get-project-service", () => ({
 vi.mock("@/lib/stripe/get-deposit-service", () => ({
   getDepositService: async () => mocks.deposits!,
 }));
+vi.mock("@/lib/tasks/get-task-service", () => ({
+  getTaskService: async () => mocks.tasks!,
+}));
 
-import { bindGithubRepoAction, recordProjectSpendAction, requestDepositAction, sendSowAction } from "./actions";
+import {
+  bindGithubRepoAction,
+  createTaskAction,
+  recordProjectSpendAction,
+  requestDepositAction,
+  sendSowAction,
+  updateTaskStatusAction,
+} from "./actions";
 
 const TENANT = "tenant-default";
 const operator = {
@@ -256,5 +269,46 @@ describe("project write actions audit entries", () => {
       error: "Nothing was saved because the audit log could not be written. Try again.",
     });
     expect((await mocks.projects!.get(TENANT, project.id))?.spend).toBe(0);
+  });
+});
+
+describe("Task actions when the audit entry cannot be written", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("shows the board with what was saved, and says the entry is missing", async () => {
+    signIn(operator);
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(createInMemoryProjectRepository(), clients, createInMemoryBudgetAlertRepository());
+    const client = await clients.create({ tenantId: TENANT, name: "Acme" });
+    const project = await projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 10000, timelineStart: "2026-09-01", timelineEnd: "2026-12-01" });
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const tasks = createTaskService(createInMemoryTaskRepository(), projects, actionLogs);
+    mocks.tasks = tasks;
+    const draft = await tasks.create({ tenantId: TENANT, projectId: project.id, title: "Draft",
+      correlationId: "corr-task", actorName: "agent-operator" });
+    vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(revalidatePath).mockClear();
+    const form = new FormData();
+    form.set("title", "Wireframe");
+
+    const created = await createTaskAction(project.id, {}, form);
+    await updateTaskStatusAction(project.id, draft.id, "done");
+
+    expect(created).toEqual({
+      error: "The change was saved, but the audit log could not be written. Tell an administrator before repeating it.",
+    });
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([
+      [`/dashboard/projects/${project.id}`],
+      [`/dashboard/projects/${project.id}`],
+    ]);
+    expect((await tasks.listByProject(TENANT, project.id)).map((task) => [task.title, task.status])).toEqual([
+      ["Draft", "done"],
+      ["Wireframe", "todo"],
+    ]);
   });
 });

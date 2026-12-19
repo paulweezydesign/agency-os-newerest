@@ -17,8 +17,10 @@ import { createNumericMondayClient } from "@/lib/monday-sync/testing/numeric-mon
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
+import type { TaskMirror } from "./mirror-task";
+import type { Task } from "./schemas";
 import { createInMemoryTaskRepository } from "./task-repository";
-import { createTaskService } from "./task-service";
+import { createTaskService, TaskSavedWithoutAuditEntryError } from "./task-service";
 
 const request = vi.hoisted(() => ({
   active: false,
@@ -325,5 +327,126 @@ describe("withTrackerMirrors", () => {
       details: expect.objectContaining({ outcome: "unknown", status: 500 }),
     });
     expect((await linearLogs.listByTenant("tenant-a")).every((log) => log.outcome === "success")).toBe(true);
+  });
+});
+
+describe("withTrackerMirrors when a save's audit entry cannot be written", () => {
+  /**
+   * A Task service whose audit log refuses every entry, mirrored by two spies
+   * that finish on a later turn, as a tracker's request does. `sent` holds the
+   * Tasks each mirror has finished with.
+   */
+  const setupUnlogged = async () => {
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(
+      createInMemoryProjectRepository(),
+      clients,
+      createInMemoryBudgetAlertRepository(),
+    );
+    const client = await clients.create({ tenantId: "tenant-a", name: "Acme" });
+    const project = await projects.create({
+      tenantId: "tenant-a",
+      clientId: client.id,
+      name: "Site",
+      budget: 1000,
+      timelineStart: "2026-09-01",
+      timelineEnd: "2026-10-01",
+    });
+    const taskRepo = createInMemoryTaskRepository();
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const sent: Task[][] = [[], []];
+    const mirrors = sent.map((finished) =>
+      vi.fn<TaskMirror>(async (task) => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        finished.push(task);
+      }),
+    );
+    const tasks = withTrackerMirrors(createTaskService(taskRepo, projects, actionLogs), mirrors);
+    return { tasks, taskRepo, sent, project };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sends the status it stored to both trackers, then fails", async () => {
+    const { tasks, taskRepo, sent, project } = await setupUnlogged();
+    const task = await taskRepo.create({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Task A",
+      description: "",
+      status: "todo",
+      assignee: null,
+    });
+
+    const failure = await tasks
+      .update({
+        tenantId: "tenant-a",
+        taskId: task.id,
+        status: "done",
+        correlationId: "c2",
+        actorName: "agent-operator",
+      })
+      .then(() => undefined, (error: unknown) => error);
+
+    const stored = await taskRepo.getByTenantAndId("tenant-a", task.id);
+    expect(stored).toMatchObject({ status: "done" });
+    expect(sent).toEqual([[stored], [stored]]);
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toMatchObject({ task: stored, undone: false });
+  });
+
+  it("sends the Task it created to both trackers, then fails", async () => {
+    const { tasks, taskRepo, sent, project } = await setupUnlogged();
+
+    const failure = await tasks
+      .create({
+        tenantId: "tenant-a",
+        projectId: project.id,
+        title: "Task A",
+        correlationId: "c1",
+        actorName: "agent-operator",
+      })
+      .then(() => undefined, (error: unknown) => error);
+
+    const stored = await taskRepo.listByTenantAndProject("tenant-a", project.id);
+    expect(stored).toHaveLength(1);
+    expect(sent).toEqual([[stored[0]], [stored[0]]]);
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toMatchObject({ task: stored[0], undone: false });
+  });
+
+  it("fails without waiting for the trackers while a request is handled, and still sends them the Task", async () => {
+    request.active = true;
+    const { tasks, taskRepo, sent, project } = await setupUnlogged();
+    const task = await taskRepo.create({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Task A",
+      description: "",
+      status: "todo",
+      assignee: null,
+    });
+
+    const failure = await tasks
+      .update({
+        tenantId: "tenant-a",
+        taskId: task.id,
+        status: "done",
+        correlationId: "c2",
+        actorName: "agent-operator",
+      })
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(sent).toEqual([[], []]);
+    expect(request.handed).toHaveLength(1);
+    await request.handed[0];
+    const stored = await taskRepo.getByTenantAndId("tenant-a", task.id);
+    expect(stored).toMatchObject({ status: "done" });
+    expect(sent).toEqual([[stored], [stored]]);
   });
 });

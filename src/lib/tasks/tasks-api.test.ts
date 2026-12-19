@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
@@ -60,6 +60,10 @@ const createDeps = async () => {
 };
 
 describe("tasks API handlers", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("allows an operator to create, list, and update tasks", async () => {
     const { tasks, actionLogs, project } = await createDeps();
     const headers = new Headers({ "x-correlation-id": "corr-api-1" });
@@ -155,5 +159,48 @@ describe("tasks API handlers", () => {
       status: 404,
       body: { error: "Project not found" },
     });
+  });
+
+  it("answers 503 for a save that is stored without its audit entry", async () => {
+    const { tasks, actionLogs, project } = await createDeps();
+    const draft = await tasks.create({
+      tenantId: "tenant-default",
+      projectId: project.id,
+      title: "Draft wireframe",
+      correlationId: "corr-api-0",
+      actorName: "agent-operator",
+    });
+    vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const saved = {
+      status: 503,
+      body: {
+        error:
+          "The change was saved, but the audit log could not be written. Tell an administrator before repeating it.",
+      },
+    };
+
+    expect(
+      await handleCreateTask({
+        session: operatorSession,
+        service: tasks,
+        projectId: project.id,
+        body: { title: "Home page copy" },
+      }),
+    ).toEqual(saved);
+    expect(
+      await handleUpdateTask({
+        session: operatorSession,
+        service: tasks,
+        taskId: draft.id,
+        body: { status: "done" },
+      }),
+    ).toEqual(saved);
+    expect(
+      (await tasks.listByProject("tenant-default", project.id)).map((task) => [task.title, task.status]),
+    ).toEqual([
+      ["Draft wireframe", "done"],
+      ["Home page copy", "todo"],
+    ]);
   });
 });

@@ -95,6 +95,8 @@ export const createTaskAction = async (
     return {};
   }
 
+  // Saved without its audit entry: the board shows the Task beside the message.
+  if (result.status === 503) revalidatePath(`/dashboard/projects/${projectId}`);
   return refusedState(result.body, "Unable to create task");
 };
 
