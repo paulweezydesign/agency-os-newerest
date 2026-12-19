@@ -18,9 +18,16 @@ and takes one to two minutes. The chat's own model means the Project Manager's:
 `MASTRA_MODEL_PROJECT_MANAGER`, then `MASTRA_MODEL`, else `openai/gpt-4o-mini`,
 sent through Vercel AI Gateway when `LLM_PROVIDER=gateway`. Each press calls
 that model once per scenario plus the tone grader, billed like chat. The page shows the latest run (each failing
-check, and the chat with its tool calls) and every run over time, with a
+check, and the chat with its tool calls) and the last 20 runs, with a
 model-graded teammate-tone score beside the pass rate. Scores are saved in
 Mastra's score storage (`mastra_scorers`).
+
+When the Project Manager chat cannot run (no OpenAI key, `LLM_PROVIDER=gateway`
+with no way to sign in to AI Gateway, or `OPENAI_BASE_URL` set), the run does
+not start and the chat's own message shows under the button. A run that starts but does not
+finish shows "The eval run did not finish. Try again; if it keeps failing,
+check the server log." and saves nothing; the server log has a line starting
+`[evals] project-manager eval run failed`.
 
 ## Run them from a terminal
 
