@@ -198,14 +198,25 @@ describe("the shared Client notes", () => {
 
   it("lists each Client's notes by field, Clients in name order, empty ones left out", () => {
     expect(parseClientNotes(memory)).toEqual([
-      { client: "Acme Bakery", sections: [{ label: "Constraints", items: ["Launch before March 1"] }] },
+      {
+        client: "Acme Bakery",
+        sections: [{ field: "constraints", label: "Constraints", items: [{ text: "Launch before March 1", index: 0 }] }],
+      },
       {
         client: "Harbor Dental",
         sections: [
-          { label: "Preferences", items: ["Hates purple"] },
-          { label: "Contacts", items: ["Dana, office manager"] },
+          { field: "preferences", label: "Preferences", items: [{ text: "Hates purple", index: 0 }] },
+          { field: "contacts", label: "Contacts", items: [{ text: "Dana, office manager", index: 0 }] },
         ],
       },
+    ]);
+  });
+
+  it("keeps each note's place in the stored list, so an edit names the right one", () => {
+    const gaps = JSON.stringify({ clients: { A: { decisions: ["", "Weekly calls", "  ", "Net 30"] } } });
+    expect(parseClientNotes(gaps)?.[0].sections[0].items).toEqual([
+      { text: "Weekly calls", index: 1 },
+      { text: "Net 30", index: 3 },
     ]);
   });
 
@@ -223,5 +234,21 @@ describe("the shared Client notes", () => {
     expect(html).toContain("Harbor Dental");
     expect(html).toContain("Hates purple");
     expect(html).toContain("Client notes, shared by every agent");
+    expect(html).not.toContain("Edit note");
+    expect(html).toContain("This is a read-only view.");
+  });
+
+  it("offers Edit, Delete and Delete all when the operator can change notes", () => {
+    const html = renderToStaticMarkup(
+      createElement(MemoryBody, {
+        agentLabel: "Project Manager",
+        state: parseMemoryView({ enabled: true, workingMemory: memory }),
+        onChange: async () => null,
+      }),
+    );
+    expect(html).toContain('aria-label="Edit note: Hates purple"');
+    expect(html).toContain('aria-label="Delete note: Dana, office manager"');
+    expect(html).toContain("Delete all");
+    expect(html).toContain("every agent sees the change");
   });
 });

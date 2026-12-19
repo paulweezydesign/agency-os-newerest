@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Brain, RefreshCw, X } from "lucide-react";
+import { Brain, Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /** What GET /api/agents/[name]/memory answered, as the drawer shows it. */
@@ -40,11 +40,22 @@ export const parseMemoryView = (body: unknown): MemoryViewState => {
   };
 };
 
-/** One Client's shared notes, as the drawer lists them. */
+type NoteField = "preferences" | "decisions" | "contacts" | "constraints";
+
+/** One Client's shared notes, as the drawer lists them. `index` is the note's place in the stored list. */
 export type ClientNotes = {
   client: string;
-  sections: { label: string; items: string[] }[];
+  sections: { field: NoteField; label: string; items: { text: string; index: number }[] }[];
 };
+
+/** A change the operator makes from the drawer, as PATCH /api/agents/[name]/memory takes it. */
+export type ClientNoteChange =
+  | { action: "edit"; client: string; field: NoteField; index: number; expected: string; text: string }
+  | { action: "delete"; client: string; field: NoteField; index: number; expected: string }
+  | { action: "deleteClient"; client: string };
+
+/** Sends a change; resolves with the error to show, or null once it is saved. */
+export type SaveClientNoteChange = (change: ClientNoteChange) => Promise<string | null>;
 
 const NOTE_FIELDS = [
   ["preferences", "Preferences"],
@@ -75,16 +86,187 @@ export const parseClientNotes = (workingMemory: string | null): ClientNotes[] | 
       sections: NOTE_FIELDS.flatMap(([field, label]) => {
         const value = notes && typeof notes === "object" ? (notes as Record<string, unknown>)[field] : undefined;
         const items = Array.isArray(value)
-          ? value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+          ? value.flatMap((item: unknown, index) =>
+              typeof item === "string" && item.trim() !== "" ? [{ text: item, index }] : [],
+            )
           : [];
-        return items.length > 0 ? [{ label, items }] : [];
+        return items.length > 0 ? [{ field, label, items }] : [];
       }),
     }))
     .filter((entry) => entry.sections.length > 0)
     .sort((a, b) => a.client.localeCompare(b.client));
 };
 
-const ClientNotesList = ({ workingMemory }: { workingMemory: string | null }) => {
+/** The longest note the drawer accepts; the server checks it too. */
+const NOTE_MAX_CHARS = 500;
+
+/** One note, with Edit and Delete when the operator may change it. */
+const NoteItem = ({
+  text,
+  onSave,
+  onDelete,
+}: {
+  text: string;
+  onSave?: (next: string) => Promise<string | null>;
+  onDelete?: () => Promise<string | null>;
+}) => {
+  const inputId = useId();
+  const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
+  const [draft, setDraft] = useState(text);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (work: () => Promise<string | null>) => {
+    setBusy(true);
+    setError(null);
+    const failure = await work();
+    setBusy(false);
+    if (failure) setError(failure);
+    else setMode("view");
+  };
+
+  if (mode === "edit" && onSave) {
+    const trimmed = draft.trim();
+    return (
+      <li className="list-none">
+        <form
+          className="flex flex-col gap-1"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!trimmed || trimmed === text) return;
+            void run(() => onSave(trimmed));
+          }}
+        >
+          <label htmlFor={inputId} className="sr-only">
+            Note
+          </label>
+          <textarea
+            id={inputId}
+            value={draft}
+            maxLength={NOTE_MAX_CHARS}
+            rows={2}
+            onChange={(event) => setDraft(event.target.value)}
+            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm outline-none focus:border-teal-700"
+          />
+          <div className="flex gap-1">
+            <Button type="submit" size="xs" disabled={busy || !trimmed || trimmed === text}>
+              Save
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setDraft(text);
+                setError(null);
+                setMode("view");
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+          {error ? <p role="alert" className="text-xs text-red-700">{error}</p> : null}
+        </form>
+      </li>
+    );
+  }
+
+  return (
+    <li className="group">
+      <div className="flex items-start justify-between gap-2">
+        <span>{text}</span>
+        {onSave && onDelete && mode === "view" ? (
+          <span className="flex shrink-0 gap-0.5 opacity-100 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={`Edit note: ${text}`}
+              title="Edit"
+              onClick={() => {
+                setDraft(text);
+                setMode("edit");
+              }}
+            >
+              <Pencil />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={`Delete note: ${text}`}
+              title="Delete"
+              onClick={() => setMode("confirm")}
+            >
+              <Trash2 />
+            </Button>
+          </span>
+        ) : null}
+      </div>
+      {mode === "confirm" && onDelete ? (
+        <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-slate-600">
+          <span>Delete this note for every agent?</span>
+          <Button type="button" size="xs" variant="destructive" disabled={busy} onClick={() => void run(onDelete)}>
+            Delete
+          </Button>
+          <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setMode("view")}>
+            Keep
+          </Button>
+        </div>
+      ) : null}
+      {error ? <p role="alert" className="text-xs text-red-700">{error}</p> : null}
+    </li>
+  );
+};
+
+/** "Delete all" for one Client, with a second press to confirm. */
+const DeleteClientNotes = ({ client, onDelete }: { client: string; onDelete: () => Promise<string | null> }) => {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirmDelete = async () => {
+    setBusy(true);
+    setError(null);
+    const failure = await onDelete();
+    setBusy(false);
+    if (failure) setError(failure);
+    else setConfirming(false);
+  };
+  if (!confirming) {
+    return (
+      <Button type="button" size="xs" variant="ghost" onClick={() => setConfirming(true)} className="text-slate-500">
+        Delete all
+      </Button>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+      <span>Delete every note about {client}?</span>
+      <Button
+        type="button"
+        size="xs"
+        variant="destructive"
+        disabled={busy}
+        onClick={() => void confirmDelete()}
+      >
+        Delete all
+      </Button>
+      <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>
+        Keep
+      </Button>
+      {error ? <span role="alert" className="text-red-700">{error}</span> : null}
+    </span>
+  );
+};
+
+const ClientNotesList = ({
+  workingMemory,
+  onChange,
+}: {
+  workingMemory: string | null;
+  onChange?: SaveClientNoteChange;
+}) => {
   const notes = workingMemory ? parseClientNotes(workingMemory) : [];
   if (notes === null) {
     return (
@@ -105,13 +287,31 @@ const ClientNotesList = ({ workingMemory }: { workingMemory: string | null }) =>
     <ul className="flex flex-col gap-3">
       {notes.map(({ client, sections }) => (
         <li key={client} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <p className="text-sm font-semibold text-slate-900">{client}</p>
-          {sections.map(({ label, items }) => (
-            <div key={label} className="mt-2">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-sm font-semibold text-slate-900">{client}</p>
+            {onChange ? (
+              <DeleteClientNotes client={client} onDelete={() => onChange({ action: "deleteClient", client })} />
+            ) : null}
+          </div>
+          {sections.map(({ field, label, items }) => (
+            <div key={field} className="mt-2">
               <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">{label}</p>
               <ul className="mt-1 list-disc pl-5 text-sm text-slate-800">
-                {items.map((item, index) => (
-                  <li key={`${label}-${index}`}>{item}</li>
+                {items.map(({ text, index }) => (
+                  <NoteItem
+                    key={`${field}-${index}-${text}`}
+                    text={text}
+                    onSave={
+                      onChange
+                        ? (next) => onChange({ action: "edit", client, field, index, expected: text, text: next })
+                        : undefined
+                    }
+                    onDelete={
+                      onChange
+                        ? () => onChange({ action: "delete", client, field, index, expected: text })
+                        : undefined
+                    }
+                  />
                 ))}
               </ul>
             </div>
@@ -130,7 +330,16 @@ const formatUpdated = (at: number) =>
     minute: "2-digit",
   });
 
-export const MemoryBody = ({ state, agentLabel }: { state: MemoryViewState; agentLabel: string }) => {
+export const MemoryBody = ({
+  state,
+  agentLabel,
+  onChange,
+}: {
+  state: MemoryViewState;
+  agentLabel: string;
+  /** Lets the operator edit and delete Client notes; without it the notes are read-only. */
+  onChange?: SaveClientNoteChange;
+}) => {
   switch (state.kind) {
     case "loading":
       return <p className="text-sm text-slate-500">Loading what {agentLabel} remembers…</p>;
@@ -180,10 +389,12 @@ export const MemoryBody = ({ state, agentLabel }: { state: MemoryViewState; agen
             <h3 className="text-sm font-semibold text-slate-900">
               Client notes, shared by every agent
             </h3>
-            <ClientNotesList workingMemory={state.workingMemory} />
+            <ClientNotesList workingMemory={state.workingMemory} onChange={onChange} />
           </section>
           <p className="text-xs text-slate-500">
-            This is a read-only view. Editing and deleting notes come in a later update.
+            {onChange
+              ? "You can correct or delete any Client note here, and every agent sees the change. The notes from your conversations can't be edited yet."
+              : "This is a read-only view."}
           </p>
         </div>
       );
@@ -223,6 +434,34 @@ export const MemoryDrawer = ({ url, agentLabel }: { url: string; agentLabel: str
     })();
     return () => controller.abort();
   }, [open, url, reloadCount]);
+
+  const saveChange: SaveClientNoteChange = async (change) => {
+    try {
+      const response = await fetch(url, {
+        method: "PATCH",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(change),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      const error =
+        body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+          ? (body as { error: string }).error
+          : null;
+      if (response.ok) {
+        const next = body && typeof body === "object" ? textOrNull((body as { workingMemory?: unknown }).workingMemory) : null;
+        setState((current) => (current.kind === "ready" ? { ...current, workingMemory: next } : current));
+        return null;
+      }
+      if (response.status === 409) {
+        // Someone (or an agent) changed the notes meanwhile: show the latest ones.
+        setReloadCount((count) => count + 1);
+      }
+      return error ?? "That change didn't save. Try again in a moment.";
+    } catch {
+      return "That change didn't save. Check your connection and try again.";
+    }
+  };
 
   return (
     <>
@@ -278,7 +517,7 @@ export const MemoryDrawer = ({ url, agentLabel }: { url: string; agentLabel: str
             </div>
           </header>
           <div className="flex-1 overflow-y-auto px-4 py-4">
-            <MemoryBody state={state} agentLabel={agentLabel} />
+            <MemoryBody state={state} agentLabel={agentLabel} onChange={saveChange} />
           </div>
         </div>
       </dialog>

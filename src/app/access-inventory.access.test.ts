@@ -36,7 +36,7 @@ const AGENT_MEMORY_TABLE = "app/api/agent-memory-route-access.access.test.ts";
 const ROUTES: Record<string, RouteEntry> = {
   "app/api/agents/[name]/chat/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
   "app/api/agents/[name]/history/route.ts": { methods: { GET: "operator" }, test: AGENT_MEMORY_TABLE },
-  "app/api/agents/[name]/memory/route.ts": { methods: { GET: "operator" }, test: AGENT_MEMORY_TABLE },
+  "app/api/agents/[name]/memory/route.ts": { methods: { GET: "operator", PATCH: "operator" }, test: AGENT_MEMORY_TABLE },
   "app/api/auth/[...nextauth]/route.ts": { methods: { GET: "public", POST: "public" }, test: "auth.access.test.ts" },
   "app/api/clients/[clientId]/pipeline/route.ts": { methods: { POST: "operator" }, test: SESSION_TABLE },
   "app/api/clients/[clientId]/projects/route.ts": { methods: { GET: "operator", POST: "operator" }, test: SESSION_TABLE },
