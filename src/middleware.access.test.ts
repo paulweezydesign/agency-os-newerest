@@ -150,8 +150,9 @@ describe("what the page guard covers", () => {
     },
   );
 
-  it.each(["/signin", "/"])("does not run for %s", (url) => {
-    expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  // The middleware runs for every page to set its Content-Security-Policy (middleware.csp.test.ts).
+  it.each(["/signin", "/", "/pay/thank-you", "/no-such-page"])("lets a signed-out visitor see %s", async (path) => {
+    expect(passedThrough(await visit(path))).toBe(true);
   });
 
   // These check access themselves; see the route tests. The middleware runs for them

@@ -2,11 +2,15 @@ import { LISTED_ACCOUNT } from "./config.mjs";
 
 const HEADERS = {
   "x-frame-options": /^DENY$/i,
-  "content-security-policy": /^frame-ancestors 'none'$/,
   "x-content-type-options": /^nosniff$/i,
   "referrer-policy": /^strict-origin-when-cross-origin$/i,
   "permissions-policy": /camera=\(\)/,
 };
+// An API route and a static file only forbid framing. A page has the policy src/middleware.ts
+// gives it on a production build, with the nonce of its request.
+const FRAME_POLICY = /^frame-ancestors 'none'$/;
+const PAGE_POLICY = /^default-src 'self'; script-src 'self' 'nonce-([A-Za-z0-9+/]+={0,2})' 'strict-dynamic'; style-src 'self' 'nonce-\1'; img-src 'self' blob: data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'$/;
+const nonceOf = response => response.headers.get("content-security-policy")?.match(PAGE_POLICY)?.[1];
 // Every service with a connection test. With no key set, each must refuse without calling out.
 export const SERVICES = ["resend", "stripe", "slack", "github", "linear", "monday", "figma", "openai"];
 
@@ -43,10 +47,20 @@ export async function signedOutChecks({ get, check, url, seedAdmin }) {
   const page = await get("/signin");
   const html = await page.text();
   const asset = html.match(/\/_next\/static\/[^"']+\.(?:js|css)/)?.[0];
-  for (const [label, response] of [["/signin", page], ["/api/health", health], [asset ?? "a static file", asset ? await get(asset) : undefined]]) {
-    const wrong = response ? Object.entries(HEADERS).filter(([name, value]) => !value.test(response.headers.get(name) ?? "")).map(([name]) => name) : ["no static file found on the sign-in page"];
+  const sent = [["/signin", page, PAGE_POLICY], ["/api/health", health, FRAME_POLICY], [asset ?? "a static file", asset ? await get(asset) : undefined, FRAME_POLICY]];
+  for (const [label, response, policy] of sent) {
+    const wanted = Object.entries({ ...HEADERS, "content-security-policy": policy });
+    const wrong = response ? wanted.filter(([name, value]) => !value.test(response.headers.get(name) ?? "")).map(([name]) => name) : ["no static file found on the sign-in page"];
     check(`the five security headers arrive on ${label}`, wrong.length === 0, wrong.length ? `missing or wrong: ${wrong.join(", ")}` : "");
   }
+  // Next.js writes the nonce on its scripts only while it renders the request; the policy blocks any script without it.
+  const nonce = nonceOf(page);
+  const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map(([tag]) => tag);
+  const withoutNonce = scripts.filter(tag => !nonce || !tag.includes(` nonce="${nonce}"`));
+  check("every script on the sign-in page carries the nonce of its policy", scripts.length > 0 && withoutNonce.length === 0,
+    `${withoutNonce.length} of ${scripts.length} without it${withoutNonce.length ? `, such as ${withoutNonce[0].slice(0, 80)}` : ""}`);
+  const nextNonce = nonceOf(await get("/signin"));
+  check("the sign-in page gets a new nonce on every request", Boolean(nonce && nextNonce) && nonce !== nextNonce, "");
   check("no X-Powered-By header is sent", !page.headers.has("x-powered-by"), page.headers.get("x-powered-by") ?? "");
 
   // Demo sign-in must not exist in a production build, even with its flag set.

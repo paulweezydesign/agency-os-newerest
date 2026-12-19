@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { pageContentSecurityPolicy } from "@/lib/http/security-headers";
 import { hasConnectionTest } from "@/lib/integrations/connection-checks";
 import { INTEGRATION_IDS } from "@/lib/integrations/registry";
 import {
@@ -27,13 +28,16 @@ type Defects = Partial<{
   passwordProvider: boolean; seedPasswordWorks: boolean; openPage: string; openApi: string; openWrite: boolean; webhookAccepts: string;
   accepts: keyof typeof COOKIES; role: string; operatorPortal: boolean; brokenPage: string; forgetsClients: boolean; stalePage: boolean;
   connected: string; callsOut: string; lostAfterRestart: boolean; emptyChatReply: boolean; chatLeaksConfiguration: boolean;
+  framePolicyOnly: boolean; scriptWithoutNonce: boolean; sameNonce: boolean; noScripts: boolean; loosePolicy: "eval" | "inline styles";
 }>;
 
 const fakeApp = (defects: Defects = {}) => {
   const clients: { id: string; name: string; contactEmail: string }[] = [];
   let demoSession = false;
+  let signInVisits = 0;
   const reply = (status: number, body = "", headers: Record<string, string> | [string, string][] = {}) => {
-    const all = new Headers([...Object.entries(SECURITY_HEADERS), ...(Array.isArray(headers) ? headers : Object.entries(headers))]);
+    const all = new Headers(Object.entries(SECURITY_HEADERS));
+    for (const [name, value] of Array.isArray(headers) ? headers : Object.entries(headers)) all.set(name, value);
     if (defects.withoutHeader) all.delete(defects.withoutHeader);
     if (defects.poweredBy) all.set("x-powered-by", "Next.js");
     return new Response([204, 304].includes(status) ? null : body, { status, headers: all });
@@ -52,7 +56,15 @@ const fakeApp = (defects: Defects = {}) => {
       return json(defects.healthStatus ?? 200, { status: defects.healthStatus ? "unavailable" : "ok" }, { "cache-control": defects.healthCache ?? "no-store" });
     }
     if (route === "GET /signin") {
-      return reply(200, `<html><link rel="stylesheet" href="/_next/static/css/app.css"><h1>Sign in</h1>${defects.passwordField ? '<input type="password">' : ""}</html>`);
+      const nonce = btoa(`sign-in visit ${defects.sameNonce ? 1 : ++signInVisits}`);
+      const scripts = defects.noScripts ? "" : `<script nonce="${nonce}">theme</script><script src="/_next/static/chunks/main.js" async=""${defects.scriptWithoutNonce ? "" : ` nonce="${nonce}"`}></script>`;
+      const sound = pageContentSecurityPolicy(nonce, false);
+      const loose = {
+        eval: sound.replace("'strict-dynamic'", "'strict-dynamic' 'unsafe-eval'"),
+        "inline styles": sound.replace(`style-src 'self' 'nonce-${nonce}'`, "style-src 'self' 'unsafe-inline'"),
+      };
+      const policy: Record<string, string> = defects.framePolicyOnly ? {} : { "content-security-policy": defects.loosePolicy ? loose[defects.loosePolicy] : sound };
+      return reply(200, `<html><head><link rel="stylesheet" href="/_next/static/css/app.css">${scripts}</head><h1>Sign in</h1>${defects.passwordField ? '<input type="password">' : ""}</html>`, policy);
     }
     if (target.startsWith("/_next/static/")) return reply(200, "body{}");
     if (route === "GET /api/auth/providers") return json(200, defects.passwordProvider ? { credentials: { id: "credentials" } } : {});
@@ -141,9 +153,23 @@ describe("prod-check checks against a stand-in for the app", () => {
     ["a security header is missing", { withoutHeader: "x-frame-options" }, [
       "the five security headers arrive on /signin", "the five security headers arrive on /api/health",
       "the five security headers arrive on /_next/static/css/app.css"]],
-    ["the frame policy is missing", { withoutHeader: "content-security-policy" }, [
+    ["the Content-Security-Policy is missing", { withoutHeader: "content-security-policy" }, [
       "the five security headers arrive on /signin", "the five security headers arrive on /api/health",
-      "the five security headers arrive on /_next/static/css/app.css"]],
+      "the five security headers arrive on /_next/static/css/app.css", "every script on the sign-in page carries the nonce of its policy",
+      "the sign-in page gets a new nonce on every request"]],
+    ["the sign-in page has only the frame policy, as before pages had their own", { framePolicyOnly: true }, [
+      "the five security headers arrive on /signin", "every script on the sign-in page carries the nonce of its policy",
+      "the sign-in page gets a new nonce on every request"]],
+    // Each half of what the development policy adds, alone on a production build.
+    ["the sign-in page allows eval", { loosePolicy: "eval" }, [
+      "the five security headers arrive on /signin", "every script on the sign-in page carries the nonce of its policy",
+      "the sign-in page gets a new nonce on every request"]],
+    ["the sign-in page allows inline styles", { loosePolicy: "inline styles" }, [
+      "the five security headers arrive on /signin", "every script on the sign-in page carries the nonce of its policy",
+      "the sign-in page gets a new nonce on every request"]],
+    ["a script on the sign-in page lacks the nonce", { scriptWithoutNonce: true }, ["every script on the sign-in page carries the nonce of its policy"]],
+    ["the sign-in page has no script to check", { noScripts: true }, ["every script on the sign-in page carries the nonce of its policy"]],
+    ["the sign-in page gets the same nonce every time", { sameNonce: true }, ["the sign-in page gets a new nonce on every request"]],
     ["the framework announces itself", { poweredBy: true }, ["no X-Powered-By header is sent"]],
     ["the sign-in page has a password field", { passwordField: true }, ["the sign-in page shows no local demo form"]],
     ["Auth.js offers a password provider", { passwordProvider: true }, ["Auth.js lists no password provider"]],

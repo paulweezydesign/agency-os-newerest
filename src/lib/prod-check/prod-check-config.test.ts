@@ -7,7 +7,7 @@ import { DEFAULT_TENANT_ID, seedUsers } from "@/lib/auth/seed-users";
 import { resolveActiveSessionIdentity, type SignedSessionIdentity } from "@/lib/auth/operator-identity";
 import { seedPasswords } from "@/lib/demo/demo-credentials";
 import {
-  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, filesContaining, filesUnder, githubToken, mustBeDynamic,
+  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, filesContaining, filesUnder, githubToken,
   parseProdCheckArgs, parseRouteTable, parseSeedAdmin, parseSeedPasswords, prodEnvironment, routeTableProblems, tracedAppFiles,
   validateProdCheckMongo,
 } from "../../../scripts/prod-check/config.mjs";
@@ -73,37 +73,45 @@ describe("prod-check environment", () => {
 });
 
 describe("prod-check route table", () => {
+  // As `next build` prints it when every route is rendered per request.
   const output = [
     "Route (app)                                 Size  First Load JS",
-    "┌ ○ /                                      166 B         106 kB",
-    "├ ○ /_not-found                            994 B         103 kB",
+    "┌ ƒ /                                      166 B         106 kB",
+    "├ ƒ /_not-found                            994 B         103 kB",
     "├ ƒ /api/clients/[clientId]                226 B         103 kB",
     "├ ƒ /api/health                            226 B         103 kB",
     "├ ƒ /dashboard                             166 B         106 kB",
-    "├ ● /pay/[slug]                            166 B         106 kB",
+    "├ ƒ /pay/[slug]                            166 B         106 kB",
     "├ ƒ /portal                                166 B         106 kB",
     "└ ƒ /signin                               1.2 kB         111 kB",
     "+ First Load JS shared by all              102 kB",
     "ƒ Middleware                              89.6 kB",
-    "○  (Static)   prerendered as static content",
+    "ƒ  (Dynamic)  server-rendered on demand",
   ].join("\n");
+  const builtOnce = (route: string, symbol = "○") => output.replace(`ƒ ${route} `, `${symbol} ${route} `);
 
   it("reads each route and how it is served", () => {
-    expect(parseRouteTable(output)).toEqual([
-      { route: "/", kind: "static" }, { route: "/_not-found", kind: "static" }, { route: "/api/clients/[clientId]", kind: "dynamic" },
+    expect(parseRouteTable(builtOnce("/").replace("ƒ /pay/[slug] ", "● /pay/[slug] "))).toEqual([
+      { route: "/", kind: "static" }, { route: "/_not-found", kind: "dynamic" }, { route: "/api/clients/[clientId]", kind: "dynamic" },
       { route: "/api/health", kind: "dynamic" }, { route: "/dashboard", kind: "dynamic" }, { route: "/pay/[slug]", kind: "static" },
       { route: "/portal", kind: "dynamic" }, { route: "/signin", kind: "dynamic" },
     ]);
   });
-  it("wants every API route, dashboard page and portal page rendered per request", () => {
-    expect(["/api/health", "/api", "/dashboard", "/dashboard/clients/[clientId]", "/portal", "/portal/projects/[projectId]"].every(mustBeDynamic)).toBe(true);
-    expect(["/", "/signin", "/pay/thank-you", "/_not-found", "/apiary", "/dashboards"].some(mustBeDynamic)).toBe(false);
+  it("wants every route rendered per request", () => {
     expect(routeTableProblems(parseRouteTable(output))).toEqual([]);
   });
-  it("reports a page built once at build time, and a build without the routes it checks", () => {
-    const problems = routeTableProblems(parseRouteTable(output.replace("ƒ /dashboard ", "○ /dashboard ").replace("ƒ /api/health", "○ /api/health")));
-    expect(problems).toHaveLength(2);
-    expect(problems.join(" ")).toMatch(/\/dashboard is built once.*\/api\/health is built once|\/api\/health is built once.*\/dashboard is built once/);
+  // A page built once carries no nonce, so the Content-Security-Policy of src/middleware.ts blocks its scripts.
+  it.each(["/", "/_not-found", "/pay/[slug]", "/signin", "/dashboard", "/portal", "/api/health"])(
+    "reports %s built once at build time",
+    (route) => {
+      for (const symbol of ["○", "●"]) {
+        expect(routeTableProblems(parseRouteTable(builtOnce(route, symbol)))).toEqual([
+          `${route} is built once at build time, not for each request`,
+        ]);
+      }
+    },
+  );
+  it("reports a build without the routes it checks", () => {
     expect(routeTableProblems([])).toEqual(["/api/health is missing from the build", "/dashboard is missing from the build", "/signin is missing from the build"]);
   });
 });

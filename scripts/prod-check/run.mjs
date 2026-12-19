@@ -107,7 +107,7 @@ async function run(options) {
     if (build.code || build.signal) throw new Error("The production build failed; see build.log");
     const routes = parseRouteTable(buildOutput);
     const problems = routeTableProblems(routes);
-    check("every API route, dashboard page and portal page is rendered per request", problems.length === 0,
+    check("every route is rendered per request", problems.length === 0,
       problems.length ? problems.join("; ") : `${routes.filter(route => route.kind === "dynamic").length} of ${routes.length} routes`);
 
     // Only `next dev` loads the demo passwords, so no file a deployment carries may contain one.

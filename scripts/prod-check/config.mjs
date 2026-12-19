@@ -92,16 +92,16 @@ export function parseRouteTable(buildOutput) {
   return [...buildOutput.matchAll(/^[┌├└]\s+([○●ƒ])\s+(\/\S*)/gm)].map(([, symbol, route]) => ({ route, kind: KINDS[symbol] }));
 }
 
-/** A route that reads the session or the database must be rendered per request, never at build time. */
-export const mustBeDynamic = route => /^\/(api|dashboard|portal)(\/|$)/.test(route);
-
 /**
- * What is wrong with the route table, as sentences. Empty when it is sound.
+ * What is wrong with the route table, as sentences. Empty when it is sound. Every route is
+ * rendered per request: a page needs the nonce of its request, which the Content-Security-Policy
+ * of src/middleware.ts asks of every script, and a route that reads the session or the database
+ * must not show everyone the same answer.
  * @param {{ route: string, kind: string }[]} routes
  */
 export function routeTableProblems(routes) {
-  const problems = routes.filter(({ route, kind }) => mustBeDynamic(route) && kind !== "dynamic")
-    .map(({ route }) => `${route} is built once at build time, so it would show the same answer to everyone`);
+  const problems = routes.filter(({ kind }) => kind !== "dynamic")
+    .map(({ route }) => `${route} is built once at build time, not for each request`);
   for (const needed of ["/api/health", "/dashboard", "/signin"]) {
     if (!routes.some(({ route }) => route === needed)) problems.push(`${needed} is missing from the build`);
   }

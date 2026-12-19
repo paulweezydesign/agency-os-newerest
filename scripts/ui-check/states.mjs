@@ -140,8 +140,8 @@ export const STATES = [
     ready: h1("Policy gate queue"),
   },
   { name: "connections", as: "operator", path: "/dashboard/connections", ready: h1("Connections") },
-  { name: "agents", as: "operator", path: "/dashboard/agents", ready: h1("Seed roster") },
-  { name: "agent", as: "operator", path: "/dashboard/agents/tech-lead", ready: h1("tech-lead") },
+  { name: "agents", as: "operator", path: "/dashboard/agents", ready: h1("Your team") },
+  { name: "agent", as: "operator", path: "/dashboard/agents/tech-lead", ready: h1("Tech Lead") },
   {
     name: "agent-chat-failed", as: "operator", path: "/dashboard/agents/tech-lead",
     act: page => sendChat(page),

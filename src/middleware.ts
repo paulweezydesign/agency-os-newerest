@@ -5,6 +5,7 @@ import { resolveDashboardAccessForRole } from "@/lib/auth/portal-access";
 import { findSeedClientIdForUser } from "@/lib/auth/seed-users";
 import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import { toMiddlewareAuthSession } from "@/lib/auth/middleware-session";
+import { pageContentSecurityPolicy } from "@/lib/http/security-headers";
 
 const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
 // Auth.js requires its own CSRF token there, and webhooks are sent by servers and signed.
@@ -36,6 +37,22 @@ const isCrossOriginApiWrite = (request: NextRequest, pathname: string) => {
   return origin !== null && origin !== request.nextUrl.origin;
 };
 
+/**
+ * Lets the page render under a Content-Security-Policy with a nonce made for this request.
+ * Next.js reads the nonce from the policy on the request and writes it on its own
+ * scripts; the root layout reads it from x-nonce. Both replace whatever the browser sent.
+ */
+const renderPage = (request: NextRequest) => {
+  const nonce = btoa(crypto.randomUUID());
+  const policy = pageContentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
+  const headers = new Headers(request.headers);
+  headers.set("x-nonce", nonce);
+  headers.set("content-security-policy", policy);
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set("content-security-policy", policy);
+  return response;
+};
+
 export const middleware = async (request: NextRequest) => {
   const { pathname } = request.nextUrl;
   const routedPathname = decodePathname(pathname);
@@ -50,7 +67,7 @@ export const middleware = async (request: NextRequest) => {
   const isPortal = pathname.startsWith("/portal");
 
   if (!isDashboard && !isPortal) {
-    return NextResponse.next();
+    return renderPage(request);
   }
 
   const token = await readAuthSessionToken(request, process.env.AUTH_SECRET);
@@ -71,7 +88,7 @@ export const middleware = async (request: NextRequest) => {
       }
       return NextResponse.redirect(url);
     }
-    return NextResponse.next();
+    return renderPage(request);
   }
 
   const access = resolvePortalAccess(session, findSeedClientIdForUser);
@@ -83,9 +100,10 @@ export const middleware = async (request: NextRequest) => {
     return NextResponse.redirect(url);
   }
 
-  return NextResponse.next();
+  return renderPage(request);
 };
 
+// Every page and API route. The files Next.js serves itself get their policy from next.config.ts.
 export const config = {
-  matcher: ["/dashboard/:path*", "/portal/:path*", "/api/:path*"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };
