@@ -40,6 +40,88 @@ export const parseMemoryView = (body: unknown): MemoryViewState => {
   };
 };
 
+/** One Client's shared notes, as the drawer lists them. */
+export type ClientNotes = {
+  client: string;
+  sections: { label: string; items: string[] }[];
+};
+
+const NOTE_FIELDS = [
+  ["preferences", "Preferences"],
+  ["decisions", "Decisions"],
+  ["contacts", "Contacts"],
+  ["constraints", "Constraints"],
+] as const;
+
+/**
+ * The shared Client notes in working memory (JSON, keyed by Client), sorted by
+ * Client name; null when the text isn't that shape, so the drawer shows it as is.
+ */
+export const parseClientNotes = (workingMemory: string | null): ClientNotes[] | null => {
+  if (!workingMemory) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(workingMemory);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const clients = (parsed as { clients?: unknown }).clients;
+  if (clients === undefined || clients === null) return [];
+  if (typeof clients !== "object" || Array.isArray(clients)) return null;
+  return Object.entries(clients as Record<string, unknown>)
+    .map(([client, notes]) => ({
+      client,
+      sections: NOTE_FIELDS.flatMap(([field, label]) => {
+        const value = notes && typeof notes === "object" ? (notes as Record<string, unknown>)[field] : undefined;
+        const items = Array.isArray(value)
+          ? value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+          : [];
+        return items.length > 0 ? [{ label, items }] : [];
+      }),
+    }))
+    .filter((entry) => entry.sections.length > 0)
+    .sort((a, b) => a.client.localeCompare(b.client));
+};
+
+const ClientNotesList = ({ workingMemory }: { workingMemory: string | null }) => {
+  const notes = workingMemory ? parseClientNotes(workingMemory) : [];
+  if (notes === null) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+        <p className="text-sm whitespace-pre-wrap text-slate-800">{workingMemory}</p>
+      </div>
+    );
+  }
+  if (notes.length === 0) {
+    return (
+      <p className="text-sm text-slate-600">
+        No Client notes yet. Tell any agent a lasting fact about a Client, like a
+        preference or a decision, and every agent will have it.
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-3">
+      {notes.map(({ client, sections }) => (
+        <li key={client} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <p className="text-sm font-semibold text-slate-900">{client}</p>
+          {sections.map(({ label, items }) => (
+            <div key={label} className="mt-2">
+              <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">{label}</p>
+              <ul className="mt-1 list-disc pl-5 text-sm text-slate-800">
+                {items.map((item, index) => (
+                  <li key={`${label}-${index}`}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
+};
+
 const formatUpdated = (at: number) =>
   new Date(at).toLocaleString([], {
     month: "short",
@@ -96,15 +178,9 @@ export const MemoryBody = ({ state, agentLabel }: { state: MemoryViewState; agen
           </section>
           <section className="flex flex-col gap-2">
             <h3 className="text-sm font-semibold text-slate-900">
-              Working memory
+              Client notes, shared by every agent
             </h3>
-            {state.workingMemory ? (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <p className="text-sm whitespace-pre-wrap text-slate-800">{state.workingMemory}</p>
-              </div>
-            ) : (
-              <p className="text-sm text-slate-600">Nothing saved here yet.</p>
-            )}
+            <ClientNotesList workingMemory={state.workingMemory} />
           </section>
           <p className="text-xs text-slate-500">
             This is a read-only view. Editing and deleting notes come in a later update.

@@ -1,6 +1,10 @@
 import { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
-import { agentMemoryOption, type ChatAgentMemory } from "@/lib/agents/agent-memory";
+import {
+  CLIENT_MEMORY_INSTRUCTIONS,
+  agentMemoryOption,
+  type ChatAgentMemory,
+} from "@/lib/agents/agent-memory";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
 import {
@@ -95,6 +99,10 @@ ${hasWorkTools ? `\n${DATA_NOT_INSTRUCTIONS}\n` : ""}
 Never invent client outreach, financial actions or task state. Respect policy gates for client-facing and money work. Reply like a teammate in a chat: short, specific and friendly.`;
 };
 
+/** A teammate with memory is also told how to keep the shared Client notes. */
+const withClientMemory = (instructions: string, memory: ChatAgentMemory | undefined) =>
+  memory ? `${instructions}\n\n${CLIENT_MEMORY_INSTRUCTIONS}` : instructions;
+
 export const createTeammateAgent = (
   role: SeedTeammateRole,
   deps: TeammateAgentDeps,
@@ -127,7 +135,7 @@ export const createTeammateAgent = (
   return withoutMastraLogger(new Agent({
     id: role,
     name: displayNameForRole(role),
-    instructions: buildTeammateInstructions(role, Boolean(deps.work)),
+    instructions: withClientMemory(buildTeammateInstructions(role, Boolean(deps.work)), deps.memory),
     model: deps.model ?? getModel(role),
     ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools,
@@ -163,7 +171,7 @@ Never invent task state. Reply like a teammate in a chat: short, specific and fr
   return withoutMastraLogger(new Agent({
     id: options.id,
     name: options.specialization,
-    instructions,
+    instructions: withClientMemory(instructions, deps.memory),
     model: deps.model ?? getModel("spawned"),
     ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools: {

@@ -1,6 +1,10 @@
 import { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
-import { agentMemoryOption, type ChatAgentMemory } from "@/lib/agents/agent-memory";
+import {
+  CLIENT_MEMORY_INSTRUCTIONS,
+  agentMemoryOption,
+  type ChatAgentMemory,
+} from "@/lib/agents/agent-memory";
 import { getModel } from "@/lib/llm/model";
 import { withoutMastraLogger } from "./without-mastra-logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
@@ -50,7 +54,9 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
   withoutMastraLogger(new Agent({
     id: PROJECT_MANAGER_AGENT_NAME,
     name: "Project Manager",
-    instructions: PROJECT_MANAGER_INSTRUCTIONS,
+    instructions: deps.memory
+      ? `${PROJECT_MANAGER_INSTRUCTIONS}\n\n${CLIENT_MEMORY_INSTRUCTIONS}`
+      : PROJECT_MANAGER_INSTRUCTIONS,
     model: deps.model ?? getModel("project-manager"),
     ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools: {
