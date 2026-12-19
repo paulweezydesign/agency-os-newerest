@@ -388,7 +388,6 @@ export const STATES = [
       // The app creates the seed Client when the client first opens the portal.
       await world.session("client");
       const project = world.data.portalProject = await createProject(world, world.seed.clientId, "Portal example project");
-      await world.post(`/api/projects/${project.id}/artifacts`, { kind: "brief", title: "Project brief", body: "What we agreed to build, in two lines.\nSecond line." });
       await createReview(world, project.id, "Landing page design");
       await createReview(world, project.id, "Checkout flow design");
       world.data.staleReview = await createReview(world, project.id, "Logo design");
@@ -463,6 +462,7 @@ export const STATES = [
 /** What a local run cannot reach, and why. It goes into the report as it is. */
 export const NOT_COVERED = [
   "A paid, processing, failed or expired Deposit request on the Project page and the client portal: a Deposit request is only stored when a Deposit gate is approved with Stripe connected.",
+  "A SOW under Delivery artifacts in the client portal: the portal shows a SOW only once its send was approved and Resend accepted the email, so it needs Resend connected.",
   "A connected service on the connections page and its Test connection button: a service counts as connected only with its keys set, and then the app would call the provider.",
   "An approval that succeeds or fails at the provider (the Resend or Stripe outcome on the approval queue): needs real credentials.",
   "A real agent reply, a reply while it streams and AI draft suggestions in the operator pilot: they call a model. The canned, empty and cut-off reply states are made by the check in the browser.",

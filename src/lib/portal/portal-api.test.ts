@@ -6,6 +6,7 @@ import { createInMemoryClientRepository } from "@/lib/clients/client-repository"
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifact-repository";
 import { createArtifactService } from "@/lib/project-artifacts/artifact-service";
+import type { SentSowReader } from "@/lib/project-artifacts/sent-sows";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
@@ -31,12 +32,19 @@ const createStores = () => {
       },
     },
   );
+  // `${tenantId}:${artifactId}` of each SOW whose send reached the Client.
+  const sent = new Set<string>();
+  const sentSows: SentSowReader = {
+    listSent: async (tenantId, artifactIds) =>
+      artifactIds.filter((id) => sent.has(`${tenantId}:${id}`)),
+  };
 
-  return { clients, projects, artifacts };
+  return { clients, projects, artifacts, sentSows, sent };
 };
 
 const setup = async () => {
-  const { clients, projects, artifacts } = createStores();
+  const stores = createStores();
+  const { clients, projects, artifacts } = stores;
 
   await clients.create({
     tenantId: "tenant-default",
@@ -62,7 +70,7 @@ const setup = async () => {
     actorName: "operator",
   });
 
-  return { clients, projects, artifacts, project };
+  return { ...stores, project };
 };
 
 describe("portal-api", () => {
@@ -106,8 +114,17 @@ describe("portal-api", () => {
     expect(result.status).toBe(403);
   });
 
-  it("returns project status and artifacts for the owning client", async () => {
-    const { clients, projects, artifacts, project } = await setup();
+  it("returns the owning client's project with only the SOWs whose send reached them", async () => {
+    const { clients, projects, artifacts, sentSows, sent, project } = await setup();
+    const write = {
+      tenantId: "tenant-default",
+      projectId: project.id,
+      correlationId: "c2",
+      actorName: "operator",
+    };
+    await artifacts.generateSOW({ ...write, title: "Draft SOW", body: "Not sent yet" });
+    const sentSow = await artifacts.generateSOW({ ...write, title: "SOW", body: "Sent" });
+    sent.add(`tenant-default:${sentSow.id}`);
 
     const result = await handleGetPortalProject({
       session: {
@@ -120,19 +137,49 @@ describe("portal-api", () => {
       clients,
       projects,
       artifacts,
+      sentSows,
       projectId: project.id,
     });
 
     expect(result.status).toBe(200);
     if (result.status === 200) {
       expect(result.body.project.id).toBe(project.id);
-      expect(result.body.artifacts).toHaveLength(1);
-      expect(result.body.artifacts[0]?.kind).toBe("brief");
+      expect(result.body.artifacts).toEqual([sentSow]);
     }
   });
 
+  it("counts only the SOW sends recorded in the Client's own tenant", async () => {
+    const { clients, projects, artifacts, sentSows, sent } = createStores();
+    const tenantId = "tenant-other";
+    await clients.create({ tenantId, id: SEED_CLIENT_ID, name: "Acme Co" });
+    const project = await projects.create({
+      tenantId,
+      clientId: SEED_CLIENT_ID,
+      name: "Portal Project",
+      budget: 1000,
+      timelineStart: "2026-01-01",
+      timelineEnd: "2026-02-01",
+    });
+    const write = { tenantId, projectId: project.id, correlationId: "c3", actorName: "operator" };
+    const unsent = await artifacts.generateSOW({ ...write, title: "Draft SOW", body: "Not sent yet" });
+    const sentSow = await artifacts.generateSOW({ ...write, title: "SOW", body: "Sent" });
+    sent.add(`${tenantId}:${sentSow.id}`);
+    sent.add(`tenant-default:${unsent.id}`);
+
+    const result = await handleGetPortalProject({
+      session: { user: { id: "user-client", role: "client", tenantId } },
+      clients,
+      projects,
+      artifacts,
+      sentSows,
+      projectId: project.id,
+    });
+
+    expect(result).toMatchObject({ status: 200, body: { artifacts: [sentSow] } });
+  });
+
   it("hides other clients' projects", async () => {
-    const { clients, projects, artifacts } = await setup();
+    const { clients, projects, artifacts, sentSows } = await setup();
     const other = await clients.create({
       tenantId: "tenant-default",
       name: "Other",
@@ -157,6 +204,7 @@ describe("portal-api", () => {
       clients,
       projects,
       artifacts,
+      sentSows,
       projectId: otherProject.id,
     });
 

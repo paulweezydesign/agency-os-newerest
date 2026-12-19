@@ -7,6 +7,7 @@ import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import type { ClientService } from "@/lib/clients/client-service";
 import type { ProjectArtifact } from "@/lib/project-artifacts/schemas";
 import type { ArtifactService } from "@/lib/project-artifacts/artifact-service";
+import type { SentSowReader } from "@/lib/project-artifacts/sent-sows";
 import type { Project } from "@/lib/projects/schemas";
 import type { ProjectService } from "@/lib/projects/project-service";
 import { ensureSeedPortalClient } from "./ensure-seed-client";
@@ -65,6 +66,7 @@ export const handleGetPortalProject = async (input: {
   clients: ClientService;
   projects: ProjectService;
   artifacts: Pick<ArtifactService, "listByProject">;
+  sentSows: SentSowReader;
   projectId: string;
 }): Promise<
   ApiResult<{ project: Project; artifacts: ProjectArtifact[] }>
@@ -92,6 +94,20 @@ export const handleGetPortalProject = async (input: {
     access.context.tenantId,
     project.id,
   );
+  // Only a SOW whose send reached the Client. A brief, an MVP scaffold or a
+  // SOW not yet sent stays the agency's.
+  const sent = new Set(
+    await input.sentSows.listSent(
+      access.context.tenantId,
+      artifacts.map((artifact) => artifact.id),
+    ),
+  );
 
-  return { status: 200, body: { project, artifacts } };
+  return {
+    status: 200,
+    body: {
+      project,
+      artifacts: artifacts.filter((artifact) => sent.has(artifact.id)),
+    },
+  };
 };
