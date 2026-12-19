@@ -98,6 +98,22 @@ describe("what the panel shows once the stored conversation loads", () => {
     const withQuestion = [...stored, msg("s3", "user", "Draft the brief", 300)];
     expect(mergeStoredHistory({ stored: withQuestion, local, clearedAt: 0 })).toEqual(withQuestion);
   });
+
+  it("shows the stored answer, not the cut-off one, when the server saved the reply", () => {
+    const answered = [...stored, msg("s3", "user", "Draft the brief", 300), msg("s4", "assistant", "Here is the brief.", 310)];
+    const local = [
+      msg("l1", "user", "The client hates purple.", 101),
+      msg("l2", "assistant", "Noted.", 199),
+      msg("l3", "user", "Draft the brief", 400),
+      msg("l4", "assistant", "Here is", 401, "incomplete"),
+    ];
+    expect(mergeStoredHistory({ stored: answered, local, clearedAt: 0 })).toEqual(answered);
+  });
+
+  it("drops a cut-off reply that has no question of its own", () => {
+    const local = [msg("l4", "assistant", "Here is", 401, "incomplete")];
+    expect(mergeStoredHistory({ stored, local, clearedAt: 0 })).toEqual(stored);
+  });
 });
 
 describe("New chat's marker", () => {

@@ -82,7 +82,8 @@ const unfinishedTail = (local: ChatMessage[]): ChatMessage[] => {
  * - With nothing stored to show (memory just turned on, or everything
  *   hidden), the browser's copy stays.
  * - Otherwise the stored conversation is shown, followed by the browser's
- *   unfinished last turn when the stored one doesn't already end with it.
+ *   unfinished last turn when the stored one doesn't already hold it as its
+ *   latest question.
  */
 export const mergeStoredHistory = ({
   stored,
@@ -96,11 +97,11 @@ export const mergeStoredHistory = ({
   const visible = stored.filter((entry) => (entry.createdAt ?? 0) > clearedAt);
   if (visible.length === 0) return local;
   const tail = unfinishedTail(local);
-  const lastStored = visible.at(-1);
-  const alreadyStored =
-    tail.length > 0 &&
-    lastStored?.role === "user" &&
-    tail[0].role === "user" &&
-    lastStored.content.trim() === tail[0].content.trim();
-  return tail.length === 0 || alreadyStored ? visible : [...visible, ...tail];
+  // Only a turn that starts with the operator's message can be tried again.
+  if (tail.length === 0 || tail[0].role !== "user") return visible;
+  // The server may have stored that turn, with or without its reply, even
+  // though this browser's stream was cut off: then the stored copy stands.
+  const lastStoredQuestion = visible.findLast((entry) => entry.role === "user");
+  const alreadyStored = lastStoredQuestion?.content.trim() === tail[0].content.trim();
+  return alreadyStored ? visible : [...visible, ...tail];
 };
