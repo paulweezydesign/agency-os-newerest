@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import type { AuthSession } from "@/lib/auth/session-context";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryResendClient } from "@/lib/email/resend-client.fake";
@@ -65,6 +66,10 @@ const setup = () => {
 };
 
 describe("deposit service", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("queues a policy gate without creating checkout until approve", async () => {
     const { clients, projects, deposits, stripe, policyGates, depositRequests } = setup();
     const client = await clients.create({ tenantId: "t1", name: "Acme" });
@@ -168,7 +173,74 @@ describe("deposit service", () => {
     expect(result).toEqual({ status: 201, body: pending[0] });
     expect(logged.mock.calls.flat().join(" ")).toBe(
       `[policy-gates] gate ${pending[0]!.id} is recorded, but the policyGates.request entry failed: MongoNetworkError`);
-    logged.mockRestore();
+  });
+
+  describe("with a request key from the caller", () => {
+    const operator = {
+      user: { id: "operator", role: "agent-operator", tenantId: "t1" },
+    } satisfies AuthSession;
+
+    const keyedWorld = async () => {
+      const world = setup();
+      const client = await world.clients.create({ tenantId: "t1", name: "Acme" });
+      const project = await world.projects.create({
+        tenantId: "t1",
+        clientId: client.id,
+        name: "P",
+        budget: 5000,
+        timelineStart: "2026-01-01",
+        timelineEnd: "2026-06-01",
+      });
+      const start = (body: unknown) =>
+        handleStartDeposit({ session: operator, deposits: world.deposits, projectId: project.id, body });
+      return { ...world, start };
+    };
+
+    it("answers a retried request with the gate its first try stored, and logs the request once", async () => {
+      const { start, policyGates, actionLogs } = await keyedWorld();
+
+      const first = await start({ amount: 500, requestKey: "form-key-0001" });
+      const retry = await start({ amount: 500, requestKey: "form-key-0001" });
+
+      expect(first.status).toBe(201);
+      expect(retry).toEqual(first);
+      expect(await policyGates.listPending("t1")).toEqual([first.body]);
+      const { entries } = await actionLogs.listPage({ tenantId: "t1", limit: 10 });
+      expect(entries.map((entry) => entry.toolName)).toEqual(["policyGates.request"]);
+    });
+
+    it("answers 409 and requests nothing new when the key comes back with another amount", async () => {
+      const { start, policyGates } = await keyedWorld();
+      await start({ amount: 500, requestKey: "form-key-0001" });
+
+      const changed = await start({ amount: 600, requestKey: "form-key-0001" });
+
+      expect(changed).toEqual({ status: 409, body: { error:
+        "An earlier try of this request already asked for a different amount, so nothing new was requested. Check the approval queue, then reload the page to request another Deposit." } });
+      expect((await policyGates.listPending("t1")).map((gate) => gate.payload.amount)).toEqual([500]);
+    });
+
+    it("stores a gate of its own for another tenant's operator who sends the same key", async () => {
+      const { start, clients, projects, deposits, policyGates } = await keyedWorld();
+      const first = await start({ amount: 500, requestKey: "form-key-0001" });
+      const client = await clients.create({ tenantId: "t2", name: "Globex" });
+      const project = await projects.create({ tenantId: "t2", clientId: client.id, name: "Q", budget: 5000,
+        timelineStart: "2026-01-01", timelineEnd: "2026-06-01" });
+
+      const other = await handleStartDeposit({ session: { user: { ...operator.user, tenantId: "t2" } },
+        deposits, projectId: project.id, body: { amount: 500, requestKey: "form-key-0001" } });
+
+      expect(other).toMatchObject({ status: 201, body: { tenantId: "t2", projectId: project.id } });
+      expect(await policyGates.listPending("t2")).toEqual([other.body]);
+      expect(await policyGates.listPending("t1")).toEqual([first.body]);
+    });
+
+    it.each(["", "  short  ", "k".repeat(101), 12345678])("refuses the request key %j and stores no gate", async (requestKey) => {
+      const { start, policyGates } = await keyedWorld();
+
+      expect(await start({ amount: 500, requestKey })).toEqual({ status: 400, body: { error: "Invalid request" } });
+      expect(await policyGates.list("t1")).toEqual([]);
+    });
   });
 
   it("accepts the largest Deposit Stripe can charge, and nothing above it", () => {

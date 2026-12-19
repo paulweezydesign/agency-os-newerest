@@ -21,6 +21,8 @@ export type DepositService = {
     amount: number;
     requestedBy: string;
     correlationId: string;
+    /** The caller's key for this request: a repeat with it answers the gate the first stored. */
+    requestKey?: string;
   }) => Promise<PolicyGate>;
 };
 
@@ -34,6 +36,7 @@ export const createDepositService = (deps: {
     amount,
     requestedBy,
     correlationId,
+    requestKey,
   }) => {
     depositAmountSchema.parse(amount);
 
@@ -48,6 +51,7 @@ export const createDepositService = (deps: {
       projectId,
       requestedBy,
       correlationId,
+      requestKey,
       payload: {
         kind: "deposit",
         amount,

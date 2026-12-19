@@ -6,12 +6,35 @@ import { keepValuesOnError, keptValue, type WithKeptValues } from "@/lib/forms/k
 
 const initialState: WithKeptValues<DepositActionState> = {};
 
+type DepositAction = (prev: DepositActionState, formData: FormData) => Promise<DepositActionState>;
+
+const newRequestKey = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/**
+ * Sends the form's request key with each submit. It stays the same until a
+ * Deposit is requested, so a submit retried after a failure, such as an
+ * answer lost on the way back, gets the gate an earlier try stored instead
+ * of storing a second one.
+ */
+export const withRequestKey = (action: DepositAction, key: { current: string | null }): DepositAction =>
+  async (prev, formData) => {
+    key.current ??= newRequestKey();
+    formData.set("requestKey", key.current);
+    const next = await action(prev, formData);
+    if (next.success) key.current = null;
+    return next;
+  };
+
 type RequestDepositFormProps = {
   projectId: string;
 };
 
 export const RequestDepositForm = ({ projectId }: RequestDepositFormProps) => {
-  const action = keepValuesOnError(requestDepositAction.bind(null, projectId));
+  const requestKey = useRef<string | null>(null);
+  const action = keepValuesOnError(withRequestKey(requestDepositAction.bind(null, projectId), requestKey));
   const [state, formAction, pending] = useActionState(action, initialState);
   const messageId = useId();
   const amountRef = useRef<HTMLInputElement>(null);

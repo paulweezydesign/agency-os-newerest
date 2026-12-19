@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { IntegrationError } from "@/lib/integrations/errors";
 import { notConfiguredError } from "@/lib/integrations/registry";
@@ -32,6 +32,10 @@ const refusingErrorEntries = () => {
 };
 
 describe("createPolicyGateService", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each([
     { payload: { to: "different@example.test" } },
     { dryRun: true },
@@ -50,6 +54,29 @@ describe("createPolicyGateService", () => {
     await expect(service.request({ ...input, ...change })).rejects.toThrow("different input");
     expect(notifier.notifyPolicyGate).not.toHaveBeenCalled();
     expect(await service.list("tenant-a")).toHaveLength(1);
+  });
+
+  it.each([
+    { when: "after it", send: async (request: (correlationId: string) => Promise<unknown>) =>
+      [await request("first"), await request("retry")] },
+    { when: "beside it", send: (request: (correlationId: string) => Promise<unknown>) =>
+      Promise.all([request("first"), request("retry")]) },
+  ])("answers a repeat of a keyed request sent $when with the stored gate, and writes its entry and notice once", async ({ send }) => {
+    const notifier = { notifyPolicyGate: vi.fn(async () => {}) };
+    const repository = createInMemoryPolicyGateRepository();
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const service = createPolicyGateService(repository, actionLogs, vi.fn(), notifier);
+    const request = (correlationId: string) => service.request({ tenantId: "tenant-a",
+      actionType: "invoice_or_deposit", payload: { kind: "deposit", amount: 500 }, projectId: "project-1",
+      requestedBy: "operator", correlationId, requestKey: "form-key-1" });
+
+    const [first, retry] = await send(request);
+
+    expect(retry).toEqual(first);
+    expect(await repository.listByTenant("tenant-a")).toEqual([first]);
+    const { entries } = await actionLogs.listPage({ tenantId: "tenant-a", limit: 10 });
+    expect(entries.map((entry) => entry.toolName)).toEqual(["policyGates.request"]);
+    expect(notifier.notifyPolicyGate).toHaveBeenCalledTimes(1);
   });
 
   it("records one durable dry-run receipt without invoking effects or notifications", async () => {
@@ -114,7 +141,6 @@ describe("createPolicyGateService", () => {
     expect(logged.mock.calls.flat().join(" ")).toBe(
       `[policy-gates] gate ${gate.id} is recorded, but the policyGates.approve error entry failed: MongoNetworkError`);
     expect((await service.recover(decision)).effectRan).toBe(true);
-    logged.mockRestore();
   });
 
   it("keeps a receipt when completion succeeds but its response is lost", async () => {
@@ -416,7 +442,6 @@ describe("createPolicyGateService", () => {
       expect(logged).toHaveBeenCalledTimes(2);
       expect(logged.mock.calls.flat().join(" ")).not.toMatch(/Write failed|Slack unavailable/);
       expect(runEffect).toHaveBeenCalledTimes(1);
-      logged.mockRestore();
     });
 
     it("answers the stored gate when its request entry cannot be written", async () => {
@@ -431,7 +456,6 @@ describe("createPolicyGateService", () => {
       expect(notifier.notifyPolicyGate).toHaveBeenCalledWith(expect.objectContaining({ event: "requested", gate }));
       expect(logged.mock.calls.flat().join(" ")).toBe(
         `[policy-gates] gate ${gate.id} is recorded, but the policyGates.request entry failed: MongoNetworkError`);
-      logged.mockRestore();
     });
 
     it("answers the denied gate when its log entry cannot be written", async () => {
@@ -447,7 +471,6 @@ describe("createPolicyGateService", () => {
       expect(notifier.notifyPolicyGate).toHaveBeenLastCalledWith(expect.objectContaining({ event: "denied" }));
       expect(logged.mock.calls.flat().join(" ")).toBe(
         `[policy-gates] gate ${gate.id} is recorded, but the policyGates.deny entry failed: MongoNetworkError`);
-      logged.mockRestore();
     });
   });
 

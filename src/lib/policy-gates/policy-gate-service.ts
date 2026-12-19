@@ -362,7 +362,7 @@ export const createPolicyGateService = (
       : await resolveRequest({ tenantId, actionType: parsed.actionType,
         payload: parsed.payload, projectId: parsed.projectId });
 
-    const gate = await repository.create({
+    const { gate, created } = await repository.createOnce({
       tenantId,
       actionType: parsed.actionType,
       payload: stored,
@@ -372,13 +372,15 @@ export const createPolicyGateService = (
       dryRun: parsed.dryRun,
       requestKey: parsed.requestKey,
     });
-    if (parsed.requestKey && (gate.actionType !== parsed.actionType ||
+    if (!created && (gate.actionType !== parsed.actionType ||
       Boolean(gate.dryRun) !== Boolean(parsed.dryRun) ||
       gate.projectId !== parsed.projectId || !isDeepStrictEqual(gate.payload, stored))) {
       throw new PolicyGateRequestConflictError();
     }
 
     assertSupportedGate(gate);
+    // Only the request that stored the gate writes its entry and sends its notice.
+    if (!created) return gate;
     await afterRecorded(gate.id, "the policyGates.request entry", () => actionLogs.append({
       tenantId,
       agentName: requestedBy,
