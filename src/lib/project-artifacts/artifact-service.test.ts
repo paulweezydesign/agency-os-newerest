@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -197,8 +197,12 @@ describe("sendSowToClient through the real policy gate service", () => {
       body: "Scope and price", correlationId: "corr-sow", actorName: "agent-operator" });
     const send = () => handleSendSow({ session: operator, service, projectId: project.id,
       body: { artifactId: sow.id } });
-    return { gates, send };
+    return { gates, actionLogs, send };
   };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it("stores the recipient, subject and body in the gate", async () => {
     const { gates, send } = await world("owner@acme.test");
@@ -216,5 +220,29 @@ describe("sendSowToClient through the real policy gate service", () => {
 
     expect(await send()).toEqual({ status: 400, body: { error: "The Project's Client has no contact email." } });
     expect(await gates.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it("answers 200 with the stored gate when its sendSowToClient entry cannot be written", async () => {
+    const { gates, actionLogs, send } = await world("owner@acme.test");
+    const append = actionLogs.append.bind(actionLogs);
+    // Only the send's success entry fails, and only after a round trip, as a
+    // driver's write does, so the send has to wait for it before answering.
+    vi.spyOn(actionLogs, "append").mockImplementation(async (entry) => {
+      if (entry.toolName !== "sendSowToClient" || entry.status !== "success") return append(entry);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await send();
+
+    // A 200 leaves the operator nothing to retry, so the Project keeps one gate.
+    const stored = await gates.listByTenant(TENANT);
+    expect(stored).toEqual([expect.objectContaining({ actionType: "sow_send", status: "pending" })]);
+    expect(result).toEqual({ status: 200, body: { gateId: stored[0]!.id, status: "pending" } });
+    expect((await actionLogs.listByCorrelationId(TENANT, stored[0]!.correlationId)).map((entry) => entry.toolName))
+      .toEqual(["policyGates.request"]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${stored[0]!.id} is recorded, but the sendSowToClient entry failed: MongoNetworkError`);
   });
 });
