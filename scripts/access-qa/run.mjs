@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { createWriteStream, promises as fs } from "node:fs";
+import { createWriteStream } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { addSeedUser } from "./fixture.mjs";
 
 const [root, mongod] = process.argv.slice(2);
 assert.match(path.basename(root), /^agencyos-access-qa\.[A-Za-z0-9]+$/);
@@ -34,16 +35,12 @@ const stop = async () => {
     if (p.exitCode === null && p.signalCode === null) try { process.kill(-p.pid, "SIGKILL"); } catch {}
   }
 };
-let cleanup;
+let cleanup, restoreSeedFiles;
 async function run() {
-  const fixtureFile = path.join(app, "src/lib/auth/seed-users.ts");
-  const original = await fs.readFile(fixtureFile, "utf8");
-  const marker = "  {\n    id: \"user-client\",";
-  assert.equal(original.split(marker).length, 2, "Seed structure changed; stop without starting");
   const secondary = { id:"qa-other-operator", email:"qa-other-operator@example.test",
     password:randomBytes(32).toString("hex"), role:"agent-operator",
     tenantId:"qa-tenant-b", name:"Fictional other-tenant operator" };
-  await fs.writeFile(fixtureFile, original.replace(marker, `  ${JSON.stringify(secondary)},\n${marker}`));
+  restoreSeedFiles = await addSeedUser(app, secondary);
   const mongoPort = await port(), appPort = await port();
   const base = `http://127.0.0.1:${appPort}`;
   const database = "agencyos_access_test_" + randomBytes(6).toString("hex");
@@ -126,4 +123,4 @@ async function run() {
   console.log("PASS: real Auth.js sessions; anonymous 401, signed-in client 403, another tenant's read/start/resume/decision 404; owner 200; denied attempts added no run, gate or other-tenant audit; fixture gate stayed pending with zero effects.");
 }
 try { await run(); }
-finally { await cleanup?.().catch(()=>{}); await stop(); }
+finally { await cleanup?.().catch(()=>{}); await stop(); await restoreSeedFiles?.(); }
