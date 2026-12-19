@@ -206,6 +206,7 @@ describe("Linear HTTP client createIssue", () => {
       description: "Scope",
       status: "unstarted",
       assignee: "alice@agency.test",
+      assigneeId: ALICE_ID,
       matchedAssigneeId: ALICE_ID,
     });
   });
@@ -443,6 +444,7 @@ describe("Linear HTTP client updateIssue", () => {
       description: "Scope",
       status: "started",
       assignee: "alice@agency.test",
+      assigneeId: ALICE_ID,
     });
 
     expect(scripted.requests.map((request) => operationOf(request.json))).toEqual([
@@ -612,6 +614,7 @@ describe("Linear HTTP client updateIssue", () => {
       description: "Scope",
       status: null,
       assignee: "alice@agency.test",
+      assigneeId: ALICE_ID,
     });
     expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "IssueUpdate"]);
     expect(
@@ -750,6 +753,20 @@ describe("Linear HTTP client assignee match", () => {
     });
     expect(scripted.requests.map((request) => operationOf(request.json))).toEqual(["Issue", "UsersByName"]);
   });
+
+  it.each([
+    ["the user it holds, though another name was asked for", bob, BOB_ID],
+    ["no one, for an issue assigned to no one", null, null],
+  ])("answers the Linear user the issue is assigned to in Linear's answer: %s", async (_label, holder, assigneeId) => {
+    const { linear } = setup([read(), { json: usersBody(alice) }, { json: updated({ assignee: holder }) }]);
+    const leftAlone = setup([read({ assignee: holder }), { json: updated({ title: "New", assignee: holder }) }]);
+
+    await expect(linear.updateIssue(ISSUE_ID, { assignee: "alice" })).resolves.toMatchObject({
+      assigneeId,
+      matchedAssigneeId: ALICE_ID,
+    });
+    await expect(leftAlone.linear.updateIssue(ISSUE_ID, { title: "New" })).resolves.toMatchObject({ assigneeId });
+  });
 });
 
 describe("Linear HTTP client: the issue's version", () => {
@@ -790,6 +807,7 @@ describe("Linear HTTP client: the issue's version", () => {
       description: "Scope",
       status: "unstarted",
       assignee: "alice@agency.test",
+      assigneeId: ALICE_ID,
       updatedAt: new Date(VERSION),
     });
   });

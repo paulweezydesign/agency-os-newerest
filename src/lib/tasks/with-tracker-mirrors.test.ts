@@ -219,10 +219,10 @@ describe("withTrackerMirrors", () => {
 
     expect(stall.received.map((input) => input.status)).toEqual(["started", "completed"]);
     expect(linear.issues.get(issueId)).toMatchObject({ status: "completed" });
-    // Linear reports both changes, in the order it made them.
-    for (const [from, to] of [
-      [LINEAR_STATES.todo, LINEAR_STATES.inProgress],
-      [LINEAR_STATES.inProgress, LINEAR_STATES.done],
+    // Linear reports both changes, in the order it made them, each at the issue's version after it.
+    for (const [from, to, at] of [
+      [LINEAR_STATES.todo, LINEAR_STATES.inProgress, "2026-12-10T11:59:58.000Z"],
+      [LINEAR_STATES.inProgress, LINEAR_STATES.done, "2026-12-10T11:59:59.000Z"],
     ] as const) {
       await applyLinearIssueUpdate({
         event: linearIssueUpdateEventSchema.parse(
@@ -233,6 +233,7 @@ describe("withTrackerMirrors", () => {
             state: to,
             assignee: null,
             updatedFrom: { stateId: from.id },
+            createdAt: at,
           }),
         ),
         task: (await taskRepo.getByTenantAndId("tenant-a", created.id))!,

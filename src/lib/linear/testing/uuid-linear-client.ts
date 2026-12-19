@@ -17,7 +17,9 @@ import {
  * `versionAt`, every create and update stamps the issue with the next
  * version as its `updatedAt` and answers it, as Linear's mutations do. With
  * `assignsOnlyMatchedUsers`, like the adapter, a name no single user matches
- * leaves the issue's assignee as it is.
+ * leaves the issue's assignee as it is. Like the adapter, every answer names
+ * the user the issue is assigned to (`assigneeId`): the one user the stored
+ * name finds, or null.
  */
 export const createUuidLinearClient = (
   users: Record<string, string[]> = {},
@@ -36,8 +38,11 @@ export const createUuidLinearClient = (
     );
     return found.length === 1 ? found[0]![0] : null;
   };
-  const withMatch = (issue: LinearIssue, requested: string | null | undefined): LinearIssue =>
-    typeof requested === "string" ? { ...issue, matchedAssigneeId: match(requested) } : issue;
+  const withMatch = (issue: LinearIssue, requested: string | null | undefined): LinearIssue => ({
+    ...issue,
+    assigneeId: issue.assignee === null ? null : match(issue.assignee),
+    ...(typeof requested === "string" ? { matchedAssigneeId: match(requested) } : {}),
+  });
   const stamped = (issue: LinearIssue): LinearIssue =>
     versionAt === undefined ? issue : { ...issue, updatedAt: versionAt() };
   const assigning = <T extends { assignee?: string | null }>(input: T, current: LinearIssue | undefined): T =>

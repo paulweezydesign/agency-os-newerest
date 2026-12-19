@@ -949,12 +949,18 @@ const BOB_ID = "b2b2b2b2-0000-4000-8000-000000000002";
 const operationOf = (request: { json: unknown }): string | undefined =>
   /^(?:query|mutation) (\w+)/.exec((request.json as { query?: string } | undefined)?.query ?? "")?.[1];
 
-/** A Task linked to an issue the Linear double holds; Alice is found as "jdoe", Bob by his email. */
+/**
+ * A Task linked to an issue the Linear double holds and stamps with versions;
+ * Alice is found as "jdoe", Bob by his email.
+ */
 const matchingSetup = async (assignee: string | null) => {
-  const linear = createUuidLinearClient({
-    [alice.id]: ["jdoe", alice.email],
-    [BOB_ID]: ["bob@agency.test"],
-  });
+  const linear = createUuidLinearClient(
+    {
+      [alice.id]: ["jdoe", alice.email],
+      [BOB_ID]: ["bob@agency.test"],
+    },
+    { versionAt: versions() },
+  );
   const issue = await linear.client.createIssue({
     title: "Draft homepage",
     description: "Scope",
@@ -1019,7 +1025,7 @@ describe("syncTaskToLinear saves which Linear user the assignee matched", () => 
     expect((await syncLogs.listByTenant("tenant-a")).map((log) => log.outcome)).toEqual(["conflict"]);
   });
 
-  it("replaces it on the next push, and forgets it when the Task has no assignee", async () => {
+  it("replaces it on the next push, and saves no one when the Task has no assignee", async () => {
     const { sync, save, saved, linear } = await matchingSetup("jdoe");
 
     await sync(await save({ status: "in_progress" }));
@@ -1030,7 +1036,7 @@ describe("syncTaskToLinear saves which Linear user the assignee matched", () => 
 
     expect(first).toEqual({ name: "jdoe", userId: alice.id });
     expect(second).toEqual({ name: "bob@agency.test", userId: BOB_ID });
-    expect(await saved()).toBeNull();
+    expect(await saved()).toEqual({ name: null, userId: null });
     expect(linear.calls.map((call) => call.method)).toEqual(["updateIssue", "updateIssue", "updateIssue"]);
   });
 
@@ -1047,23 +1053,27 @@ describe("syncTaskToLinear saves which Linear user the assignee matched", () => 
     };
 
     await syncTaskToLinear({ tasks, syncLogs: createInMemorySyncLogRepository(), getLinear: () => silent })(
-      await save({ status: "done" }),
+      await save({ assignee: "bob@agency.test" }),
     );
 
     expect(await saved()).toBeNull();
   });
 
-  it("keeps the saved match when Linear fails the update", async () => {
+  it.each([
+    ["refused an update that sent the assignee", "not_performed" as const, { assignee: "bob@agency.test" }, true],
+    ["may have carried out an update that left the assignee out", "unknown" as const, { status: "done" as const }, true],
+    ["may have carried out an update that sent the assignee", "unknown" as const, { assignee: "bob@agency.test" }, false],
+  ])("when Linear %s, keeps the saved match only while Linear surely still holds it", async (_label, outcome, patch, kept) => {
     const { linear, sync, save, saved, logs } = await matchingSetup("jdoe");
     await sync(await save({ status: "in_progress" }));
     linear.client.updateIssue = async () => {
-      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome: "unknown" });
+      throw new LinearClientError("Linear request failed (503)", { status: 503, outcome });
     };
 
-    const result = await sync(await save({ assignee: "bob@agency.test" }));
+    const result = await sync(await save(patch));
 
     expect(result.status).toBe("failed");
-    expect(await saved()).toEqual({ name: "jdoe", userId: alice.id });
+    expect(await saved()).toEqual(kept ? { name: "jdoe", userId: alice.id } : null);
     expect((await logs()).map((log) => log.outcome)).toEqual(["error", "success"]);
   });
 
@@ -1238,6 +1248,7 @@ describe("syncTaskToLinear keeps a state AgencyOS has no equivalent for", () => 
     held.release();
     await first;
 
+    // Linear's answers carry no version here, so nothing tells that Linear still holds no one: the assignee is sent.
     expect(held.received).toEqual([
       { title: "Draft homepage", description: "Scope", status: "completed", assignee: null },
       { title: "Ship homepage", description: "Scope", assignee: null },
@@ -1332,6 +1343,13 @@ const versions = () => {
 const keptVersion = async (tasks: TaskRepository, task: Task) =>
   (await tasks.getLinearReportState(task.tenantId, task.id, new Date()))?.seenAt;
 
+/** The version kept for each field. */
+const keptFieldVersions = async (tasks: TaskRepository, task: Task) =>
+  (await tasks.getLinearReportState(task.tenantId, task.id, new Date()))?.fieldSeenAt;
+
+/** What a push keeps whose answer showed the issue holding the Task's assignee and status. */
+const everyVersion = (version: Date | undefined) => ({ issue: version, status: version, assignee: version });
+
 /** A Task linked to an issue the Linear double holds and stamps with versions, pushed once. */
 const versionedSetup = async () => {
   const linear = createUuidLinearClient({}, { versionAt: versions() });
@@ -1353,7 +1371,15 @@ describe("syncTaskToLinear keeps Linear's version of the issue", () => {
     const result = await sync(await save({ status: "in_progress" }));
 
     expect(result.status).toBe("synced");
-    expect(finish).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", expect.any(String), null, 1, versionOf());
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      "tenant-a",
+      task.id,
+      "linearIssueId",
+      expect.any(String),
+      { name: null, userId: null },
+      1,
+      everyVersion(versionOf()),
+    );
     expect(await keptVersion(tasks, task)).toEqual(versionOf());
   });
 
@@ -1366,7 +1392,16 @@ describe("syncTaskToLinear keeps Linear's version of the issue", () => {
 
     const [issue] = [...linear.issues.values()];
     expect(result).toMatchObject({ status: "synced", linearIssueId: issue!.id });
-    expect(link).toHaveBeenCalledExactlyOnceWith("tenant-a", task.id, "linearIssueId", expect.any(String), issue!.id, null, 0, issue!.updatedAt);
+    expect(link).toHaveBeenCalledExactlyOnceWith(
+      "tenant-a",
+      task.id,
+      "linearIssueId",
+      expect.any(String),
+      issue!.id,
+      { name: null, userId: null },
+      0,
+      everyVersion(issue!.updatedAt),
+    );
     expect(await keptVersion(tasks, task)).toEqual(issue!.updatedAt);
   });
 
@@ -1495,9 +1530,130 @@ describe("syncTaskToLinear keeps Linear's version of the issue", () => {
     held.release();
     await first;
 
-    const kept = finish.mock.calls.map((call) => call[6]);
+    const kept = finish.mock.calls.map((call) => call[6]?.issue);
     expect(kept).toHaveLength(2);
     expect(kept[0]!.getTime()).toBeLessThan(kept[1]!.getTime());
     expect(await keptVersion(tasks, task)).toEqual(versionOf());
+  });
+});
+
+describe("syncTaskToLinear sends the assignee only when Linear does not hold it", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A Task assigned `assignee`, linked to an issue the double stamps with versions; Alice is found as "jdoe" too. */
+  const assignedSetup = async (assignee: string | null) => {
+    const linear = createUuidLinearClient(
+      { [alice.id]: ["jdoe", alice.email], [BOB_ID]: ["bob@agency.test"] },
+      { versionAt: versions() },
+    );
+    const issue = await linear.client.createIssue({ title: "Draft homepage", description: "Scope", status: "unstarted", assignee: null });
+    const { tasks, syncLogs, task } = await setup({ assignee, linearIssueId: issue.id });
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+    const save = async (patch: Parameters<typeof tasks.updateByTenantAndId>[2]) =>
+      (await tasks.updateByTenantAndId("tenant-a", task.id, patch))!;
+    const inputs: Array<Partial<LinearOutboundIssue>> = [];
+    const update = linear.client.updateIssue;
+    linear.client.updateIssue = (id, input) => {
+      inputs.push(input);
+      return update(id, input);
+    };
+    const versionOf = () => linear.issues.get(issue.id)!.updatedAt!;
+    return { linear, tasks, syncLogs, task, issueId: issue.id, sync, save, inputs, versionOf };
+  };
+
+  it.each([
+    ["assigned to someone", "jdoe", "bob@agency.test", { name: "jdoe", userId: alice.id }],
+    ["assigned to no one", null, "bob@agency.test", { name: null, userId: null }],
+  ])(
+    "leaves out the assignee Linear took from the last push of a Task %s, so a change made in Linear meanwhile stays, and keeps the saved match and the status's version only",
+    async (_label, assignee, changedTo, match) => {
+      const { linear, tasks, syncLogs, task, issueId, sync, save, inputs, versionOf } = await assignedSetup(assignee);
+      await sync(await save({ status: "in_progress" }));
+      const firstPush = versionOf();
+      // Someone changes the assignee in Linear; Linear's report has not arrived.
+      linear.issues.set(issueId, { ...linear.issues.get(issueId)!, assignee: changedTo, updatedAt: new Date(firstPush.getTime() + 1) });
+
+      const result = await sync(await save({ status: "done" }));
+
+      expect(result.status).toBe("synced");
+      expect(inputs).toEqual([
+        { title: "Draft homepage", description: "Scope", status: "started", assignee },
+        { title: "Draft homepage", description: "Scope", status: "completed" },
+      ]);
+      expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: changedTo });
+      expect(await tasks.getLinearAssigneeMatch("tenant-a", task.id)).toEqual(match);
+      expect(await keptFieldVersions(tasks, task)).toEqual({ status: versionOf(), assignee: firstPush });
+      expect(await keptVersion(tasks, task)).toEqual(firstPush);
+      const [entry] = await syncLogs.listByTenant("tenant-a");
+      expect(entry).toMatchObject({ outcome: "success", details: { assigneeSent: false } });
+    },
+  );
+
+  it("keeps every version when Linear still holds the assignee it took, and sends the assignee again once the Task's changes", async () => {
+    const { tasks, task, sync, save, inputs, versionOf } = await assignedSetup("jdoe");
+    await sync(await save({ status: "in_progress" }));
+
+    await sync(await save({ title: "Ship homepage" }));
+    const left = versionOf();
+    await sync(await save({ assignee: "bob@agency.test" }));
+    await sync(await save({ assignee: "jdoe" }));
+
+    expect(inputs.map((input) => input.assignee)).toEqual(["jdoe", undefined, "bob@agency.test", "jdoe"]);
+    expect(inputs[1]).not.toHaveProperty("assignee");
+    expect(await keptFieldVersions(tasks, task)).toEqual({ status: versionOf(), assignee: versionOf() });
+    expect(left.getTime()).toBeLessThan(versionOf().getTime());
+  });
+
+  it("sends the assignee again after taking over the expired claim of a push Linear carried out but whose finish was not written", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { linear, tasks, issueId, sync, save, inputs } = await assignedSetup("jdoe");
+    await sync(await save({ status: "in_progress" }));
+    // Linear assigns Bob, but the push's finish cannot be written, so its claim holds until it expires.
+    vi.spyOn(tasks, "finishTrackerPush").mockRejectedValueOnce(new Error("storage unavailable"));
+    await sync(await save({ assignee: "bob@agency.test" }));
+    vi.setSystemTime(Date.now() + TRACKER_LINK_CLAIM_TTL_MS);
+
+    await sync(await save({ assignee: "jdoe" }));
+
+    expect(inputs.map((input) => input.assignee)).toEqual(["jdoe", "bob@agency.test", "jdoe"]);
+    expect(linear.issues.get(issueId)).toMatchObject({ assignee: "jdoe" });
+  });
+
+  it("sends an assignee that no single Linear user matches with every push, as before", async () => {
+    const { sync, save, inputs } = await assignedSetup("carol@agency.test");
+
+    await sync(await save({ status: "in_progress" }));
+    await sync(await save({ status: "done" }));
+
+    expect(inputs.map((input) => input.assignee)).toEqual(["carol@agency.test", "carol@agency.test"]);
+  });
+
+  it("leaves the assignee out through the adapter without asking Linear's users query, and keeps the issue's version from the user Linear names", async () => {
+    const { tasks, syncLogs, task } = await setup({ assignee: "jdoe", linearIssueId: ISSUE_ID });
+    const aliceByDisplayName = { ...alice, displayName: "jdoe" };
+    const { scripted, linear } = scriptedLinear([
+      { json: { data: { issue: issueNode() } } },
+      { json: { data: { users: { nodes: [aliceByDisplayName] } } } },
+      { json: issueBody("issueUpdate", { assignee: aliceByDisplayName, updatedAt: "2026-12-10T11:00:00.001Z" }) },
+      { json: { data: { issue: issueNode({ assignee: aliceByDisplayName }) } } },
+      { json: issueBody("issueUpdate", { title: "Ship homepage", assignee: aliceByDisplayName, updatedAt: "2026-12-10T11:00:00.002Z" }) },
+    ]);
+    const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear });
+
+    await sync(task);
+    await sync((await tasks.updateByTenantAndId("tenant-a", task.id, { title: "Ship homepage" }))!);
+
+    expect(scripted.remaining()).toBe(0);
+    expect(scripted.requests.map(operationOf)).toEqual(["Issue", "UsersByName", "IssueUpdate", "Issue", "IssueUpdate"]);
+    expect((scripted.requests[4]?.json as { variables: { input: object } }).variables.input).toEqual({
+      title: "Ship homepage",
+      description: "Scope",
+    });
+    const second = new Date("2026-12-10T11:00:00.002Z");
+    // A push that left the assignee out wrote none: the assignee's version stays that of the push that sent it.
+    expect(await keptFieldVersions(tasks, task)).toEqual({ status: second, assignee: new Date("2026-12-10T11:00:00.001Z") });
+    expect(await keptVersion(tasks, task)).toEqual(second);
   });
 });

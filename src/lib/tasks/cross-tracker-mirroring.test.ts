@@ -627,7 +627,7 @@ describe("mirroring and a tracker's report of a change made while a push was lan
     expect(echo.body).toMatchObject({ outcome: "unchanged" });
   });
 
-  it("without versions from Linear, waits with Linear's report of Done and Bob until the push of In Progress is done, applies it, and the next push corrects Linear", async () => {
+  it("without versions in Linear's answers, waits with Linear's report of Done and Bob until the push of In Progress is done, then ignores it as older than Linear's report of that push", async () => {
     const mirror = await setup();
     const { tasks, linear, linearLogs, issueId, toLinear, fromLinear, stored } = mirror;
     const id = (await stored())!.id;
@@ -665,18 +665,18 @@ describe("mirroring and a tracker's report of a change made while a push was lan
     );
     linear.client.updateIssue = updateIssue;
 
-    // Nothing tells the report from a newer change, so it is applied, though Linear no longer holds it.
+    // The push keeps no version, but its report carries one: the Task already held it, and it keeps that
+    // version for the status and the assignee, so the earlier report of Done and Bob is left out.
     expect(echo?.body).toMatchObject({ outcome: "unchanged" });
-    expect(reported.body).toMatchObject({ outcome: "success", patch: { status: "done", assignee: "bob@agency.test" } });
-    expect(linear.issues.get(issueId)).toMatchObject({ status: "started" });
+    expect(reported.body).toMatchObject({ outcome: "ignored", patch: {} });
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "alice@agency.test" });
+    expect(await stored()).toMatchObject({ status: "in_progress", assignee: "alice@agency.test" });
 
-    // The next save of another field sends the Task's status, so Linear and the Task agree again.
     await saveInAgencyOs(mirror, { title: "Ship homepage" });
 
-    expect(await stored()).toMatchObject({ status: "done", assignee: "bob@agency.test" });
-    expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: "bob@agency.test" });
-    expect(await lastPush(linearLogs)).toMatchObject({ outcome: "success", details: { mapped: { status: "completed" } } });
-    expect(await lastPush(linearLogs)).not.toMatchObject({ details: { statusSent: false } });
+    expect(await stored()).toMatchObject({ status: "in_progress", assignee: "alice@agency.test" });
+    expect(linear.issues.get(issueId)).toMatchObject({ status: "started", assignee: "alice@agency.test", title: "Ship homepage" });
+    expect(await lastPush(linearLogs)).toMatchObject({ outcome: "success" });
   });
 
   it("does not let Linear's report of a push that carried a Monday.com change set back a save made during that push", async () => {

@@ -5,6 +5,7 @@ import {
   TRACKER_LINK_CLAIM_TTL_MS,
   type LinearAssigneeMatch,
   type LinearReport,
+  type LinearSeenAt,
   type TaskRepository,
   type TaskStatusRevision,
   type TrackerLinkField,
@@ -40,7 +41,7 @@ export const registerTaskRepositoryContract = (
     task: Task,
     field: TrackerLinkField,
     seen: TaskStatusRevision,
-    linearReport?: Omit<LinearReport, "record">,
+    linearReport?: Omit<LinearReport, "record" | "known">,
   ) => tasks.holdTrackerStatus(task.tenantId, task.id, field, task[field]!, seen, linearReport);
   const now = new Date("2026-12-10T12:00:00.000Z");
   const later = (ms: number) => new Date(now.getTime() + ms);
@@ -48,13 +49,17 @@ export const registerTaskRepositoryContract = (
   const version = new Date("2026-12-10T11:00:00.500Z");
   const older = new Date(version.getTime() - 1);
   const newer = new Date(version.getTime() + 1);
-  /** A push to Linear that Linear carried out, finished with the version its answer carried. */
-  const finishLinearPush = async (tasks: TaskRepository, task: Task, token: string, seenAt?: Date) => {
+  /** A push to Linear that Linear carried out, finished with the issue's version its answer carried. */
+  const finishLinearPush = async (tasks: TaskRepository, task: Task, token: string, seenAt?: Date | LinearSeenAt) => {
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token, now });
-    return tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, undefined, undefined, seenAt);
+    const versions = seenAt instanceof Date ? { issue: seenAt } : seenAt;
+    return tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, undefined, undefined, versions);
   };
   const linearVersion = async (tasks: TaskRepository, task: Task) =>
     (await tasks.getLinearReportState(task.tenantId, task.id, now))?.seenAt;
+  const fieldVersions = async (tasks: TaskRepository, task: Task) =>
+    (await tasks.getLinearReportState(task.tenantId, task.id, now))?.fieldSeenAt;
+  const NO_FIELD_VERSIONS = { status: null, assignee: null };
 
   it.each<TrackerLinkField>(["mondayItemId", "linearIssueId"])(
     "lets one of two pushes claim the %s push, and links it once",
@@ -830,11 +835,11 @@ export const registerTaskRepositoryContract = (
     await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a");
     const finished = await state(now);
 
-    expect(fresh).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: null, assigneeUnmatched: false });
-    expect(claimed).toEqual({ record: task.linearIssueId, pushLive: true, seenAt: null, assigneeUnmatched: false });
+    expect(fresh).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: null, fieldSeenAt: NO_FIELD_VERSIONS, assigneeUnmatched: false });
+    expect(claimed).toEqual({ record: task.linearIssueId, pushLive: true, seenAt: null, fieldSeenAt: NO_FIELD_VERSIONS, assigneeUnmatched: false });
     expect(almostLapsed).toMatchObject({ pushLive: true });
     expect(lapsed).toMatchObject({ pushLive: false });
-    expect(finished).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: null, assigneeUnmatched: false });
+    expect(finished).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: null, fieldSeenAt: NO_FIELD_VERSIONS, assigneeUnmatched: false });
   });
 
   it("saves Linear's version with the finish of a push, only forward, and keeps it through a finish without one", async () => {
@@ -863,7 +868,7 @@ export const registerTaskRepositoryContract = (
     const [replacement, another] = [`issue-${randomUUID()}`, `issue-${randomUUID()}`];
 
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now });
-    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", replacement, undefined, undefined, older);
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", replacement, undefined, undefined, { issue: older });
     const replaced = await linearVersion(tasks, task);
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "c", now });
     await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "c", another);
@@ -875,6 +880,7 @@ export const registerTaskRepositoryContract = (
       record: another,
       pushLive: false,
       seenAt: null,
+      fieldSeenAt: NO_FIELD_VERSIONS,
       assigneeUnmatched: false,
     });
   });
@@ -884,22 +890,23 @@ export const registerTaskRepositoryContract = (
     const task = await linkedTask(tasks);
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
 
-    const otherFinish = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "other", undefined, undefined, newer);
-    const otherLink = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "other", "x", undefined, undefined, newer);
+    const otherFinish = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "other", undefined, undefined, { issue: newer });
+    const otherLink = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "other", "x", undefined, undefined, { issue: newer });
     const unsaved = await linearVersion(tasks, task);
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", {
       token: "takeover",
       now: later(TRACKER_LINK_CLAIM_TTL_MS),
     });
-    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "takeover", undefined, undefined, older);
-    const staleFinish = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", undefined, undefined, newer);
-    const staleLink = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "a", "y", undefined, undefined, newer);
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "takeover", undefined, undefined, { issue: older });
+    const staleFinish = await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", undefined, undefined, { issue: newer });
+    const staleLink = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "a", "y", undefined, undefined, { issue: newer });
 
     expect([otherFinish, otherLink, unsaved, staleFinish, staleLink]).toEqual([null, null, null, null, null]);
     expect(await tasks.getLinearReportState(task.tenantId, task.id, now)).toEqual({
       record: task.linearIssueId,
       pushLive: false,
       seenAt: older,
+      fieldSeenAt: NO_FIELD_VERSIONS,
       assigneeUnmatched: false,
     });
   });
@@ -913,14 +920,16 @@ export const registerTaskRepositoryContract = (
     const mondayClaimed = await tasks.getLinearReportState(task.tenantId, task.id, now);
     await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "m1", "2000000001");
     const afterMondayLink = await linearVersion(tasks, task);
+    const every = { issue: newer, status: newer, assignee: newer };
     await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "m2", now });
-    await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "m2", undefined, undefined, newer);
+    await tasks.finishTrackerPush(task.tenantId, task.id, "mondayItemId", "m2", undefined, undefined, every);
     await tasks.claimTrackerPush(task.tenantId, task.id, "mondayItemId", { token: "m3", now });
-    await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "m3", "2000000002", undefined, undefined, newer);
+    await tasks.completeTrackerLink(task.tenantId, task.id, "mondayItemId", "m3", "2000000002", undefined, undefined, every);
 
-    expect(mondayClaimed).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: version, assigneeUnmatched: false });
+    expect(mondayClaimed).toEqual({ record: task.linearIssueId, pushLive: false, seenAt: version, fieldSeenAt: NO_FIELD_VERSIONS, assigneeUnmatched: false });
     expect(afterMondayLink).toEqual(version);
     expect(await linearVersion(tasks, task)).toEqual(version);
+    expect(await fieldVersions(tasks, task)).toEqual(NO_FIELD_VERSIONS);
   });
 
   it("writes a Linear report only while the Task is linked to its issue, no push to Linear holds a live claim, and its version is newer than the one stored", async () => {
@@ -1033,12 +1042,20 @@ export const registerTaskRepositoryContract = (
     const replacement = `issue-${randomUUID()}`;
     const finished = await finishLinearPush(tasks, task, "a", version);
     const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now });
-    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", replacement, undefined, undefined, newer);
+    const linked = await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", replacement, undefined, undefined, { issue: newer });
     const reported = await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" }, {
       record: replacement,
       version: null,
       waitsForPush: false,
       now,
+    });
+    const latest = new Date(newer.getTime() + 1);
+    const known = await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "bob@agency.test" }, {
+      record: replacement,
+      version: latest,
+      waitsForPush: false,
+      now,
+      known: ["status"],
     });
 
     const seen = [
@@ -1046,11 +1063,13 @@ export const registerTaskRepositoryContract = (
       claimed?.task,
       linked,
       reported,
+      known,
       await tasks.getByTenantAndId(task.tenantId, task.id),
       await tasks.getByLinearIssueId(replacement),
       ...(await tasks.listByTenantAndProject(task.tenantId, task.projectId)),
     ];
-    expect(seen).toHaveLength(7);
+    expect(seen).toHaveLength(8);
+    expect(await fieldVersions(tasks, task)).toEqual({ status: latest, assignee: latest });
     for (const shown of seen) {
       expect(shown).not.toBeNull();
       expect(Object.keys(shown!).filter((key) => /seen|version/i.test(key))).toEqual([]);
@@ -1074,8 +1093,8 @@ export const registerTaskRepositoryContract = (
     expect(await tasks.holdTrackerStatus("another-tenant", task.id, "linearIssueId", issueId, seen, report)).toBe(false);
     expect(await tasks.holdTrackerStatus(task.tenantId, "not-an-id", "linearIssueId", issueId, seen, report)).toBe(false);
     await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now });
-    expect(await tasks.finishTrackerPush("another-tenant", task.id, "linearIssueId", "b", undefined, undefined, newer)).toBeNull();
-    expect(await tasks.completeTrackerLink("another-tenant", task.id, "linearIssueId", "b", "x", undefined, undefined, newer)).toBeNull();
+    expect(await tasks.finishTrackerPush("another-tenant", task.id, "linearIssueId", "b", undefined, undefined, { issue: newer })).toBeNull();
+    expect(await tasks.completeTrackerLink("another-tenant", task.id, "linearIssueId", "b", "x", undefined, undefined, { issue: newer })).toBeNull();
 
     expect(await tasks.getByTenantAndId(task.tenantId, task.id)).toEqual(task);
     expect(await linearVersion(tasks, task)).toEqual(version);
@@ -1133,5 +1152,262 @@ export const registerTaskRepositoryContract = (
     expect(unversioned).toMatchObject({ status: "done", assignee: "bob@agency.test" });
     // The push still holds its claim, and the version is still the one a push kept.
     expect(await tasks.getLinearReportState(task.tenantId, task.id, now)).toMatchObject({ pushLive: true, seenAt: version });
+  });
+
+  it("saves each field's Linear version with the finish of a push, only forward, apart from the issue's and from each other", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    const state = () => tasks.getLinearReportState(task.tenantId, task.id, now);
+
+    await finishLinearPush(tasks, task, "a", { status: version });
+    const statusOnly = await state();
+    await finishLinearPush(tasks, task, "b", { issue: older, status: older, assignee: older });
+    const afterOlder = await state();
+    await finishLinearPush(tasks, task, "c", { assignee: newer });
+    await finishLinearPush(tasks, task, "d");
+
+    expect(statusOnly).toMatchObject({ seenAt: null, fieldSeenAt: { status: version, assignee: null } });
+    expect(afterOlder).toMatchObject({ seenAt: older, fieldSeenAt: { status: version, assignee: older } });
+    expect(await state()).toMatchObject({ seenAt: older, fieldSeenAt: { status: version, assignee: newer } });
+  });
+
+  it("replaces each field's Linear version with the link of a new issue, and forgets each the link does not bring", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    await finishLinearPush(tasks, task, "a", { issue: newer, status: newer, assignee: newer });
+    const replacement = `issue-${randomUUID()}`;
+
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "b", now });
+    await tasks.completeTrackerLink(task.tenantId, task.id, "linearIssueId", "b", replacement, undefined, undefined, { status: older });
+
+    expect(await tasks.getLinearReportState(task.tenantId, task.id, now)).toMatchObject({
+      record: replacement,
+      seenAt: null,
+      fieldSeenAt: { status: older, assignee: null },
+    });
+  });
+
+  it("keeps a Linear report's version for each field it sets or names as known, only forward, and never moves the issue's version", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    await finishLinearPush(tasks, task, "a", { issue: older, status: older, assignee: older });
+    const report = (reported: Date | null, known?: LinearReport["known"]): LinearReport => ({
+      record: task.linearIssueId!,
+      version: reported,
+      waitsForPush: true,
+      now,
+      ...(known === undefined ? {} : { known }),
+    });
+    const write = (patch: Parameters<TaskRepository["updateByTenantAndId"]>[2], linearReport: LinearReport) =>
+      tasks.updateByTenantAndId(task.tenantId, task.id, patch, linearReport);
+
+    const applied = await write({ status: "done" }, report(version));
+    const afterApplied = await fieldVersions(tasks, task);
+    const noted = await write({}, report(newer, ["assignee"]));
+    const notBack = await write({}, report(new Date(older.getTime() + 1), ["status", "assignee"]));
+    const unversioned = await write({}, report(null, ["status"]));
+
+    expect(applied).toMatchObject({ status: "done" });
+    expect(afterApplied).toEqual({ status: version, assignee: older });
+    // A write that only keeps versions changes no field and no updatedAt.
+    expect([noted, notBack, unversioned]).toEqual([applied, applied, applied]);
+    expect(await fieldVersions(tasks, task)).toEqual({ status: version, assignee: newer });
+    expect(await linearVersion(tasks, task)).toEqual(older);
+    expect(await tasks.getByTenantAndId(task.tenantId, task.id)).toEqual(applied);
+  });
+
+  it("refuses a Linear report that sets a field whose version is stored and no older, writing nothing, and writes one that sets another field", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    await finishLinearPush(tasks, task, "a", { status: version });
+    const stored = (await tasks.getByTenantAndId(task.tenantId, task.id))!;
+    const report = (reported: Date): LinearReport => ({ record: task.linearIssueId!, version: reported, waitsForPush: true, now });
+
+    const refused = [
+      await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" }, report(version)),
+      await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done", assignee: "bob@agency.test" }, report(older)),
+    ];
+    const afterRefused = await tasks.getByTenantAndId(task.tenantId, task.id);
+    const other = await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "bob@agency.test" }, report(older));
+
+    expect(refused).toEqual([null, null]);
+    expect(afterRefused).toEqual(stored);
+    expect(other).toMatchObject({ status: "todo", assignee: "bob@agency.test" });
+    expect(await fieldVersions(tasks, task)).toEqual({ status: version, assignee: older });
+  });
+
+  it("keeps a Linear hold's version for the status, holds a report no older than it again, and refuses an older one", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    const read = async () => (await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId"))!;
+    const report = (reported: Date) => ({ version: reported, waitsForPush: true, now });
+
+    const held = await hold(tasks, task, "linearIssueId", await read(), report(version));
+    const heldAgain = await hold(tasks, task, "linearIssueId", await read(), report(version));
+    const olderRefused = await hold(tasks, task, "linearIssueId", await read(), report(older));
+
+    expect([held, heldAgain, olderRefused]).toEqual([true, true, false]);
+    expect(await fieldVersions(tasks, task)).toEqual({ status: version, assignee: null });
+    expect(await linearVersion(tasks, task)).toBeNull();
+  });
+
+  it("forgets the Linear assignee match with a Linear report showing another user than it names, and keeps it through any other write", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    const match = { name: "alice@agency.test", userId: "user-alice" };
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "alice@agency.test" });
+    await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", match);
+    const saved = () => tasks.getLinearAssigneeMatch(task.tenantId, task.id);
+    const report = (assigneeId?: string | null, record = task.linearIssueId!): LinearReport => ({
+      record,
+      version: null,
+      waitsForPush: true,
+      now,
+      ...(assigneeId === undefined ? {} : { assigneeId }),
+    });
+
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { status: "done" }, report());
+    const afterStatus = await saved();
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "carol@agency.test" }, report("user-carol", `issue-${randomUUID()}`));
+    const afterRefused = await saved();
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "bob@agency.test" });
+    const afterSave = await saved();
+    await tasks.updateByTenantAndId(task.tenantId, task.id, {}, { ...report("user-alice"), known: ["assignee"] });
+    const afterSameUser = await saved();
+    const forgotten = await tasks.updateByTenantAndId(
+      task.tenantId,
+      task.id,
+      { status: "in_progress", assignee: "carol@agency.test" },
+      report("user-carol"),
+    );
+
+    expect([afterStatus, afterRefused, afterSave, afterSameUser]).toEqual([match, match, match, match]);
+    expect(forgotten).toMatchObject({ status: "in_progress", assignee: "carol@agency.test" });
+    expect(await saved()).toBeNull();
+  });
+
+  it("forgets a match for someone with a Linear report showing no one, and one for no one with a report showing someone", async () => {
+    const tasks = createRepository();
+    const assigned = await linkedTask(tasks);
+    const unassigned = await linkedTask(tasks);
+    const finishWith = async (task: Task, match: LinearAssigneeMatch) => {
+      await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token: "a", now });
+      await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", match);
+    };
+    const showing = (task: Task, assigneeId: string | null): LinearReport => ({
+      record: task.linearIssueId!,
+      version: null,
+      waitsForPush: false,
+      now,
+      known: ["assignee"],
+      assigneeId,
+    });
+    await finishWith(assigned, { name: "alice@agency.test", userId: "user-alice" });
+    await finishWith(unassigned, { name: null, userId: null });
+
+    await tasks.updateByTenantAndId(unassigned.tenantId, unassigned.id, {}, showing(unassigned, null));
+    const keptForNoOne = await tasks.getLinearAssigneeMatch(unassigned.tenantId, unassigned.id);
+    await tasks.updateByTenantAndId(assigned.tenantId, assigned.id, {}, showing(assigned, null));
+    await tasks.updateByTenantAndId(unassigned.tenantId, unassigned.id, {}, showing(unassigned, "user-alice"));
+
+    expect(keptForNoOne).toEqual({ name: null, userId: null });
+    expect(await tasks.getLinearAssigneeMatch(assigned.tenantId, assigned.id)).toBeNull();
+    expect(await tasks.getLinearAssigneeMatch(unassigned.tenantId, unassigned.id)).toBeNull();
+  });
+
+  it("answers with a claim to Linear whether Linear holds the Task's assignee: the last push saved it, Linear took it, and no later version of it is known", async () => {
+    const tasks = createRepository();
+    const assigned = await newTask(tasks, { linearIssueId: `issue-${randomUUID()}` });
+    await tasks.updateByTenantAndId(assigned.tenantId, assigned.id, { assignee: "alice@agency.test" });
+    const unassigned = await newTask(tasks, { linearIssueId: `issue-${randomUUID()}` });
+    let tokens = 0;
+    /**
+     * Finishes a push to Linear that saved `match` with the assignee's version
+     * `at`, then answers what the next claim of `tracker` says.
+     */
+    const after = async (
+      task: Task,
+      match: LinearAssigneeMatch | null | undefined,
+      { tracker = "linearIssueId", at = version }: { tracker?: TrackerLinkField; at?: Date | null } = {},
+    ) => {
+      const token = `t${(tokens += 1)}`;
+      await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token, now });
+      await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, match, undefined, at === null ? undefined : { assignee: at });
+      const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, tracker, { token: `${token}-next`, now });
+      await tasks.finishTrackerPush(task.tenantId, task.id, tracker, `${token}-next`);
+      return claimed?.assigneeMirrored;
+    };
+    const alice = { name: "alice@agency.test", userId: "user-alice" };
+    const nobody = { name: null, userId: null };
+
+    expect(await after(assigned, undefined)).toBeNull();
+    expect(await after(assigned, alice)).toEqual(alice);
+    expect(await after(assigned, undefined, { tracker: "mondayItemId" })).toBeNull();
+    expect(await after(assigned, { name: "alice@agency.test", userId: null })).toBeNull();
+    expect(await after(assigned, { name: "ALICE@agency.test", userId: "user-alice" })).toBeNull();
+    expect(await after(assigned, nobody)).toBeNull();
+    expect(await after(assigned, alice, { at: null })).toBeNull();
+    expect(await after(unassigned, nobody, { at: newer })).toEqual(nobody);
+    expect(await tasks.getLinearAssigneeMatch(unassigned.tenantId, unassigned.id)).toEqual(nobody);
+    expect(await after(unassigned, alice)).toBeNull();
+    expect(await after(unassigned, null)).toBeNull();
+  });
+
+  it("stops answering that Linear holds the assignee once a later version of it is known, and answers so again after a push saves a later match", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "alice@agency.test" });
+    const alice = { name: "alice@agency.test", userId: "user-alice" };
+    const claim = async (token: string) => {
+      const claimed = await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token, now });
+      return claimed?.assigneeMirrored;
+    };
+    const finish = (token: string, match?: LinearAssigneeMatch, at?: Date) =>
+      tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", token, match, undefined, at === undefined ? undefined : { assignee: at });
+    await claim("a");
+    await finish("a", alice, version);
+
+    // A report of the assignee newer than that push's answer, of the same user, as Linear's echo of a later change.
+    await tasks.updateByTenantAndId(task.tenantId, task.id, {}, {
+      record: task.linearIssueId!,
+      version: newer,
+      waitsForPush: false,
+      now,
+      known: ["assignee"],
+      assigneeId: "user-alice",
+    });
+    const afterLater = await claim("b");
+    await finish("b", alice, newer);
+    const afterSaved = await claim("c");
+    await finish("c", undefined, new Date(newer.getTime() + 1));
+    const afterLeftOut = await claim("d");
+
+    expect(afterLater).toBeNull();
+    expect(afterSaved).toEqual(alice);
+    // A version given without a match moves the assignee's version past the match's.
+    expect(afterLeftOut).toBeNull();
+  });
+
+  it("does not answer that Linear holds the assignee with a claim that replaced an expired one, and answers it again after the next push saves its match", async () => {
+    const tasks = createRepository();
+    const task = await linkedTask(tasks);
+    await tasks.updateByTenantAndId(task.tenantId, task.id, { assignee: "alice@agency.test" });
+    const alice = { name: "alice@agency.test", userId: "user-alice" };
+    const claim = async (token: string, at = now) =>
+      (await tasks.claimTrackerPush(task.tenantId, task.id, "linearIssueId", { token, now: at }))?.assigneeMirrored;
+    await claim("a");
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "a", alice, undefined, { assignee: version });
+
+    // A push that may have sent Linear another assignee stops before its finish.
+    const beforeStop = await claim("stopped");
+    const takenOver = await claim("takeover", later(TRACKER_LINK_CLAIM_TTL_MS));
+    await tasks.finishTrackerPush(task.tenantId, task.id, "linearIssueId", "takeover", alice, undefined, { assignee: newer });
+    const afterSaved = await claim("next", later(TRACKER_LINK_CLAIM_TTL_MS));
+
+    expect(beforeStop).toEqual(alice);
+    expect(takenOver).toBeNull();
+    expect(afterSaved).toEqual(alice);
+    expect(await tasks.getLinearAssigneeMatch(task.tenantId, task.id)).toEqual(alice);
   });
 };

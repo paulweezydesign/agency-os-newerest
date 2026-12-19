@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findIntegrationError } from "@/lib/integrations/errors";
 import { applyLinearIssueUpdate, LinearPushUnderWayError } from "@/lib/linear/apply-linear-webhook";
 import {
   LinearClientError,
@@ -28,6 +29,7 @@ import type { Task, TaskStatus } from "./schemas";
 import {
   createInMemoryTaskRepository,
   TRACKER_LINK_CLAIM_TTL_MS,
+  type LinearSeenAt,
   type TaskRepository,
   type TaskUpdateRecord,
   type TrackerLinkField,
@@ -50,26 +52,28 @@ import {
 // flight per tracker (G1), copies in order and, without reports, each tracker
 // on the Task once its last push succeeded (G2) and that push sending the Task
 // (G3), that everything settles (G4), one record per tracker (G5), no push
-// throwing (G6), a status left out only while the tracker holds it (G7), and
-// that an update sends the status exactly when the tracker has not taken or
-// held the Task's status as claimed, by the rule (G8). A report of a status
-// AgencyOS has no equivalent for asks for a hold, which is made exactly when
-// the Task is still linked to the record that reported it and neither the
-// Task's status nor the revision kept for that tracker has moved since the
-// report arrived, and, for Linear, no push to it holds a live claim and the
-// report is newer than the version AgencyOS stored (G10). Linear's report of a
-// push's own write never changes the Task once that push stored the version of
-// its write (G11), and no Linear report changes the Task or holds a status
-// while a push to Linear holds a live claim (G12). Then one more save of
-// another field goes to both trackers with nothing failing, and every tracker
-// must hold the Task's status, unless it holds a status AgencyOS has no
-// equivalent for that AgencyOS held after the Task's last status change, or
-// the tracker differs only in values its reports set on the Task after the
-// last push to it took the claim, when it no longer held them: for Linear a
-// report held back during a push, for Monday.com a report whose item read saw
-// the item as it was before that push wrote it, both known gaps (G9). A
-// failure names its seed and lists its steps; set TRACKER_PUSH_SEED to run
-// that seed alone.
+// throwing (G6), a status, or a Linear assignee, left out only while the
+// tracker holds it (G7), and that an update sends the status exactly when the
+// tracker has not taken or held the Task's status as claimed, and the
+// assignee to Linear exactly when Linear has not taken the Task's assignee as
+// claimed, by the rule (G8). A report of a status AgencyOS has no equivalent
+// for asks for a hold, unless it is older than a status AgencyOS knows, and
+// the hold is made exactly when the Task is still linked to the record that
+// reported it and neither the Task's status nor the revision kept for that
+// tracker has moved since the report arrived, and, for Linear, no push to it
+// holds a live claim and the report is newer than the versions AgencyOS
+// stored (G10). Linear's report of
+// a push's own write never changes a field once that push stored the version
+// of its write for that field (G11), and no Linear report changes the Task or
+// holds a status while a push to Linear holds a live claim (G12). Then one
+// more save of another field goes to both trackers with nothing failing, and
+// every tracker must hold the Task's status and assignee, unless it holds a
+// status AgencyOS has no equivalent for that AgencyOS held after the Task's
+// last status change, or Monday.com differs only in values its reports set
+// on the Task after the last push to it took the claim, when it no longer
+// held them: a report whose item read saw the item as it was before that push
+// wrote it, a known gap (G9). A failure names its seed and lists its steps;
+// set TRACKER_PUSH_SEED to run that seed alone.
 
 type Fields = { title: string; description: string; status: string; assignee: string | null };
 
@@ -111,14 +115,23 @@ type Tracker = {
   inFlight: number;
   creates: number;
   deletions: number;
-  /** `status` is the tracker status of the Task the push claimed, which an update leaves out once the tracker holds it. */
+  /**
+   * `status` is the tracker status of the Task the push claimed, which an
+   * update leaves out once the tracker holds it, and `assignee` its assignee,
+   * which an update to Linear leaves out once Linear took it.
+   */
   attempts: Array<{
     push: number;
     revision: number;
     statusRevision: number;
     sent: Partial<Fields>;
     status: string;
+    assignee: string | null;
     ok?: boolean;
+    /** The tracker failed the call without saying whether it carried it out. */
+    unknown?: boolean;
+    /** For Linear: the issue's version after this write. */
+    version?: number;
   }>;
   /**
    * The status revision of the Task whose status this tracker holds as far as
@@ -131,6 +144,24 @@ type Tracker = {
    * nothing. Undefined before the first.
    */
   keptAt?: number;
+  /**
+   * For Linear: the assignee Linear took from AgencyOS as far as AgencyOS can
+   * know, by the rule the pushes follow: the last push to Linear that sent
+   * the assignee, that Linear carried out and said whom it matched (no one,
+   * or one Linear user), and that dropped its claim or linked its issue
+   * afterwards; forgotten (undefined) by a Linear report of the assignee,
+   * not left out as older, that shows another user.
+   */
+  assigneeTaken?: string | null;
+  /** For Linear: the version of the write of the push that set `assigneeTaken`. */
+  assigneeTakenAt?: number;
+  /**
+   * For Linear: the newest version of the issue's assignee AgencyOS knows,
+   * from the pushes that sent the assignee and the reports AgencyOS took of
+   * it. Linear holds `assigneeTaken` only while it is no newer than
+   * `assigneeTakenAt`.
+   */
+  assigneeKnownAt?: number;
   /** The revision of the Task each applied push was claimed at, in the order the tracker applied them. */
   applied: number[];
   lastWrite: number;
@@ -184,15 +215,20 @@ const linearUserId = (name: string): string | null =>
 
 /**
  * The push a call belongs to, the revision of the Task its last claim
- * answered, the status revision and status of that Task, and the revision
- * the tracker held then by the rule (Tracker.keptAt).
+ * answered, the status revision, status and assignee of that Task, and the
+ * revision and assignee the tracker held then by the rule (Tracker.keptAt,
+ * Tracker.assigneeTaken).
  */
 type PushContext = {
   push: number;
   revision: number;
   statusRevision: number;
   status: TaskStatus;
+  assignee: string | null;
   keptAtClaim?: number;
+  assigneeTakenAtClaim?: string | null;
+  /** Linear held `assigneeTakenAtClaim` at the claim: no later version of the assignee was known. */
+  assigneeCurrentAtClaim?: boolean;
 };
 
 const pushContext = new AsyncLocalStorage<PushContext>();
@@ -239,18 +275,19 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   };
   const stored = createInMemoryTaskRepository();
   const holders = new Map<TrackerLinkField, string>();
+  // The trackers whose claim the store holds: unlike `holders`, an expired
+  // claim stays here until a push replaces it.
+  const storedClaims = new Set<TrackerLinkField>();
   // The record each tracker's link names, as stored.
   const linkedTo = new Map<TrackerLinkField, string | null>();
   // Every write to a Linear issue takes the next version; a push's finish or
-  // link stores the version of its own write when Linear's answer allows it.
+  // link stores the version of its own write for each field when Linear's
+  // answer allows it.
   let linearVersions = 0;
-  const storedVersions = new Set<number>();
-  // Fields a tracker's report set on the Task to a value the tracker no longer
-  // held, since a push to that tracker last took the claim.
-  const staleFields: Record<TrackerLinkField, Set<keyof Fields>> = {
-    linearIssueId: new Set(),
-    mondayItemId: new Set(),
-  };
+  const storedVersions: Record<"status" | "assignee", Set<number>> = { status: new Set(), assignee: new Set() };
+  // Fields a Monday.com report set on the Task to a value Monday.com no longer
+  // held, since a push to Monday.com last took the claim.
+  const staleMondayFields = new Set<keyof Fields>();
 
   const gated = <T,>(
     label: string,
@@ -306,29 +343,57 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const target = trackerOf(field);
     const attempt = target.attempts.findLast((candidate) => candidate.push === push?.push);
     if (attempt?.ok && attempt.sent.status !== undefined) target.keptAt = attempt.statusRevision;
+    if (target === linearTracker && attempt?.ok && Object.hasOwn(attempt.sent, "assignee")) {
+      const sent = attempt.sent.assignee ?? null;
+      target.assigneeTaken = sent === null || linearUserId(sent) !== null ? sent : undefined;
+      target.assigneeTakenAt = attempt.version;
+      // Only a push whose answer showed the assignee it sent keeps the assignee's version.
+      if (attempt.version !== undefined && target.assigneeTaken !== undefined) {
+        target.assigneeKnownAt = Math.max(target.assigneeKnownAt ?? 0, attempt.version);
+      }
+    }
+    // An update that sent the assignee and that Linear may have carried out leaves AgencyOS not knowing which it holds.
+    if (target === linearTracker && attempt?.unknown && Object.hasOwn(attempt.sent, "assignee")) target.assigneeTaken = undefined;
   };
 
-  /** Notes the version a push's finish or link stored with it. */
-  const storeVersion = (field: TrackerLinkField, seenAt: Date | undefined) => {
-    if (field === "linearIssueId" && seenAt !== undefined) storedVersions.add(seenAt.getTime() - LINEAR_VERSIONS_FROM);
+  /** Notes the versions a push's finish or link stored with it. */
+  const storeVersion = (field: TrackerLinkField, seenAt: LinearSeenAt | undefined) => {
+    if (field !== "linearIssueId") return;
+    for (const name of ["status", "assignee"] as const) {
+      const at = seenAt?.[name];
+      if (at !== undefined) storedVersions[name].add(at.getTime() - LINEAR_VERSIONS_FROM);
+    }
   };
 
   const tasks: TaskRepository = {
     ...stored,
     create: async (input) => numbered(await stored.create(input)),
-    updateByTenantAndId: async (tenantId, id, patch, linearReport) =>
-      numbered(await stored.updateByTenantAndId(tenantId, id, patch, linearReport)),
+    updateByTenantAndId: async (tenantId, id, patch, linearReport) => {
+      const updated = await stored.updateByTenantAndId(tenantId, id, patch, linearReport);
+      // A Linear report's write that only keeps its versions stores no new revision of the Task.
+      return linearReport !== undefined && Object.keys(patch).length === 0 ? updated : numbered(updated);
+    },
     claimTrackerPush: (tenantId, id, field, claim) =>
       gated(`claim ${field}`, () => stored.claimTrackerPush(tenantId, id, field, claim), (claimed, push) => {
         if (claimed === null) return;
         if (holders.has(field)) exempt.expired = true;
         holders.set(field, claim.token);
-        staleFields[field].clear();
+        // The push whose expired claim this one replaced may have sent Linear an assignee it saved nothing of.
+        const replacedExpired = storedClaims.has(field);
+        storedClaims.add(field);
+        if (field === "mondayItemId") staleMondayFields.clear();
         if (push) {
           push.revision = revisions.get(claimed.task)!;
           push.statusRevision = statusRevisions.get(claimed.task)!;
           push.status = claimed.task.status;
+          push.assignee = claimed.task.assignee;
           push.keptAtClaim = trackerOf(field).keptAt;
+          push.assigneeTakenAtClaim = trackerOf(field).assigneeTaken;
+          const { assigneeTakenAt, assigneeKnownAt } = trackerOf(field);
+          push.assigneeCurrentAtClaim =
+            !replacedExpired &&
+            assigneeTakenAt !== undefined &&
+            (assigneeKnownAt === undefined || assigneeKnownAt <= assigneeTakenAt);
         }
       }),
     markTrackerPushPending: (tenantId, id, field, now) =>
@@ -340,6 +405,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         (finished, push) => {
           if (finished === null) return;
           holders.delete(field);
+          storedClaims.delete(field);
           accept(field, push);
           storeVersion(field, linearSeenAt);
         },
@@ -353,6 +419,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
           numbered(task);
           linkedTo.set(field, task[field]);
           holders.delete(field);
+          storedClaims.delete(field);
           accept(field, push);
           storeVersion(field, linearSeenAt);
         },
@@ -400,8 +467,24 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
         statusRevision: push.statusRevision,
         sent,
         status,
+        assignee: push.assignee,
       };
       target.attempts.push(attempt);
+      if (kind === "update" && target === linearTracker) {
+        // G8: Linear holds the Task's assignee as claimed, by the rule, exactly when the update leaves it out.
+        const taken =
+          push.assigneeTakenAtClaim !== undefined && push.assigneeTakenAtClaim === push.assignee && push.assigneeCurrentAtClaim === true;
+        if (taken === Object.hasOwn(sent, "assignee")) {
+          misjudged.push(
+            `G8: push ${push.push} ${taken ? "sent" : "left out"} the assignee ${String(push.assignee)} to Linear, which ${taken ? "had" : "had not"} taken it (taken ${String(push.assigneeTakenAtClaim)})`,
+          );
+        }
+        // G7: without reports, Linear holds the assignee a push leaves out.
+        const holding = target.records.get(id!)?.assignee;
+        if (!scenario.reports && !Object.hasOwn(sent, "assignee") && holding !== undefined && holding !== push.assignee) {
+          leftOut.push(`G7: a push to Linear left out the assignee ${String(push.assignee)} while Linear held ${String(holding)}`);
+        }
+      }
       if (kind === "update") {
         // G8: the tracker holds the Task's status as claimed, by the rule, exactly when the update leaves it out.
         const held = push.keptAtClaim === push.statusRevision;
@@ -437,15 +520,23 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             target.records.set(recordId, after);
             target.applied.push(push.revision);
             const version = target === linearTracker ? (linearVersions += 1) : undefined;
+            attempt.version = version;
             if (before) report(target, recordId, before, after, push.push, version);
             else target.creates += 1;
             // As the adapters answer: a status AgencyOS does not map is null,
-            // and Linear's answer carries the issue's version.
+            // and Linear's answer carries the issue's version, the user a
+            // name it was asked to assign matched, and the user it holds.
             answer = {
               ...after,
               id: recordId,
               ...(after.status === TRACKER_ONLY_STATUS[target.field] ? { status: null } : {}),
               ...(version === undefined ? {} : { updatedAt: linearVersion(version) }),
+              ...(target === linearTracker
+                ? {
+                    assigneeId: after.assignee === null ? null : linearUserId(after.assignee),
+                    ...(typeof sent.assignee === "string" ? { matchedAssigneeId: linearUserId(sent.assignee) } : {}),
+                  }
+                : {}),
             } as Fields & { id: string };
           }
           if (error === null && outcome === "refused") error = failure(target, "not_performed");
@@ -460,6 +551,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             run: () => {
               target.inFlight -= 1;
               attempt.ok = error === null;
+              attempt.unknown = outcome !== "ok" && error !== null && findIntegrationError(error)?.outcome === "unknown";
               if (error) reject(error);
               else resolve(answer!);
             },
@@ -514,7 +606,7 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
   const start = (field: TrackerLinkField, copy: Task) => {
     pushes += 1;
     const sync = field === "linearIssueId" ? toLinear : toMonday;
-    const result = pushContext.run({ push: pushes, revision: 0, statusRevision: 0, status: "todo" }, () =>
+    const result = pushContext.run({ push: pushes, revision: 0, statusRevision: 0, status: "todo", assignee: null }, () =>
       sync(copy),
     );
     results.push(result.catch((error: unknown) => problems.push(`G6: push ${pushes} threw ${String(error)}`)));
@@ -588,8 +680,16 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       target === linearTracker && fields.includes("status") && values.status === TRACKER_ONLY_STATUS.linearIssueId;
     let asked = false;
     const wait = (label: string) => gated(`delivery ${delivery} ${label}`, async () => undefined, () => undefined, ["done"]);
+    // The status version the delivery first read: a state AgencyOS has no
+    // equivalent for that is older than it is left out, and held nowhere.
+    let statusSeenAtFirst: Date | null | undefined;
     const inbound: TaskRepository = {
       ...tasks,
+      getLinearReportState: async (tenantId, taskId, now) => {
+        const state = await tasks.getLinearReportState(tenantId, taskId, now);
+        if (statusSeenAtFirst === undefined) statusSeenAtFirst = state?.fieldSeenAt.status ?? null;
+        return state;
+      },
       holdTrackerStatus: (tenantId, taskId, field, record, seen, linearReport) => {
         asked = true;
         if (record !== id) problems.push(`G10: delivery ${delivery} held ${field} for ${record}, reported by ${id}`);
@@ -613,8 +713,13 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
             // another, so only a hold with nothing moved is made. A Linear
             // hold also waits for a push under way, and needs a report newer
             // than the version AgencyOS stored.
+            const statusSeenAt = atHold?.fieldSeenAt.status ?? null;
             const linearDue =
-              field !== "linearIssueId" || (atHold !== null && !atHold.pushLive && newerThan(reported, atHold.seenAt));
+              field !== "linearIssueId" ||
+              (atHold !== null &&
+                !atHold.pushLive &&
+                newerThan(reported, atHold.seenAt) &&
+                (reported === null || statusSeenAt === null || statusSeenAt.getTime() <= reported.getTime()));
             const due =
               statusRevision === arrivedAt &&
               trackerOf(field).keptAt === keptOnArrival &&
@@ -663,27 +768,39 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
               const applied = mapAgencyTaskToMonday(updated);
               for (const name of ["status", "assignee"] as const) {
                 if (holding !== undefined && Object.hasOwn(patch, name) && holding[name] !== applied[name]) {
-                  staleFields.mondayItemId.add(name);
+                  staleMondayFields.add(name);
                   steps.push(`delivery ${delivery} applied ${name} ${String(applied[name])}, which Monday.com no longer holds`);
                 }
               }
               return;
             }
+            const changes = (["status", "assignee"] as const).filter((name) => Object.hasOwn(patch, name));
+            // A Linear report showing another user than the one Linear took makes the next push send the assignee.
+            const taken = linearTracker.assigneeTaken;
+            const takenUser = taken === undefined || taken === null ? taken : linearUserId(taken);
+            if (linearReport?.assigneeId !== undefined && takenUser !== linearReport.assigneeId) {
+              linearTracker.assigneeTaken = undefined;
+            }
+            // A report of the assignee taken with its version makes that version known.
+            if (version !== undefined && (Object.hasOwn(patch, "assignee") || linearReport?.known?.includes("assignee"))) {
+              linearTracker.assigneeKnownAt = Math.max(linearTracker.assigneeKnownAt ?? 0, version);
+            }
+            // A write that changes nothing only keeps the report's versions.
+            if (changes.length === 0) return;
             // G12: no Linear report lands while a push to Linear is under way.
             if (liveNow) problems.push(`G12: delivery ${delivery} changed the Task while a push to Linear held a live claim`);
-            // G11: an echo of a push that stored its version never lands.
-            if (by > 0 && version !== undefined && storedVersions.has(version)) {
-              problems.push(`G11: delivery ${delivery} applied push ${by}'s own write, version ${version}, which that push stored`);
+            // G11: an echo of a push never sets a field whose version of its write that push stored.
+            for (const name of changes) {
+              if (by > 0 && version !== undefined && storedVersions[name].has(version)) {
+                problems.push(`G11: delivery ${delivery} applied push ${by}'s own write of the ${name}, version ${version}, which that push stored`);
+              }
             }
-            // A known gap: a report held back during a push can land after a
-            // later write replaced its value in Linear, one AgencyOS keeps no
-            // version of (a push that sent the Task's assignee over a change
-            // made in Linear and left out a status Linear held otherwise, for
-            // one). The Task and Linear differ until the next push to Linear.
+            // A report held back during a push can land after a later write
+            // replaced its value in Linear; the report or push of that write
+            // brings the Task and Linear together again (G9).
             const holding = linearTracker.records.get(id);
             for (const name of fields) {
               if (holding !== undefined && Object.hasOwn(patch, name) && holding[name] !== values[name]) {
-                staleFields.linearIssueId.add(name);
                 steps.push(`delivery ${delivery} applied ${name} ${String(values[name])}, which Linear no longer holds`);
               }
             }
@@ -762,8 +879,11 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
       return;
     }
     steps.push(`delivery ${delivery}: ${result.outcome}, applied ${JSON.stringify(result.patch)}`);
-    // G10: a status AgencyOS has no equivalent for asks for a hold, unless the report is ignored first.
-    if (trackerOnly && !asked && result.outcome !== "ignored") {
+    // G10: a status AgencyOS has no equivalent for asks for a hold, unless the
+    // report is ignored first or its status is older than one AgencyOS knows.
+    const statusKnownLater =
+      reported !== null && statusSeenAtFirst != null && statusSeenAtFirst.getTime() > reported.getTime();
+    if (trackerOnly && !asked && result.outcome !== "ignored" && !statusKnownLater) {
       problems.push(`G10: delivery ${delivery} reported ${values.status} and asked for no hold`);
     }
     if (Object.keys(result.patch).length > 0) start(target === linearTracker ? "mondayItemId" : "linearIssueId", await current());
@@ -880,7 +1000,11 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     if (last.ok && target.lastDeletion < target.lastWrite && !sameFields(record, expected)) {
       problems.push(`G2: ${target.field} holds ${JSON.stringify(record)}, the Task maps to ${JSON.stringify(expected)}`);
     }
-    const sent = { ...last.sent, status: last.sent.status ?? last.status };
+    const sent = {
+      ...last.sent,
+      status: last.sent.status ?? last.status,
+      assignee: Object.hasOwn(last.sent, "assignee") ? last.sent.assignee : last.assignee,
+    };
     if (!sameFields(sent, expected)) {
       problems.push(`G3: the last push to ${target.field} sent ${JSON.stringify(last.sent)}, the Task maps to ${JSON.stringify(expected)}`);
     }
@@ -921,10 +1045,10 @@ const runSchedule = async (seed: number, scenario: Scenario) => {
     const held = record?.status === TRACKER_ONLY_STATUS[target.field] && target.keptAt === statusRevision;
     const due: Fields = held ? { ...expected, status: record.status } : expected;
     if (sameFields(record, due)) continue;
-    // The known gaps above: the tracker differs only in fields its report set
-    // to a value it no longer held, after the last push to it took the claim.
+    // The known gap above: Monday.com differs only in fields its report set to
+    // a value it no longer held, after the last push to it took the claim.
     const apart = (["title", "description", "status", "assignee"] as const).filter((name) => record?.[name] !== due[name]);
-    if (record !== undefined && apart.every((name) => staleFields[target.field].has(name))) {
+    if (target === mondayTracker && record !== undefined && apart.every((name) => staleMondayFields.has(name))) {
       steps.push(`G9: ${target.field} differs in ${apart.join(" and ")}, set on the Task by a stale report, until the next push`);
       continue;
     }

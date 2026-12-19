@@ -20,6 +20,11 @@ export type LinearIssue = Omit<LinearOutboundIssue, "status"> & {
    */
   matchedAssigneeId?: string | null;
   /**
+   * The id of the Linear user the answer shows the issue assigned to, null
+   * for no one. Absent when the client cannot tell.
+   */
+  assigneeId?: string | null;
+  /**
    * From createIssue and updateIssue when Linear carried out the mutation:
    * the issue's updatedAt from Linear's answer, "with its resulting values".
    * Absent when the answer has none in Linear's documented form, and when
