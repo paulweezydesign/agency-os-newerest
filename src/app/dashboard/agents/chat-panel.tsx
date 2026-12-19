@@ -343,33 +343,34 @@ export const ChatPanel = ({
     <section
       className={`flex min-h-[28rem] flex-col rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}
     >
-      <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2">
-        <p className="flex items-center gap-2 text-sm font-medium text-slate-700">
+      {/* On a narrow screen the buttons wrap under the name, rather than push the page sideways. */}
+      <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-200 px-4 py-2">
+        <p className="flex min-w-0 items-center gap-2 text-sm font-medium text-slate-700">
           <span
             aria-hidden="true"
-            className={`size-2 rounded-full ${isSending ? "animate-pulse bg-amber-500" : "bg-teal-600"}`}
+            className={`size-2 shrink-0 rounded-full ${isSending ? "animate-pulse bg-amber-500" : "bg-teal-600"}`}
           />
           {isSending ? `${agentLabel} is replying…` : agentLabel}
         </p>
-        <div className="flex items-center gap-1">
-        {memoryUrl ? <MemoryDrawer url={memoryUrl} agentLabel={agentLabel} /> : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={newChat}
-          title={
-            synced
-              ? `Clears this screen. ${agentLabel} still remembers the conversation.`
-              : undefined
-          }
-          disabled={isSending || messages.length === 0}
-          focusableWhenDisabled
-          className="text-slate-600 aria-disabled:opacity-50"
-        >
-          <SquarePen />
-          New chat
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+          {memoryUrl ? <MemoryDrawer url={memoryUrl} agentLabel={agentLabel} /> : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={newChat}
+            title={
+              synced
+                ? `Clears this screen. ${agentLabel} still remembers the conversation.`
+                : undefined
+            }
+            disabled={isSending || messages.length === 0}
+            focusableWhenDisabled
+            className="text-slate-600 aria-disabled:opacity-50"
+          >
+            <SquarePen />
+            New chat
+          </Button>
         </div>
       </header>
 
