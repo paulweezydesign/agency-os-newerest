@@ -74,7 +74,7 @@ export const handleRunPmEvals = async ({
 
   let report;
   try {
-    report = await run({ model: evalModelFor(env) });
+    report = await run(evalModelFor(env));
   } catch (error) {
     const kind = error instanceof Error && /^[A-Za-z_$][\w$]{0,59}$/.test(error.name) ? error.name : "unknown error";
     console.error(`[evals] project-manager eval run failed: ${kind}`);

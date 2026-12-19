@@ -69,12 +69,28 @@ describe("handleRunPmEvals", () => {
       run,
     });
 
-    expect(run).toHaveBeenCalledWith({ model: "openai/gpt-4.1-mini" });
+    expect(run).toHaveBeenCalledWith({ model: "openai/gpt-4.1-mini", provider: "openai" });
     expect(result).toMatchObject({
       status: 200,
       body: { run: { tenantId: "tenant-a", startedBy: "user-op", report: { passRate: 0.75 } } },
     });
     expect(await listEvalRuns(store, "tenant-a", 5)).toHaveLength(1);
+  });
+
+  it("follows the Project Manager's own model and AI Gateway, as the chat does", async () => {
+    const run = vi.fn(async () => report(1));
+    await handleRunPmEvals({
+      session: operator(),
+      env: {
+        LLM_PROVIDER: "gateway",
+        AI_GATEWAY_API_KEY: "synthetic",
+        MASTRA_MODEL: "openai/gpt-4.1-mini",
+        MASTRA_MODEL_PROJECT_MANAGER: "anthropic/claude-sonnet-4",
+      },
+      scores: (await scoreStore()).scores,
+      run,
+    });
+    expect(run).toHaveBeenCalledWith({ model: "anthropic/claude-sonnet-4", provider: "gateway" });
   });
 
   it("answers 502 without saving when the run fails, and logs only the error's class", async () => {
