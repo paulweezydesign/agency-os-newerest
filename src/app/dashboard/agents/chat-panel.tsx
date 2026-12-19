@@ -18,6 +18,13 @@ import {
   sendChatTurn,
   type ChatMessage,
 } from "./agent-chat";
+import { MemoryDrawer } from "./memory-drawer";
+import {
+  loadClearedAt,
+  mergeStoredHistory,
+  parseStoredHistory,
+  saveClearedAt,
+} from "./stored-history";
 
 /** The most messages kept in the browser for one agent's conversation. */
 export const SAVED_MESSAGES = 100;
@@ -137,6 +144,14 @@ export type ChatPanelProps = {
   url: string;
   /** Where the conversation is kept in this browser between visits. */
   storageKey: string;
+  /**
+   * The agent's stored conversation (GET /api/agents/[name]/history). When it
+   * answers, the panel shows it, so the chat is the same after a reload and on
+   * any device; the browser's copy is then only a cache.
+   */
+  historyUrl?: string;
+  /** What the agent remembers (GET /api/agents/[name]/memory), shown in "What I know". */
+  memoryUrl?: string;
   /** How the agent is named on its replies and in the input. */
   agentLabel: string;
   /** What the empty conversation says. */
@@ -149,6 +164,8 @@ export type ChatPanelProps = {
 export const ChatPanel = ({
   url,
   storageKey,
+  historyUrl,
+  memoryUrl,
   agentLabel,
   emptyText,
   suggestions = [],
@@ -164,12 +181,45 @@ export const ChatPanel = ({
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
+  // Set once the operator sends, retries or clears, so a stored copy that
+  // arrives later never replaces what they are doing.
+  const touchedRef = useRef(false);
+  /** True once the stored conversation loaded: the chat is then kept with the agent, not only here. */
+  const [synced, setSynced] = useState(false);
 
   // Load after mount so the server render and the first client render match.
   useEffect(() => {
-    setMessages(loadConversation(browserStorage(), storageKey));
+    const local = loadConversation(browserStorage(), storageKey);
+    touchedRef.current = false;
+    setSynced(false);
+    setMessages(local);
     setLoaded(true);
-  }, [storageKey]);
+    if (!historyUrl) return;
+
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(historyUrl, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const stored = parseStoredHistory(await response.json());
+        if (!stored || touchedRef.current) return;
+        setMessages(
+          mergeStoredHistory({
+            stored,
+            local,
+            clearedAt: loadClearedAt(browserStorage(), storageKey),
+          }),
+        );
+        setSynced(true);
+      } catch {
+        // Offline, signed out or memory down: the browser's copy stays on screen.
+      }
+    })();
+    return () => controller.abort();
+  }, [historyUrl, storageKey]);
 
   useEffect(() => {
     if (loaded) saveConversation(browserStorage(), storageKey, messages);
@@ -201,6 +251,7 @@ export const ChatPanel = ({
       appendUser: boolean,
     ) => {
       const assistantId = createId();
+      touchedRef.current = true;
       const controller = new AbortController();
       abortRef.current = controller;
       stickToBottom.current = true;
@@ -262,6 +313,8 @@ export const ChatPanel = ({
 
   const newChat = () => {
     if (isSending) return;
+    touchedRef.current = true;
+    if (historyUrl) saveClearedAt(browserStorage(), storageKey, Date.now());
     setMessages([]);
     setError(null);
     inputRef.current?.focus();
@@ -298,11 +351,18 @@ export const ChatPanel = ({
           />
           {isSending ? `${agentLabel} is replying…` : agentLabel}
         </p>
+        <div className="flex items-center gap-1">
+        {memoryUrl ? <MemoryDrawer url={memoryUrl} agentLabel={agentLabel} /> : null}
         <Button
           type="button"
           variant="ghost"
           size="sm"
           onClick={newChat}
+          title={
+            synced
+              ? `Clears this screen. ${agentLabel} still remembers the conversation.`
+              : undefined
+          }
           disabled={isSending || messages.length === 0}
           focusableWhenDisabled
           className="text-slate-600 aria-disabled:opacity-50"
@@ -310,6 +370,7 @@ export const ChatPanel = ({
           <SquarePen />
           New chat
         </Button>
+        </div>
       </header>
 
       <div
@@ -446,8 +507,10 @@ export const ChatPanel = ({
             )}
           </div>
           <p className="px-1 text-xs text-slate-400">
-            Enter to send, Shift+Enter for a new line. Your conversation is kept in
-            this browser.
+            Enter to send, Shift+Enter for a new line.{" "}
+            {synced
+              ? `Your conversation is saved with ${agentLabel}, so it's here on any device.`
+              : "Your conversation is kept in this browser."}
           </p>
         </form>
       </div>
@@ -477,9 +540,19 @@ type AgentChatProps = {
   userId: string;
 };
 
+/** The three endpoints of one agent's chat. */
+export const agentChatUrls = (agentName: string) => {
+  const base = `/api/agents/${agentName}`;
+  return {
+    url: `${base}/chat`,
+    historyUrl: `${base}/history`,
+    memoryUrl: `${base}/memory`,
+  };
+};
+
 export const AgentChat = ({ agentName, agentLabel = agentName, userId }: AgentChatProps) => (
   <ChatPanel
-    url={`/api/agents/${agentName}/chat`}
+    {...agentChatUrls(agentName)}
     storageKey={chatStorageKey(userId, agentName)}
     agentLabel={agentLabel}
     emptyText={`${agentLabel} is on your team. Ask what's assigned to them, where it stands, or how they'll approach it.`}
