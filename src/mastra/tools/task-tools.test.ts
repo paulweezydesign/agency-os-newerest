@@ -1,13 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  createInMemoryAgentActionLogRepository,
+  type AgentActionLogRepository,
+} from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
-import { createTaskService } from "@/lib/tasks/task-service";
+import {
+  createTaskService,
+  ProjectNotFoundError,
+  TaskNotFoundError,
+  TaskSavedWithoutAuditEntryError,
+} from "@/lib/tasks/task-service";
 import {
   PROJECT_MANAGER_AGENT_NAME,
   createAssignTaskTool,
@@ -217,5 +225,96 @@ describe("project-manager task tools", () => {
   it("refuses an assignee who is not a teammate", () => {
     expect(assignTaskInputSchema.safeParse({ taskId: "t1", assignee: "bob@example.com" }).success).toBe(false);
     expect(assignTaskInputSchema.safeParse({ taskId: "t1", assignee: "spawned:brand-strategist" }).success).toBe(true);
+  });
+});
+
+describe("project-manager task tools when the audit log cannot be written", () => {
+  const KEPT =
+    "The change was saved, but the audit log could not be written. Tell an administrator before repeating it.";
+
+  /**
+   * From here on every append fails as a database write does: a round trip
+   * later, so a tool has to wait for it, and with a host in its message.
+   */
+  const failAppends = (actionLogs: AgentActionLogRepository) => {
+    vi.spyOn(actionLogs, "append").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connection to db.example.test:27017 closed"), { name: "MongoNetworkError" });
+    });
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("createTask fails with the kept Task's error, not the error entry's", async () => {
+    const { taskService, actionLogs, project } = await createDeps();
+    const logged = failAppends(actionLogs);
+    const createTask = createCreateTaskTool({ taskService, actionLogs });
+
+    const failure = await createTask
+      .execute!({ projectId: project.id, title: "Sitemap" }, withContext("tenant-default", "corr-down-1"))
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toHaveProperty("message", KEPT);
+    expect(await taskService.listByProject("tenant-default", project.id)).toMatchObject([{ title: "Sitemap" }]);
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager createTask failed and its error entry was not written (correlation corr-down-1): MongoNetworkError",
+    );
+    expect(logged.mock.calls.join("\n")).not.toContain("db.example.test");
+  });
+
+  it("assignTask fails with the kept Task's error, not the error entry's", async () => {
+    const { taskService, actionLogs, project } = await createDeps();
+    const task = await taskService.create({
+      tenantId: "tenant-default",
+      projectId: project.id,
+      title: "Sitemap",
+      correlationId: "seed",
+      actorName: "admin",
+    });
+    const logged = failAppends(actionLogs);
+    const assignTask = createAssignTaskTool({ taskService, actionLogs });
+
+    const failure = await assignTask
+      .execute!({ taskId: task.id, assignee: "design" }, withContext("tenant-default", "corr-down-2"))
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toHaveProperty("message", KEPT);
+    expect(await taskService.get("tenant-default", task.id)).toMatchObject({ assignee: "design" });
+    expect(logged).toHaveBeenCalledWith(
+      "[agents] project-manager assignTask failed and its error entry was not written (correlation corr-down-2): MongoNetworkError",
+    );
+    expect(logged.mock.calls.join("\n")).not.toContain("db.example.test");
+  });
+
+  it("still writes the error entry when the log works, and rethrows the call's error", async () => {
+    const { taskService, actionLogs } = await createDeps();
+    const context = withContext("tenant-default", "corr-refused");
+
+    await expect(
+      createCreateTaskTool({ taskService, actionLogs }).execute!({ projectId: "project-missing", title: "Sitemap" }, context),
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    await expect(
+      createAssignTaskTool({ taskService, actionLogs }).execute!({ taskId: "task-missing", assignee: "design" }, context),
+    ).rejects.toBeInstanceOf(TaskNotFoundError);
+
+    expect(await actionLogs.listByCorrelationId("tenant-default", "corr-refused")).toEqual([
+      expect.objectContaining({
+        toolName: "createTask",
+        status: "error",
+        projectId: "project-missing",
+        output: { error: "Project not found for tenant" },
+      }),
+      expect.objectContaining({
+        toolName: "assignTask",
+        status: "error",
+        taskId: "task-missing",
+        output: { error: "Task not found for tenant" },
+      }),
+    ]);
   });
 });
