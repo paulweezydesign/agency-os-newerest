@@ -42,3 +42,7 @@ Put the notes under `## Comments` in this file, one line per problem, with the p
 **How to prove it.** This ticket is done when every flow above has a result for each of the four screen reader setups and both phones, and each problem found has its own ticket.
 
 **Not in this ticket.** Anything the automated check already measures (listed above). The client portal (no Client is invited; ticket 12). Zoom to 400 % on desktop and Windows high-contrast mode, which are worth a later pass.
+
+## Comments
+
+- December 19: email (Resend) is now connected on the hosted beta, so in flow 5 Approve is no longer refused: it sends a real email to the test Client's contact address. Give the test Client an address you control and leave it in the pipeline form, as steps 6 to 8 of the ten-minute check in `docs/ship-checklist.md` do. An approved email cannot then be denied, so try Deny on the email flow 6 queues.

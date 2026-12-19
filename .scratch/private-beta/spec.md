@@ -4,7 +4,7 @@
 
 ## What this is
 
-The private beta is one allowlisted operator signing in with GitHub, working with real Clients, Projects and Tasks. Every outside service is switched off, nothing is sent automatically, and no payment is live. `docs/release-v1.md` defines it and `docs/ship-checklist.md` says where it stands and what only the owner can do.
+The private beta is one allowlisted operator signing in with GitHub, working with real Clients, Projects and Tasks. Some outside services are on: [What ships](../../docs/ship-checklist.md#what-ships) lists them. Nothing is sent automatically, and no payment is live. `docs/release-v1.md` defines it and `docs/ship-checklist.md` says where it stands and what only the owner can do.
 
 The readiness work checked the app in a browser, on a production build, against a database with access control on, and by reading every route's access check. It fixed what blocked the beta. It also turned up smaller faults that were left alone. Each one is a ticket in `issues/`.
 
@@ -19,7 +19,7 @@ On December 15 the follow-up branch took in `main` (up to `e89ce49`), and `docs/
 ## Reading a ticket
 
 - **Status** uses the labels in `docs/agents/triage-labels.md`. `ready-for-agent` means the fix is fully specified. `needs-triage` means the owner has a choice to make first. `ready-for-human` means only a person can do it.
-- **The fault** says whether it can happen in the beta as it ships, or only once a service that is off today is switched on.
+- **The fault** says whether it can happen in the beta as it ships, or only once a service that was off is switched on. That was judged on December 14, when every outside service was off. Some are on now ([What ships](../../docs/ship-checklist.md#what-ships)), so a fault tied to one of them can happen in the beta.
 - None of these blocks the first operator. A ticket that should be done before a second person is invited, or before a named service is switched on, says so.
 
 ## Not here

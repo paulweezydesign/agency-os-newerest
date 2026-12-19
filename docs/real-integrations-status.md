@@ -2,9 +2,9 @@
 title: "Real integrations: what is done and what is left"
 ---
 
-Updated December 15, 2026. This covers the work that replaced AgencyOS's in-memory stand-ins with real services ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)), and the fixes after it. Each piece of work has a ticket in `.scratch/real-integrations/issues/`; the ticket's status line says where it stands.
+Updated December 19, 2026. This covers the work that replaced AgencyOS's in-memory stand-ins with real services ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)), and the fixes after it. Each piece of work has a ticket in `.scratch/real-integrations/issues/`; the ticket's status line says where it stands.
 
-The private beta ships with every one of these services switched off. What stands between the code and that beta, and the steps only the owner can do, are in [the ship checklist](ship-checklist.md). Nothing on this page has to be finished first.
+Which of these services are on for the private beta is in [What ships](ship-checklist.md#what-ships). What stands between the code and that beta, and the steps only the owner can do, are in [the ship checklist](ship-checklist.md). Nothing on this page has to be finished first.
 
 ## Done, on `main`
 
@@ -30,7 +30,6 @@ The private beta ships with every one of these services switched off. What stand
 ## Waiting on the owner
 
 - **GitHub Actions is locked for an account-level reason.** No job has started since `7db991b`: Verify AgencyOS, CodeQL and the Copilot reviews. Until December 14 every commit was checked locally instead (typecheck, lint and the full suite on a clean checkout; the tests that need MongoDB were run against a local replica set for each change that touches stored data), and every Vercel preview build of the branch that ran to its end passed `npm run build` (lint, typecheck, tests, production build). Since December 15 the checks run on CircleCI instead (`.circleci/config.yml`, pull requests #45 and #46): lint, typecheck, the full suite against MongoDB 7.0.50 and the production build on Node 22 and 24, on every push. The Actions verify workflows were removed; only CodeQL is left on Actions. Once the account is unlocked, re-run the failed CodeQL jobs on the newest commit of `main`.
-- **Which service to switch on first.** Recommended: Resend, then Stripe in test mode. The variables for each service are in [Connecting outside services](integrations.md).
 - **Ticket 35's open decisions, before Linear is switched on.**
   - Confirm two departures from the design: a change applied from Linear does not move the version (only pushes do), and a change waits up to 2 seconds (8 waits of 250 ms) before the 503.
   - Every push sends the Task's assignee, so an assignee change made in Linear while a push of the Task is under way is lost, or left apart until the next push. The proposed fix: send the assignee only when it changed since Linear last took it, as ticket 31 does for the status.
@@ -40,9 +39,11 @@ The private beta ships with every one of these services switched off. What stand
 - **Merging ticket 35 to `main`**, once it is in a pull request. Merging to `main` redeploys Production.
 - **Running ticket 34's query.**
 
+Decided by December 17, 2026: which service to switch on first. [What ships](ship-checklist.md#what-ships) lists what is on.
+
 ## Before relying on each service
 
-Each service needs one real test with real credentials, because no adapter has made a live call yet. The checks are listed per service under "Live checks still to do" in [Connecting outside services](integrations.md). Also check the functions' maximum duration on Vercel: a push to Linear can take a little over two minutes while Linear is failing, and a push stopped part-way holds that Task's pushes to that tracker back for 5 minutes.
+Each service needs one real test with real credentials before you rely on it, the ones already on for the beta included ([What ships](ship-checklist.md#what-ships)). The checks are listed per service under "Live checks still to do" in [Connecting outside services](integrations.md). Also check the functions' maximum duration on Vercel: a push to Linear can take a little over two minutes while Linear is failing, and a push stopped part-way holds that Task's pushes to that tracker back for 5 minutes.
 
 ## Known limits
 

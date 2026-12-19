@@ -8,7 +8,7 @@ Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` 
 
 Last reconciled with the code on 2026-12-14. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
 
-`done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Apart from the OpenAI paths noted below, none has made a live call yet. The table below says what is real today.
+`done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Which are on for the beta is in [What ships](ship-checklist.md#what-ships). The table below says what is real today.
 
 | Area | State today |
 | --- | --- |
@@ -26,11 +26,11 @@ Last reconciled with the code on 2026-12-14. What is left before the private bet
 | Clients, Projects, Tasks, audit log, policy gates, artifacts, budget alerts, spawned agents, workflow runs, agent runs, tracker sync logs | Stored in MongoDB |
 | Design reviews, change requests, UAT checklists, Deposit requests, webhook event ledger | Stored in MongoDB. Review, change request and UAT decisions use compare-and-set updates |
 | Research knowledge base | Documents and their OpenAI embeddings stored in MongoDB. Needs `OPENAI_API_KEY` |
-| Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa | Real HTTP adapters, off until their variables are set. A requested action fails and names the missing variables; Slack notices and tracker mirrors are skipped. Not yet tried against the live services. Setup: `docs/integrations.md` |
+| Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa | Real HTTP adapters, off until their variables are set. [What ships](ship-checklist.md#what-ships) says which are on for the beta. For one that is off, a requested action fails and names the missing variables; Slack notices and tracker mirrors are skipped. Setup: `docs/integrations.md` |
 | Approving a client email, SOW send or deposit | Sends through Resend or creates the Stripe Checkout Session, once. Refused while the provider is not connected (for a deposit, also while the Stripe webhook is not); the gate stays pending |
-| Stripe, Linear and Monday.com webhooks | Verify the provider's signature over the raw body and apply each event once. Answer 503 until their signing secret is set. No real delivery yet |
+| Stripe, Linear and Monday.com webhooks | Verify the provider's signature over the raw body and apply each event once. Answer 503 until their signing secret is set. [What ships](ship-checklist.md#what-ships) says which are set for the beta |
 | Which services are connected | `/dashboard/connections`, with a read-only connection test for each service that offers one |
-| Agent chat (Project Manager and teammates) | Calls the model named by `MASTRA_MODEL`, default `openai/gpt-4o-mini`. Needs `OPENAI_API_KEY`: without it, or while `OPENAI_BASE_URL` is set, chat answers 503 at once and says why. Task tools write to MongoDB; the GitHub, Exa and knowledge base tools use the real adapters. Each operator's chat with each agent is kept in MongoDB with Mastra's observational memory ([Agent memory](agent-memory.md)) |
+| Agent chat (Project Manager and teammates) | Calls each agent's model: `MASTRA_MODEL_<AGENT>`, then `MASTRA_MODEL`, default `openai/gpt-4o-mini`. `LLM_PROVIDER=gateway` sends the call through Vercel AI Gateway; otherwise it goes to OpenAI with `OPENAI_API_KEY` ([What ships](ship-checklist.md#what-ships) says which the beta uses). Without the provider's credential (that key, or something for the gateway to sign in with), or while `OPENAI_BASE_URL` is set, chat answers 503 at once and says why. Task tools write to MongoDB; the GitHub, Exa and knowledge base tools use the real adapters. Each operator's chat with each agent is kept in MongoDB with Mastra's observational memory ([Agent memory](agent-memory.md)) |
 | Durable client pipeline (dry run) | Local development and Vercel Preview only, behind `AGENCYOS_DRY_RUN_WORKFLOW`. Production shows the older, non-durable pipeline form |
 | Bounded agent run (Task to brief) | Built, off by default, rejected in production. Never run against the live provider |
 | Operator pilot and AI draft suggestions | Built, off by default, cannot be enabled in Vercel Production. One live suggestion recorded on 2026-12-06 |
@@ -204,7 +204,7 @@ Note: Tickets 07 and 08 shipped both mirrors against in-memory tracker clients. 
 
 **Exit:** Phase 1 “essential” human integrations complete atop Paul-first set.
 
-Note: Built against stand-ins first. Since 2026-12-10 Figma, Slack and Stripe use real adapters and the Stripe webhook verifies real signatures; none has been connected to a live account yet.
+Note: Built against stand-ins first. Since 2026-12-10 Figma, Slack and Stripe use real adapters and the Stripe webhook verifies real signatures. [What ships](ship-checklist.md#what-ships) says which of them are connected on the beta.
 
 ---
 
@@ -239,7 +239,7 @@ Work added after the original board, October to December 2026. Each item names t
 - [x] Optional AI draft suggestions in the pilot. One live suggestion recorded on 2026-12-06
 - [x] CI runs lint, typecheck, tests and build on every push: on CircleCI since 2026-12-15 (`.circleci/config.yml`, pull requests #45 and #46), with MongoDB 7.0.50 because MongoDB 8.0 cannot start on CircleCI's hosts. GitHub Actions keeps only CodeQL
 - [x] Stop stand-in effects from reading as real. Every stand-in is replaced by a real adapter that stays off until configured, and a guard test keeps stand-ins out of runtime code. The approval queue shows what really happened, and gates approved under the stand-ins are shown as recorded without a provider reference, never as sent (ADR-0010, `docs/integrations.md`)
-- [ ] First live call for each outside service, starting with its connection test, then the live checks listed per service in `docs/integrations.md`
+- [ ] First live call for each outside service, starting with its connection test, then the live checks listed per service in `docs/integrations.md`. Start with the services already on for the beta ([What ships](ship-checklist.md#what-ships))
 - [x] Public health check and a hosted operations runbook: logs, rollback, stopping access, after an incident (2026-12-14, `docs/runbooks.md`)
 - [x] Sign-in and access audit: every route, Server Action and page pinned to its rule; safe response headers (2026-12-14, `docs/private-beta-auth.md`)
 - [x] Backup and restore tool with a rehearsed restore, the smallest database role, and a secrets scan of the whole history (2026-12-14, `docs/data-safety.md`)

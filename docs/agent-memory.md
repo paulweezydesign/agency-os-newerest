@@ -40,7 +40,7 @@ Observations stay per thread, but every agent also keeps **Client notes** in Mas
 
 If MongoDB cannot be reached when an agent is built (the store connects and makes its indexes then), the agent answers without memory from the browser's history, logs `[agents] agent memory unavailable: <error class>`, and tries memory again on the next message.
 
-If the Observer or Reflector call fails, Mastra stops the turn with an empty reply, and would on every later turn of that thread. AgencyOS answers the turn again from the thread's last 20 messages without observing, and logs `[agents] <agent> memory observation failed; answered from recent messages`. A wrong `AGENCYOS_AGENT_MEMORY_MODEL`, or a key without access to the model, shows up as that line on every message. Mastra retries an Observer call that failed with a network error or a 408, 429 or 5xx status for up to about 4 minutes before giving up, so during an OpenAI outage a reply can wait that long.
+If the Observer or Reflector call fails, Mastra stops the turn with an empty reply, and would on every later turn of that thread. AgencyOS answers the turn again from the thread's last 20 messages without observing, and logs `[agents] <agent> memory observation failed; answered from recent messages`. A wrong `AGENCYOS_AGENT_MEMORY_MODEL`, or a key without access to the model, shows up as that line on every message. Mastra retries an Observer call that failed with a network error or a 408, 429 or 5xx status for up to about 4 minutes before giving up, so during an outage of OpenAI or of AI Gateway a reply can wait that long.
 
 Mastra's own logging is off for memory, the Observer and the Reflector, as for the agents: a provider's error can carry the prompt.
 

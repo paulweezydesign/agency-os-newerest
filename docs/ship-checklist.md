@@ -2,9 +2,9 @@
 title: "Ship checklist: the private beta"
 ---
 
-Updated December 15, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
+Updated December 19, 2026. This is the one current list of what stands between AgencyOS and its private beta. It replaces the blocker list in [release-v1.md](release-v1.md) and the "Remaining release gates" in [v1-release-readiness.md](v1-release-readiness.md), which stay as dated records.
 
-Everything under "Where it stands" was checked on a local machine, on the code now on `main`. Pull request #40 took the main readiness work to `main` on December 14, and pull request #48 took the rest on December 15 ([After the merge](#after-the-merge) lists it). Nothing in this document was checked on the hosted site: those checks are the owner's, and they are listed in order below.
+Everything under "Where it stands" was checked on a local machine, on the code now on `main`. Pull request #40 took the main readiness work to `main` on December 14, and pull request #48 took the rest on December 15 ([After the merge](#after-the-merge) lists it). Nothing under "Where it stands" was checked on the hosted site: those checks are the owner's, and they are listed in order below.
 
 ## What ships
 
@@ -12,9 +12,20 @@ A private beta for one operator:
 
 - The owner signs in with GitHub. Only GitHub accounts on the allowlist get in.
 - Real Clients, Projects and Tasks, the approval queue and the audit log (`/dashboard/audit-log`), stored in MongoDB.
-- Every outside service is off: no email, no payments, no Slack, no tracker sync, no AI model. A request that needs one is refused and says which variables are missing. Each service can be switched on later, one at a time ([Connecting outside services](integrations.md)).
-- Connected on the beta since: Resend, Stripe (test mode, with its webhook secret) and OpenAI, by December 17, 2026 (keys last updated that afternoon, the Stripe key last). Approved emails now really send, and approved Deposits create test-mode Checkout links.
 - Not included: client sign-in to the portal, public lead capture, live payments, automatic outbound messages, more than one tenant.
+
+This table records the outside services as they are set for the beta's Production on Vercel. The repository cannot see those settings, so each row says when the owner last confirmed it.
+
+| Service | On the beta | How it is reached | Since | What it does on the beta | Last confirmed |
+| --- | --- | --- | --- | --- | --- |
+| Email (Resend) | On | `RESEND_API_KEY`, `AGENCYOS_EMAIL_FROM` | December 17, 2026 | Sends a client email or SOW once an operator approves it. Nothing is sent without that approval. | December 18 and 19, 2026, Paul |
+| Deposits (Stripe) | On, test mode | `STRIPE_SECRET_KEY` (a test-mode key) and `STRIPE_WEBHOOK_SECRET` | December 17, 2026 | An approved Deposit creates a test-mode Checkout link, and the webhook credits the Project once Stripe confirms the payment. No real money moves. | December 18 and 19, 2026, Paul |
+| AI model | On, through Vercel AI Gateway | `LLM_PROVIDER=gateway`, `AI_GATEWAY_API_KEY` | December 17, 2026; through the gateway since December 18 | Agent chat with the Project Manager and its teammates, agent memory, and **Run Project Manager evals** on the Evals page. | December 18 and 19, 2026, Paul |
+| OpenAI, direct | On | `OPENAI_API_KEY` | December 17, 2026 | The knowledge base's embeddings, which the Research teammate's knowledge tools use. It is why "AI model (OpenAI)" reads "Connected" on the Connections page. Draft suggestions and synthetic agent runs read the key too, but they stay off on Production whatever it is. | December 18 and 19, 2026, Paul |
+| Job kickoff (Vercel Workflow) | Off | `AGENCYOS_JOB_KICKOFF_ENABLED` is not set | | Nothing: a Project page has no "Start a job" section, and the job routes answer 404. | December 18 and 19, 2026, Paul |
+| Slack, GitHub (agent pull requests), Linear, Monday.com, Figma, Exa | Off | Their variables are not set | | Nothing. Slack notices and tracker mirrors are skipped. | December 18 and 19, 2026, Paul |
+
+Every other outside service is off until its variables are set ([Connecting outside services](integrations.md)), and a request that needs one is refused and names the missing variables.
 
 ## Where it stands
 
@@ -22,9 +33,9 @@ A private beta for one operator:
 | --- | --- | --- |
 | Sign-in | Done in the code | A production build offers GitHub only and refuses the seed passwords and a local demo session, even with the demo flag set. The allowlist is read again on every request, so a removed account is refused on its next request to a deployment built after the change. [Private-beta authentication](private-beta-auth.md) |
 | Who may call what | Done in the code | Every route, Server Action and page is listed with its rule and the test that pins it. The list fails when a new one appears without a rule. `npm run test:access` runs these tests alone. |
-| Outside services | Done in the code | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, the three webhook routes answered 503, and agent chat and the knowledge base refused at once with the same message. |
+| Outside services | Done in the code | Every service is a real adapter that does nothing until its variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). On a production build with no key, each connection test refused and named the missing variables, the three webhook routes answered 503, and agent chat and the knowledge base refused at once with the same message. Since December 17, 2026, email, Deposits (in test mode) and the AI model are connected on purpose: [What ships](#what-ships). |
 | Production build | Done locally | `npm run prod:check` builds the committed code in production mode and checks it over HTTP: signed out, with three sessions it must refuse, signed in, and after a restart. It passed 61 of 61 checks at commit `c6b8bf4`, and again at `d0996ee` on the follow-up branch. [What it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/prod-check/README.md) |
-| Approval queue | Done locally | The browser smoke test denied a gate (nothing sent), had an approval refused while email is not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. [What it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/smoke/README.md) |
+| Approval queue | Done locally | The browser smoke test, which runs locally with no provider key, denied a gate (nothing sent), had an approval refused because email was not connected (the gate stayed pending), sent two decisions at the same moment (one decision), and recorded a dry-run receipt exactly once. It passed 42 of 42 on December 15, 2026, and again at `d0996ee`. On the beta email is connected, so approving an email sends it: step 8 of the [ten-minute check](#ten-minute-check-on-the-hosted-site). [What it checks](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/ui-check/smoke/README.md) |
 | Data safety | Tool, rehearsal and role check done locally | A backup tool, a restore rehearsed into a second database with every kind of record the app stores, and two scans of the whole history for secrets (none found). The smallest database roles were proven on a local MongoDB with access control on: `npm run check:db-roles` runs the app, the operator pilot and the backup tool as restricted users and checks that each is refused everything else. [Data safety](data-safety.md) |
 | Operations | Written, not yet carried out | `GET /api/health`, and a runbook for hosted logs, rolling back, stopping access and what to check after an incident. [Hosted operations](runbooks.md#hosted-operations) |
 | Audit trail | Done in the code | Tasks, Clients, Projects, approvals, the client pipeline and the agents' tools each write an audit entry. If the entry for a Client or Project write cannot be written, the write is taken back and the operator is told nothing was saved. The browser smoke test creates a Project and finds its entry. Operators read the entries at `/dashboard/audit-log`, newest first, 50 to a page, filtered by correlation id if wanted. [Audit trail](architecture.md#audit-trail) |
@@ -76,7 +87,7 @@ Each step says where the detail is. Tick a box only after its "you should see".
    - `AUTH_URL`: `https://<production domain>`.
    - `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET`: from step 6.
    - `AGENCYOS_GITHUB_ADMIN_IDS`: your own numeric GitHub account id.
-   - Leave every outside service's variables unset, and leave the variables in the ["must stay unset" table](data-safety.md#every-variable-the-app-reads) unset.
+   - Leave the variables in the ["must stay unset" table](data-safety.md#every-variable-the-app-reads) unset. This first setup also left every outside service's variables unset. Services were then connected one at a time: [What ships](#what-ships) lists each one and since when.
 8. - [x] **Redeploy**, because a changed variable applies only to new deployments. While the Redeploy button is unavailable on the beta's Vercel team, a merge to `main` does the same. You should see `curl -i https://<production domain>/api/health` answer `200` and `{"status":"ok"}` ([Health check](runbooks.md#health-check)).
 
 ### Check the hosted site
@@ -157,10 +168,11 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 
 ## Decisions waiting on the owner
 
-- **Client email in the beta.** As it ships, an approved client email is refused because Resend is not connected. If you want approved emails to go out, connect Resend first and alone ([Email: Resend](integrations.md#email-resend)). Each email still needs your approval.
 - **How long a sign-in lasts.** A session lasts 30 days, and a copy of its cookie can be renewed for as long as the account stays on the allowlist ([Removing an account](private-beta-auth.md#removing-an-account)). Shortening it is a small code change. The options are in [ticket 02](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/issues/02-how-long-a-session-lasts-and-what-ends-it.md).
 - **A rate limit at Vercel's edge** for the sign-in paths. Not needed for sign-in itself, which takes no password; it only limits floods ([Sign-in endpoints](private-beta-auth.md#sign-in-endpoints-and-why-there-is-no-rate-limiter)).
 - **The Vercel plan.** On the Hobby plan runtime logs are kept for one hour and a rollback can only go to the deployment just before the current one ([Hosted logs](runbooks.md#hosted-logs)).
+
+Decided on December 17, 2026: **client email in the beta.** Resend is connected, so an approved client email is sent; each one still needs your approval ([What ships](#what-ships)).
 
 ## Known limits of this beta
 
@@ -168,15 +180,16 @@ npm run check:db-roles -- --mongod=/path/to/mongodb/bin/mongod --out /tmp/role-c
 - **Not tested with a screen reader or on a real phone.** The interface check measures contrast, focus, keyboard order, names and layout in a desktop browser at two sizes. It does not replace a person trying the pages.
 - **Some form errors still read only "Invalid request".** The seven dashboard forms (new Client, new Project, Task, artifact, record spend, bind GitHub repo, client email) say what is wrong next to the field that is wrong, mark that field and move focus to it. Other forms, such as the client pipeline's lead score, still say only "Invalid request". A form whose save fails keeps what was typed (passwords excepted) and shows the error. When the request does not go through at all, the form says "The save did not go through. Check your connection and try again." The design review form on a Project page also says when a proxy answered with an error page.
 - **A page that fails to render shows AgencyOS's own error page**, with Try again (which asks the server again), links to the dashboard and the home page, and a reference to quote. The reference is the one to search for in the function log; the error itself is never shown in the browser. It was seen in a development run, not on a production build.
-- **A chat reply that fails part-way stays incomplete.** The text that arrived stays, marked "Incomplete: the reply stopped here.", and the page says to try again; nothing resumes it. This needs the AI model connected, so it cannot happen in the beta as it ships.
+- **A chat reply that fails part-way stays incomplete.** The text that arrived stays, marked "Incomplete: the reply stopped here.", and the page says to try again; nothing resumes it. The AI model is on in the beta ([What ships](#what-ships)), so this can happen.
 - **The client portal works only in local development.** No hosted account can have the Client role.
 - **On a local machine, open the app at `http://localhost:3000`, not at `127.0.0.1`.** The page guard's redirects go to `localhost`, where a session cookie set for `127.0.0.1` is not sent. Step 3 of the ten-minute check shows whether the hosted site keeps its own address.
-- Limits of the outside services, once one is switched on, are in [Real integrations: what is done and what is left](real-integrations-status.md) and [Webhook safety, known gaps](webhook-safety.md#known-gaps).
+- **Deposits run in Stripe's test mode.** No Deposit takes real money, and a test payment is credited to the Project like a real one. Only the Connections page's **Test connection** for Stripe says which mode the key is in, and the app does not refuse a live key ([What ships](#what-ships)).
+- Limits of the outside services that are on ([What ships](#what-ships)), and of any switched on later, are in [Real integrations: what is done and what is left](real-integrations-status.md) and [Webhook safety, known gaps](webhook-safety.md#known-gaps).
 
 ## Later work
 
-- Ticket 35 (recognise a tracker's echo by version): its Linear half is built and waits on your decisions and Linear's live checks before Linear is switched on; its Monday.com half waits on Monday.com's live checks. Also tickets 36 to 39 from the combined review of tickets 30 to 33 and 35, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)). None of these touches the beta while the trackers stay off.
-- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/spec.md). None blocks the first operator. One belongs before a service is switched on: ticket 08 before Stripe. Tickets 10 and 17, which keep OpenAI's errors out of the function log once the AI model key is set, are resolved.
+- Ticket 35 (recognise a tracker's echo by version): its Linear half is built and waits on your decisions and Linear's live checks before Linear is switched on; its Monday.com half waits on Monday.com's live checks. Also tickets 36 to 39 from the combined review of tickets 30 to 33 and 35, and ticket 34's read-only query on Production ([Real integrations](real-integrations-status.md)).
+- The smaller faults found during the readiness work, one ticket each: [Private beta follow-ups](https://github.com/paulweezydesign/agency-os-newerest/blob/main/.scratch/private-beta/spec.md). None blocks the first operator. Tickets 10 and 17, which keep the model provider's errors out of the function log, are resolved.
 - A Content Security Policy that also limits scripts. It needs a nonce on every page ([Response headers](private-beta-auth.md#response-headers)).
 - An `Origin` or content-type check on the API routes, for the day AgencyOS runs on a custom domain that has other sites on its subdomains ([Session cookies and CSRF](private-beta-auth.md#session-cookies-and-csrf)).
 - Form errors that name the field.
