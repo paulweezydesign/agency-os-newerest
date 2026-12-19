@@ -1,3 +1,4 @@
+import { parseSeedPasswords } from "../prod-check/config.mjs";
 import { assertLocalContext } from "../workflow-demo/config.mjs";
 
 export const THEMES = ["dark", "light"];
@@ -113,14 +114,20 @@ export function checkEnvironment({ uri, pilotUri, port, secret, fontMock, profil
   };
 }
 
-/** Reads the development-only accounts out of src/lib/auth/seed-users.ts. */
-export function parseSeedUsers(source) {
-  const users = [...source.matchAll(/email:\s*"([^"]+)",\s*password:\s*"([^"]+)",\s*role:\s*"([^"]+)"/g)]
-    .map(([, email, password, role]) => ({ email, password, role }));
+/**
+ * Reads the development-only accounts out of src/lib/auth/seed-users.ts, and
+ * their passwords out of src/lib/demo/demo-credentials.ts.
+ */
+export function parseSeedUsers(source, credentialsSource) {
+  const passwords = parseSeedPasswords(credentialsSource);
+  const users = [...source.matchAll(/id:\s*"([^"]+)",\s*email:\s*"([^"]+)",\s*role:\s*"([^"]+)"/g)]
+    .map(([, id, email, role]) => ({ email, password: passwords[id], role }));
   const clientId = source.match(/SEED_CLIENT_ID\s*=\s*"([a-f0-9]{24})"/)?.[1];
   const operator = users.find(user => user.role === "agent-operator");
   const client = users.find(user => user.role === "client");
-  if (!operator || !client || !clientId) throw new Error("Could not read the seed operator and client from src/lib/auth/seed-users.ts");
+  if (!operator?.password || !client?.password || !clientId) {
+    throw new Error("Could not read the seed operator and client from src/lib/auth/seed-users.ts, with their passwords from src/lib/demo/demo-credentials.ts");
+  }
   return { operator, client, clientId };
 }
 

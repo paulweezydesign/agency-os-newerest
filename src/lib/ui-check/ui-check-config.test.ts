@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { seedUsers, SEED_CLIENT_ID } from "@/lib/auth/seed-users";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 import {
   PROFILES, checkDatabases, checkEnvironment, parseCheckArgs, parseSeedUsers, selectStates, validateCheckMongo,
 } from "../../../scripts/ui-check/config.mjs";
@@ -83,18 +84,21 @@ describe("ui-check app environment", () => {
 });
 
 describe("ui-check seed accounts", () => {
-  it("reads the operator, the client and the seed Client id from the source file", () => {
-    const source = readFileSync(path.resolve(__dirname, "../auth/seed-users.ts"), "utf8");
+  const source = readFileSync(path.resolve(__dirname, "../auth/seed-users.ts"), "utf8");
+  const credentialsSource = readFileSync(path.resolve(__dirname, "../demo/demo-credentials.ts"), "utf8");
+
+  it("reads the operator, the client and the seed Client id from the source files", () => {
     const operator = seedUsers.find((user) => user.role === "agent-operator")!;
     const client = seedUsers.find((user) => user.role === "client")!;
-    expect(parseSeedUsers(source)).toEqual({
-      operator: { email: operator.email, password: operator.password, role: operator.role },
-      client: { email: client.email, password: client.password, role: client.role },
+    expect(parseSeedUsers(source, credentialsSource)).toEqual({
+      operator: { email: operator.email, password: seedPasswords[operator.id], role: operator.role },
+      client: { email: client.email, password: seedPasswords[client.id], role: client.role },
       clientId: SEED_CLIENT_ID,
     });
   });
-  it("fails loudly when the file no longer has them", () => {
-    expect(() => parseSeedUsers("export const seedUsers = [];")).toThrow(/seed operator/);
+  it("fails loudly when the files no longer have them", () => {
+    expect(() => parseSeedUsers("export const seedUsers = [];", credentialsSource)).toThrow(/seed operator/);
+    expect(() => parseSeedUsers(source, 'export const seedPasswords = { "user-admin": "x" };')).toThrow(/seed operator/);
   });
 });
 

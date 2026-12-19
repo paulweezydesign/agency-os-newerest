@@ -2,7 +2,7 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import GitHub from "next-auth/providers/github";
 import type { JWT } from "next-auth/jwt";
-import { findSeedUser, type AppRole } from "@/lib/auth/seed-users";
+import type { AppRole } from "@/lib/auth/seed-users";
 import {
   isGitHubOAuthConfigured,
   isLocalDemoAuthEnabled,
@@ -46,9 +46,14 @@ const providers = [
     },
     authorize: async (credentials) => {
       if (typeof credentials?.email !== "string" || typeof credentials?.password !== "string") return null;
-      const user = findSeedUser(credentials.email, credentials.password);
-      if (!user) return null;
-      return { id: user.id, email: user.email, name: user.name, role: user.role, tenantId: user.tenantId };
+      // A literal NODE_ENV test, not demoEnabled: `next build` turns it into false and drops
+      // the import, so no production build contains the seed passwords (npm run prod:check).
+      if (process.env.NODE_ENV === "development") {
+        const { findSeedUser } = await import("@/lib/demo/demo-credentials");
+        const user = findSeedUser(credentials.email, credentials.password);
+        if (user) return { id: user.id, email: user.email, name: user.name, role: user.role, tenantId: user.tenantId };
+      }
+      return null;
     },
   })] : []),
 ];

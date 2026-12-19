@@ -33,4 +33,10 @@ describe("next.config.ts as next build loads it", () => {
 
     expect(config.poweredByHeader).toBe(false);
   });
+
+  it("keeps the module with the seed passwords out of every route's trace", async () => {
+    const config = await loadConfig(PHASE_PRODUCTION_BUILD, PROJECT_ROOT, { silent: true });
+
+    expect(config.outputFileTracingExcludes).toEqual({ "*": ["./src/lib/demo/demo-credentials.ts"] });
+  });
 });

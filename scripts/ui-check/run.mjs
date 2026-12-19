@@ -54,7 +54,8 @@ async function run(options) {
   const { uri, pilotUri } = checkDatabases(process.env.MONGODB_TEST_URI, id);
   const out = path.resolve(options.out);
   await mkdir(path.join(out, "screenshots"), { recursive: true });
-  const seed = parseSeedUsers(await readFile(path.join(root, "src/lib/auth/seed-users.ts"), "utf8"));
+  const seed = parseSeedUsers(await readFile(path.join(root, "src/lib/auth/seed-users.ts"), "utf8"),
+    await readFile(path.join(root, "src/lib/demo/demo-credentials.ts"), "utf8"));
   const report = {
     meta: { startedAt: new Date().toISOString(), themes: options.themes, viewports: options.viewports, only: options.only ?? null },
     entries: [], failed: [], notCovered: NOT_COVERED,

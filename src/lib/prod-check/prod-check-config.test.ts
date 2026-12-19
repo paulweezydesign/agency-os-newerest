@@ -1,14 +1,20 @@
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_TENANT_ID, seedUsers } from "@/lib/auth/seed-users";
 import { resolveActiveSessionIdentity, type SignedSessionIdentity } from "@/lib/auth/operator-identity";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 import {
-  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, githubToken, mustBeDynamic, parseProdCheckArgs, parseRouteTable,
-  parseSeedAdmin, prodEnvironment, routeTableProblems, validateProdCheckMongo,
+  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, filesContaining, filesUnder, githubToken, mustBeDynamic,
+  parseProdCheckArgs, parseRouteTable, parseSeedAdmin, parseSeedPasswords, prodEnvironment, routeTableProblems, tracedAppFiles,
+  validateProdCheckMongo,
 } from "../../../scripts/prod-check/config.mjs";
 
 const SERVER = "mongodb://127.0.0.1:27117/agencyos_verify_test?directConnection=true";
+const seedSource = readFileSync(path.resolve(__dirname, "../auth/seed-users.ts"), "utf8");
+const credentialsSource = readFileSync(path.resolve(__dirname, "../demo/demo-credentials.ts"), "utf8");
 
 describe("prod-check command line", () => {
   it("reads the documented options", () => {
@@ -118,10 +124,60 @@ describe("prod-check sessions", () => {
     // The same demo token is a real session where demo sign-in is on, so the refusal above is the build's doing.
     expect(identityOf(demoToken(seedAdmin), { ...config, environment: "development" })).toMatchObject({ id: seedAdmin.id, role: "admin" });
   });
-  it("reads the seed admin out of the source it builds", () => {
-    const source = readFileSync(path.resolve(__dirname, "../auth/seed-users.ts"), "utf8");
+  it("reads the seed admin, and its password, out of the source it builds", () => {
     const seedAdmin = seedUsers.find(user => user.role === "admin")!;
-    expect(parseSeedAdmin(source)).toEqual({ id: seedAdmin.id, email: seedAdmin.email, password: seedAdmin.password, role: "admin", tenantId: DEFAULT_TENANT_ID });
-    expect(() => parseSeedAdmin("export const seedUsers = [];")).toThrow();
+    expect(parseSeedAdmin(seedSource, credentialsSource))
+      .toEqual({ id: seedAdmin.id, email: seedAdmin.email, password: seedPasswords[seedAdmin.id], role: "admin", tenantId: DEFAULT_TENANT_ID });
+    expect(() => parseSeedAdmin("export const seedUsers = [];", credentialsSource)).toThrow(/seed admin/);
+    expect(() => parseSeedAdmin(seedSource, 'export const seedPasswords = { "user-other": "x" };')).toThrow(/no password/);
+  });
+});
+
+describe("prod-check build output", () => {
+  it("reads every seed password out of the module that holds them", () => {
+    expect(parseSeedPasswords(credentialsSource)).toEqual(seedPasswords);
+    expect(() => parseSeedPasswords("export const seedPasswords = {};")).toThrow(/seed passwords/);
+  });
+  it("searches the build output and the app's own files that the traces deploy, and nothing else", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "prod-check-config-test-"));
+    const at = (file: string) => path.join(root, ...file.split("/"));
+    const trace = { version: 1, files: ["../../../../package.json", "../../../../src/traced.ts", "../../../../node_modules/pkg/index.js", "../../chunks/1.js"] };
+    const serverTrace = { version: 1, files: ["../package.json", "../node_modules/next/server.js", "../src/server-traced.ts"] };
+    try {
+      for (const [file, text] of Object.entries({
+        ".next/next-server.js.nft.json": JSON.stringify(serverTrace),
+        ".next/server/app/api/route.js": "const a = \"first-marker\";",
+        ".next/server/app/api/route.js.nft.json": JSON.stringify(trace),
+        ".next/server/chunks/1.js": "nothing to find",
+        ".next/server/chunks/ssr/2.js.map": "{\"sourcesContent\":[\"second-marker\"]}",
+        ".next/static/chunks/3.js": "first-marker",
+        ".next/cache/webpack/4.pack": "second-marker",
+        "package.json": "{}",
+        "src/traced.ts": "export const traced = \"second-marker\";",
+        "src/server-traced.ts": "export const serverTraced = \"first-marker\";",
+        "src/untraced.ts": "export const untraced = \"first-marker\";",
+        "node_modules/pkg/index.js": "first-marker",
+        "node_modules/next/server.js": "second-marker",
+      })) {
+        await mkdir(path.dirname(at(file)), { recursive: true });
+        await writeFile(at(file), text);
+      }
+      const built = at(".next");
+
+      const output = await filesUnder(built, ["server", "static"]);
+      expect([...output].sort()).toEqual([
+        ".next/server/app/api/route.js", ".next/server/app/api/route.js.nft.json", ".next/server/chunks/1.js",
+        ".next/server/chunks/ssr/2.js.map", ".next/static/chunks/3.js",
+      ].map(at));
+      const traced = await tracedAppFiles(built);
+      expect([...traced].sort()).toEqual([".next/server/chunks/1.js", "package.json", "src/server-traced.ts", "src/traced.ts"].map(at));
+      expect((await filesContaining([...new Set([...output, ...traced])], ["first-marker", "second-marker"])).sort()).toEqual([
+        ".next/server/app/api/route.js", ".next/server/chunks/ssr/2.js.map", ".next/static/chunks/3.js", "src/server-traced.ts", "src/traced.ts",
+      ].map(at));
+      expect(await filesContaining(output, ["absent-marker"])).toEqual([]);
+      await expect(filesUnder(built, ["standalone"])).rejects.toThrow(/ENOENT/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

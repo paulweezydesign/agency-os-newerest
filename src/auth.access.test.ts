@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encode } from "next-auth/jwt";
 import { seedUsers } from "@/lib/auth/seed-users";
 import { getSessionContext } from "@/lib/auth/session-context";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 
 /**
@@ -159,7 +160,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
     expect(Object.keys(await providers.json())).toEqual(["github"]);
   });
 
-  it.each(seedUsers.map((user) => [user.email, user.password]))(
+  it.each(seedUsers.map((user) => [user.email, seedPasswords[user.id]]))(
     "does not accept the seed password of %s",
     async (email, password) => {
       const handle = await loadAuth(hosted);
@@ -175,7 +176,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
   it("does not accept a session that local demo sign-in issued, under either cookie name", async () => {
     const local = await loadAuth(localDemo);
     const admin = seedUsers[0]!;
-    const signedIn = await submitSeedPassword(local, LOCAL_ORIGIN, admin.email, admin.password);
+    const signedIn = await submitSeedPassword(local, LOCAL_ORIGIN, admin.email, seedPasswords[admin.id]);
     const localCookie = sessionCookieOf(signedIn)!.split(";")[0]!;
     // The password works locally, so the refusals in this block are not vacuous.
     expect(await identity(local, LOCAL_ORIGIN, [localCookie])).toEqual({

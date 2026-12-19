@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedUsers } from "@/lib/auth/seed-users";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 
 vi.mock("@/auth", () => ({ signIn: vi.fn() }));
 vi.mock("next-auth", () => ({ AuthError: class AuthError extends Error {} }));
@@ -11,7 +12,7 @@ import SignInPage from "./page";
 const render = async (searchParams: { callbackUrl?: string; error?: string } = {}) =>
   renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve(searchParams) }));
 
-const seedSecrets = seedUsers.flatMap((user) => [user.email, user.password]);
+const seedSecrets = seedUsers.flatMap((user) => [user.email, seedPasswords[user.id]]);
 
 beforeEach(() => {
   vi.stubEnv("AUTH_GITHUB_ID", "test-github-client-id");
