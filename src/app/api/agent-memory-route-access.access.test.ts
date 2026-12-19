@@ -3,7 +3,8 @@ import { auth } from "@/auth";
 import type { AuthSession } from "@/lib/auth/session-context";
 
 /**
- * The agent history and memory routes. Each must refuse an anonymous caller,
+ * The agent history and memory routes, and the memory route's PATCH that edits
+ * Client notes. Each must refuse an anonymous caller,
  * a Client and an unknown role before it loads memory, answer 404 for a name
  * no chat exists for, and still reach memory for an operator.
  */
@@ -25,18 +26,34 @@ const TENANT = "tenant-synthetic";
 
 type Route = {
   label: string;
+  method?: "GET" | "PATCH";
+  body?: unknown;
   handler: (request: Request, context: { params: Promise<{ name: string }> }) => Promise<Response>;
 };
 
 const routes: Route[] = [
   { label: "/agents/:name/history GET", handler: history.GET },
   { label: "/agents/:name/memory GET", handler: memory.GET },
+  {
+    label: "/agents/:name/memory PATCH",
+    method: "PATCH",
+    body: { action: "deleteClient", client: "Harbor Dental" },
+    handler: memory.PATCH,
+  },
 ];
 
 const session = (role: string, id = "synthetic-user", tenantId = TENANT): AuthSession => ({ user: { id, role, tenantId } });
 const setSession = (value: AuthSession) => vi.mocked(auth).mockResolvedValue(value as never);
 const call = (route: Route, name = "project-manager") =>
-  route.handler(new Request("http://localhost/api/test"), { params: Promise.resolve({ name }) });
+  route.handler(
+    new Request("http://localhost/api/test", {
+      method: route.method ?? "GET",
+      ...(route.body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(route.body) }),
+    }),
+    { params: Promise.resolve({ name }) },
+  );
 
 beforeEach(() => {
   vi.clearAllMocks();

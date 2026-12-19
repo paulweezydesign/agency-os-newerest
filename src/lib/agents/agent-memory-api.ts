@@ -3,6 +3,7 @@ import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import type { AuthSession } from "@/lib/auth/session-context";
 import { PROJECT_MANAGER_ROLE, isSeedTeammateRole } from "./seed-roster";
 import { agentChatMemory } from "./agent-memory";
+import { clientNoteEditSchema, saveClientNoteEdit } from "./client-notes-edit";
 import {
   readAgentMemoryView,
   readStoredChat,
@@ -26,7 +27,7 @@ export type AgentMemoryBody = { enabled: false } | ({ enabled: true } & AgentMem
 
 export type AgentMemoryApiResult<T> =
   | { status: 200; body: T }
-  | { status: 401 | 403 | 404 | 503; body: ErrorBody };
+  | { status: 400 | 401 | 403 | 404 | 409 | 503; body: ErrorBody };
 
 export const AGENT_MEMORY_UNAVAILABLE = "Agent memory can't be read right now. Try again in a moment.";
 
@@ -106,3 +107,49 @@ export const handleAgentMemoryView = (args: {
     enabled: true as const,
     ...(await readAgentMemoryView(memory, scope)),
   }));
+
+export type ClientNotesEditBody = { workingMemory: string };
+
+export const CLIENT_NOTE_CHANGED =
+  "That note changed since the panel opened, so nothing was saved. Refresh and try again.";
+export const AGENT_MEMORY_OFF = "Agent memory is off, so there are no notes to change.";
+
+/**
+ * PATCH /api/agents/[name]/memory: the signed-in operator changes or deletes
+ * one of their own shared Client notes from the "What I know" panel. The
+ * record changed is the session's own (`operator:<tenantId>:<userId>`), shared
+ * by all of their agents; the agent name in the path only picks the panel.
+ */
+export const handleClientNotesEdit = async ({
+  session,
+  agentName,
+  body,
+  loadMemory,
+}: {
+  session: AuthSession;
+  agentName: string;
+  body: unknown;
+  loadMemory: LoadMemory;
+}): Promise<AgentMemoryApiResult<ClientNotesEditBody>> => {
+  const denied = agentMemoryAccessError(session, agentName);
+  if (denied) return denied;
+  const access = resolveOperatorApiAccess(session);
+  if (access.status !== "allow") return { status: 403, body: { error: "Forbidden" } };
+  const edit = clientNoteEditSchema.safeParse(body);
+  if (!edit.success) return { status: 400, body: { error: "Invalid request" } };
+  const scope = agentChatMemory({
+    tenantId: access.context.tenantId,
+    userId: access.context.userId,
+    agentName,
+  });
+  try {
+    const memory = await loadMemory();
+    if (!memory) return { status: 404, body: { error: AGENT_MEMORY_OFF } };
+    const workingMemory = await saveClientNoteEdit(memory, scope, edit.data);
+    if (workingMemory === null) return { status: 409, body: { error: CLIENT_NOTE_CHANGED } };
+    return { status: 200, body: { workingMemory } };
+  } catch (error) {
+    reportReadFailure("notes edit", error);
+    return { status: 503, body: { error: AGENT_MEMORY_UNAVAILABLE } };
+  }
+};

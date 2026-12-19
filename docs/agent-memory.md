@@ -26,8 +26,9 @@ Observations stay per thread, but every agent also keeps **Client notes** in Mas
 
 - **The chat panel shows the stored conversation.** When an agent's chat opens, the panel loads the operator's thread with that agent from MongoDB (`GET /api/agents/<agent>/history`, the last 100 messages, as text), so the chat is the same after a reload and on another device. The browser's copy (`localStorage`, up to 100 messages) shows first while that loads, and stays when memory is off or can't be read. A turn whose reply failed or was stopped stays on screen after the stored messages, so **Try again** still works.
 - **New chat clears the screen, not the memory.** It records the moment in this browser, and stored messages from before it stay hidden here. The agent still remembers them, and another device still shows them.
-- **What I know.** A button on each agent's chat opens a read-only drawer (`GET /api/agents/<agent>/memory`) with the agent's current observations for this operator, when they were last updated and how many times the Reflector condensed them, plus the shared Client notes, listed by Client. Before the thread first reaches 20,000 tokens there are no observations, and the drawer says so.
-- Both routes read only the signed-in operator's own thread, named from the session's tenant and user, and write nothing. They are in `src/app/access-inventory.access.test.ts` and [Private beta auth](private-beta-auth.md).
+- **What I know.** A button on each agent's chat opens a drawer (`GET /api/agents/<agent>/memory`) with the agent's current observations for this operator, when they were last updated and how many times the Reflector condensed them, plus the shared Client notes, listed by Client. Before the thread first reaches 20,000 tokens there are no observations, and the drawer says so.
+- **Changing Client notes.** In the drawer, each Client note has **Edit** and **Delete**, and each Client has **Delete all** (with a second press to confirm). The drawer sends `PATCH /api/agents/<agent>/memory` with the change, and the server reads the stored notes, applies it, and writes them back with Mastra's `memory.updateWorkingMemory` under the operator's own resource, so every agent sees the change on its next message. An edit or delete names the note by its place and its current text: if an agent changed that note after the drawer loaded, nothing is saved, the route answers 409, and the drawer reloads the latest notes. Notes are 500 characters at most. Only the operator's own presses in the drawer change notes this way; agents still add notes only from what the operator says in chat.
+- Both routes use only the signed-in operator's own thread and notes, named from the session's tenant and user. The history route and the drawer's GET write nothing; the PATCH writes only that operator's Client notes. They are in `src/app/access-inventory.access.test.ts` and [Private beta auth](private-beta-auth.md).
 
 ## Settings
 
@@ -46,7 +47,8 @@ Mastra's own logging is off for memory, the Observer and the Reflector, as for t
 
 - **Editing or retrying an earlier message** in the chat panel does not rewind the agent's memory: the stored thread keeps the first attempt, and the edit arrives as a new turn.
 - **New chat is per browser.** Hiding earlier messages is kept in that browser only, and the agent's memory of them is unchanged.
-- **Notes can't be edited or deleted yet.** The What I know drawer is read-only.
+- **Observations can't be edited or deleted yet.** Only Client notes can be changed from the drawer.
+- **An edit can race an agent.** The write replaces the whole notes object. The 409 check covers the note being changed, but if an agent adds a note to another Client in the moment between the read and the write, that new note is lost.
 - **Only chat is remembered.** Bounded agent runs (Task to brief), the operator pilot's draft suggestions and the client pipeline do not use memory.
 - **Observations are per thread.** Mastra's resource scope for observations is deprecated, so the Project Manager does not see the rest of what an operator told the Design teammate, only the Client notes.
 - **Client notes go to every agent at once.** Every agent sees all of the operator's Client notes in its prompt, and its instructions keep each Client's notes to that Client's work.
