@@ -6,6 +6,7 @@ import type { AppRole } from "@/lib/auth/seed-users";
 import {
   isGitHubOAuthConfigured,
   isLocalDemoAuthEnabled,
+  isWithinSessionLimit,
   resolveGitHubOperator,
   resolveActiveSessionIdentity,
 } from "@/lib/auth/operator-identity";
@@ -31,6 +32,7 @@ declare module "next-auth/jwt" {
     role?: AppRole;
     tenantId?: string;
     authSource?: "github" | "demo";
+    signedInAt?: number;
   }
 }
 
@@ -84,8 +86,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.role = user.role;
         token.tenantId = user.tenantId;
         token.authSource = account.provider === "github" ? "github" : "demo";
+        token.signedInAt = Math.floor(Date.now() / 1000);
       }
-      return token;
+      // Past the limit, /api/auth/session clears the cookie instead of issuing it again.
+      return isWithinSessionLimit(token.signedInAt) ? token : null;
     },
     session: async ({ session, token }) => {
       const typed = token as JWT;

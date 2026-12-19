@@ -122,17 +122,21 @@ export function unexpectedLogLines(log) {
     .filter(line => /error|exception|unhandled|warn/i.test(line) && !CONTINUATION.test(line) && !EXPECTED_ERRORS.some(expected => expected.test(line)));
 }
 
+/** The sign-in time src/auth.ts writes into a session token: now, in seconds. */
+const signedInNow = () => Math.floor(Date.now() / 1000);
+
 /**
  * The session token Auth.js stores after a GitHub sign-in (src/auth.ts, the jwt callback).
  * @param {string} accountId
  */
 export const githubToken = accountId => ({
   sub: `github:${accountId}`, name: "Production check", email: "prod-check@example.test",
-  id: `github:${accountId}`, role: "admin", tenantId: "tenant-default", authSource: "github",
+  id: `github:${accountId}`, role: "admin", tenantId: "tenant-default", authSource: "github", signedInAt: signedInNow(),
 });
 
 /** A session token shaped as local demo sign-in issues it, for a seed account. */
-export const demoToken = ({ id, email, role, tenantId }) => ({ sub: id, email, id, role, tenantId, authSource: "demo" });
+export const demoToken = ({ id, email, role, tenantId }) =>
+  ({ sub: id, email, id, role, tenantId, authSource: "demo", signedInAt: signedInNow() });
 
 /** Reads the local demo passwords, by seed user id, out of src/lib/demo/demo-credentials.ts. */
 export function parseSeedPasswords(source) {

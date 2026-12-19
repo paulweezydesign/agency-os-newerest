@@ -45,6 +45,8 @@ export type SignedSessionIdentity = {
   role?: AppRole;
   tenantId?: string;
   authSource?: "github" | "demo";
+  /** Seconds since the epoch, written once at sign-in. */
+  signedInAt?: number;
 };
 
 export type SessionAuthConfig = {
@@ -55,6 +57,16 @@ export type SessionAuthConfig = {
 };
 
 /**
+ * Every session ends this long after sign-in. Auth.js gives the cookie a fresh
+ * expiry each time /api/auth/session issues it again, so the limit counts from
+ * the sign-in time the token carries instead.
+ */
+const SESSION_LIMIT_SECONDS = 7 * 24 * 60 * 60;
+
+export const isWithinSessionLimit = (signedInAt: number | undefined) =>
+  typeof signedInAt === "number" && Date.now() / 1000 - signedInAt < SESSION_LIMIT_SECONDS;
+
+/**
  * The JWT is signed by Auth.js, but its role is never taken as authority.
  * Re-evaluate the configured operator allowlist for every session read.
  */
@@ -62,6 +74,8 @@ export const resolveActiveSessionIdentity = (
   token: SignedSessionIdentity,
   config: SessionAuthConfig,
 ): { id: string; role: AppRole; tenantId: string } | null => {
+  if (!isWithinSessionLimit(token.signedInAt)) return null;
+
   if (token.authSource === "github") {
     const accountId = token.id?.match(/^github:([1-9][0-9]*)$/)?.[1];
     if (!accountId) return null;

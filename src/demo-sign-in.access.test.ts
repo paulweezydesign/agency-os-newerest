@@ -159,7 +159,7 @@ describe("password sign-in", () => {
 });
 
 const tokenShapes = (user: SeedUser): [string, Record<string, unknown>][] => {
-  const claims = { role: user.role, tenantId: user.tenantId };
+  const claims = { role: user.role, tenantId: user.tenantId, signedInAt: Math.floor(Date.now() / 1000) };
   return [
     ["as local demo sign-in issues it", { authSource: "demo", id: user.id, sub: user.id, email: user.email, name: user.name, ...claims }],
     ["with no auth source", { id: user.id, sub: user.id, ...claims }],

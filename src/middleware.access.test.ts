@@ -12,6 +12,10 @@ import { config, middleware } from "./middleware";
 const SECRET = "test-only-secret-not-used-in-any-deployment";
 const ORIGIN = "https://agencyos.example.com";
 const COOKIE = "__Secure-authjs.session-token";
+const DAY = 24 * 60 * 60;
+
+// The sign-in time src/auth.ts writes into the token, in seconds.
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
 const sessionCookie = async (token: Record<string, unknown>, secret = SECRET) =>
   `${COOKIE}=${await encode({ token, secret, salt: COOKIE })}`;
@@ -21,11 +25,12 @@ const visit = (path: string, cookie?: string) =>
 
 const passedThrough = (response: Response) => response.headers.get("x-middleware-next") === "1";
 
-const github = (accountId: number, claims: Record<string, unknown> = {}) =>
-  sessionCookie({ authSource: "github", id: `github:${accountId}`, sub: `github:${accountId}`, ...claims });
+const github = (accountId: number, claims: Record<string, unknown> = {}) => sessionCookie({
+  authSource: "github", id: `github:${accountId}`, sub: `github:${accountId}`, signedInAt: nowInSeconds(), ...claims,
+});
 
 const demo = (id: string, role: string) =>
-  sessionCookie({ authSource: "demo", id, sub: id, role, tenantId: "tenant-default" });
+  sessionCookie({ authSource: "demo", id, sub: id, role, tenantId: "tenant-default", signedInAt: nowInSeconds() });
 
 beforeEach(() => {
   // A production build with the demo flag left on by mistake.
@@ -79,6 +84,20 @@ describe("the page guard on a production build", () => {
     expect(passedThrough(await visit("/dashboard", outsider))).toBe(false);
   });
 
+  it("lets a session in until 7 days after sign-in, and sends it to sign-in from then on", async () => {
+    const lastMinute = await github(42, { signedInAt: nowInSeconds() - 7 * DAY + 60 });
+    const ended = await github(42, { signedInAt: nowInSeconds() - 7 * DAY });
+
+    expect(passedThrough(await visit("/dashboard", lastMinute))).toBe(true);
+    expect((await visit("/dashboard", ended)).headers.get("location")).toBe(`${ORIGIN}/signin?callbackUrl=%2Fdashboard`);
+  });
+
+  it("sends a session without a sign-in time to sign-in, as every session issued before the limit has none", async () => {
+    const response = await visit("/dashboard", await github(42, { signedInAt: undefined }));
+
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/signin?callbackUrl=%2Fdashboard`);
+  });
+
   it.each([
     ["user-admin", "admin", "/dashboard"],
     ["user-operator", "agent-operator", "/dashboard"],
@@ -92,7 +111,7 @@ describe("the page guard on a production build", () => {
   });
 
   it("does not accept a session encrypted with another secret", async () => {
-    const cookie = await sessionCookie({ authSource: "github", id: "github:42" }, "another-test-secret");
+    const cookie = await sessionCookie({ authSource: "github", id: "github:42", signedInAt: nowInSeconds() }, "another-test-secret");
 
     expect(passedThrough(await visit("/dashboard", cookie))).toBe(false);
   });

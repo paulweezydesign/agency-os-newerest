@@ -16,11 +16,14 @@ const production: SessionAuthConfig = {
   operatorIds: "43",
 };
 
+const signedInAt = Math.floor(Date.now() / 1000);
+
 const adminToken: SignedSessionIdentity = {
   authSource: "github",
   id: "github:42",
   role: "client", // A signed JWT role is not the current authorization policy.
   tenantId: "attacker-selected-tenant",
+  signedInAt,
 };
 
 describe("middleware session authorization", () => {
@@ -67,7 +70,7 @@ describe("middleware session authorization", () => {
 
   it("allows an approved agent operator but never grants client portal access", () => {
     const session = toMiddlewareAuthSession(
-      { authSource: "github", id: "github:43", role: "admin" },
+      { authSource: "github", id: "github:43", role: "admin", signedInAt },
       production,
     );
     expect(session?.user.role).toBe("agent-operator");
@@ -86,6 +89,7 @@ describe("middleware session authorization", () => {
       sub: "github:42",
       role: "admin",
       tenantId: "tenant-default",
+      signedInAt,
     } satisfies SignedSessionIdentity & { sub: string };
     expect(toMiddlewareAuthSession(unvalidatedToken, production)).toBeNull();
     // A token with the wrong sign-in origin must not be promoted to GitHub admin.
@@ -98,6 +102,7 @@ describe("middleware session authorization", () => {
       id: "user-client",
       role: "client",
       tenantId: "tenant-default",
+      signedInAt,
     };
     expect(toMiddlewareAuthSession(demoClient, production)).toBeNull();
     const devSession = toMiddlewareAuthSession(demoClient, {
