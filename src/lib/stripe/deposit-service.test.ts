@@ -186,6 +186,8 @@ describe("deposit service", () => {
       outcome: "credited",
       tenantId: "t1",
       projectId: project.id,
+      gateId: gate.id,
+      amount: 1000,
       depositTotal: 1000,
     });
     expect((await projects.get("t1", project.id))?.depositTotal).toBe(1000);
@@ -221,7 +223,28 @@ describe("deposit service", () => {
     });
     expect(
       await applyCheckoutCompleted(deps, { ...session, payment_status: "paid", amount_total: 1000 }),
-    ).toEqual({ outcome: "mismatch" });
+    ).toEqual({ outcome: "mismatch", tenantId: "t1", projectId: "p1", gateId: "g1" });
+    expect((await depositRequests.getBySessionId(session.id))?.status).toBe("open");
+  });
+
+  it("names the stored request's Tenant, Project and gate when the session names others", async () => {
+    const { depositRequests, projectRepository } = setup();
+    await depositRequests.create({ tenantId: "t1", projectId: "p1", gateId: "g1",
+      sessionId: "cs_test_other_scope", url: "https://checkout.stripe.com/c/pay/cs_test_other_scope",
+      amount: 1000, currency: "usd" });
+    const session = {
+      id: "cs_test_other_scope",
+      amount_total: 100_000,
+      currency: "usd",
+      payment_status: "paid" as const,
+      metadata: { tenantId: "t2", projectId: "p2", gateId: "g2" },
+    };
+    const deps = { depositRequests, projects: projectRepository };
+    const mismatch = { outcome: "mismatch", tenantId: "t1", projectId: "p1", gateId: "g1" };
+
+    expect(await applyCheckoutCompleted(deps, session)).toEqual(mismatch);
+    expect(await applyCheckoutPending(deps, { ...session, payment_status: "unpaid" })).toEqual(mismatch);
+    expect(await applyCheckoutFailed(deps, { ...session, payment_status: "unpaid" })).toEqual(mismatch);
     expect((await depositRequests.getBySessionId(session.id))?.status).toBe("open");
   });
 
@@ -238,7 +261,7 @@ describe("deposit service", () => {
       metadata: { tenantId: "t1", projectId: "p1", gateId: "g1" },
     };
     const deps = { depositRequests };
-    const scope = { tenantId: "t1", projectId: "p1" };
+    const scope = { tenantId: "t1", projectId: "p1", gateId: "g1" };
 
     expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
     expect(await applyCheckoutPending(deps, session)).toEqual({ outcome: "payment_processing", ...scope });
@@ -248,7 +271,7 @@ describe("deposit service", () => {
     expect((await depositRequests.getBySessionId(session.id))?.status).toBe("failed");
     expect(await applyCheckoutFailed(deps, { ...session, id: "cs_test_other" }))
       .toEqual({ outcome: "unknown_session" });
-    expect(await applyCheckoutPending(deps, { ...session, amount_total: 1 })).toEqual({ outcome: "mismatch" });
+    expect(await applyCheckoutPending(deps, { ...session, amount_total: 1 })).toEqual({ outcome: "mismatch", ...scope });
   });
 
   it("marks a failed Deposit request paid when Stripe then confirms the payment, and credits it once", async () => {
