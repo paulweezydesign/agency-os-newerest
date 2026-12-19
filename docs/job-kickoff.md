@@ -1,4 +1,6 @@
-# One-step job kickoff
+---
+title: "One-step job kickoff"
+---
 
 An operator types one description of the work on a Project page and presses **Start job**. AgencyOS then runs the kickoff on its own:
 
@@ -7,7 +9,7 @@ An operator types one description of the work on a Project page and presses **St
 3. The Job waits for an operator to press **Approve SOW** or **Deny** on the Job's card. Waiting costs nothing and survives redeploys.
 4. On approval, the Project Manager plans up to 12 Tasks from the SOW and creates them on the Project, assigned to seed teammates where it names one.
 
-A **Job** is one kickoff run for a Project (see CONTEXT.md). Its record in MongoDB (`jobs` collection) is what the dashboard reads; the workflow only decides the order.
+A **Job** is one kickoff run for a Project (see [CONTEXT.md](https://github.com/paulweezydesign/agency-os-newerest/blob/main/CONTEXT.md)). Its record in MongoDB (`jobs` collection) is what the dashboard reads; the workflow only decides the order.
 
 ## What the SOW approval is, and isn't
 
@@ -42,5 +44,5 @@ The kickoff waits on a `createHook` hook. Its token is built from the job id, so
 
 - `src/workflows/kickoff-job.ts`: the order. `src/workflows/kickoff-job-steps.ts`: the steps.
 - `src/lib/jobs/`: the Job record, kickoff service, Mastra writer and API.
-- `src/app/api/projects/[projectId]/jobs`, `src/app/api/jobs/[jobId]` and `.../decision`: the routes. Access rules are in docs/private-beta-auth.md.
+- `src/app/api/projects/[projectId]/jobs`, `src/app/api/jobs/[jobId]` and `.../decision`: the routes. Access rules are in [Private-beta authentication](private-beta-auth.md).
 - `src/app/dashboard/projects/[projectId]/job-kickoff.tsx`: the form and Job cards.

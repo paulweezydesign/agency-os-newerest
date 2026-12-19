@@ -19,6 +19,10 @@ title: "Workflows"
 4. After human approval (or in parallel for internal work), `buildMVPScaffold` records the MVP scaffold artifact.
 5. Agent action logs carry a `correlationId` across the chain.
 
+## One-step job kickoff
+
+When `AGENCYOS_JOB_KICKOFF_ENABLED=true`, a Project page has a **Start a job** form. Describe the work and press **Start job**: the Tech Lead drafts the brief, the Project Manager drafts the SOW, and the Job waits on its card for **Approve SOW** or **Deny**. Approving lets the Project Manager create the Tasks. It sends nothing to the Client: sending the SOW is still the `sow_send` policy gate above. See [One-step job kickoff](job-kickoff.md).
+
 ## Design review (+ Figma)
 
 1. Operator creates a design review with `assetUrl` and/or `figmaUrl`.

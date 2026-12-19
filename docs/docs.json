@@ -40,6 +40,7 @@
         "group": "Agents",
         "pages": [
           "agent-memory",
+          "job-kickoff",
           "evals",
           "issue-27-synthetic-workflow"
         ]
