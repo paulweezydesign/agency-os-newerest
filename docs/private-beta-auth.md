@@ -168,6 +168,7 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `projects/[projectId]/uat` | GET | Operator, or Client who owns the Project | `route.ts:20`, `:30`; owner check at `route.ts:40` | `route.ts:24`, `:45` |
 | `projects/[projectId]/uat` | POST | Operator | `route.ts:52` | `route.ts:66` |
 | `projects/[projectId]/uat/sign-off` | POST | Client who owns the Project | `route.ts:15`; owner check at `route.ts:26` | `route.ts:34` |
+| `evals/pm` | GET, POST | Operator | `src/lib/evals/pm-evals-api.ts` | `remaining-route-access.access.test.ts` |
 | `rag/ingest`, `rag/query` | POST | Operator | `src/lib/rag/rag-api.ts:58`, `:100` | `rag-api.ts:83`, `:117` |
 | `sync-logs` | GET | Operator | `route.ts:10` | `src/lib/linear/sync-logs-api.ts:29` |
 | `tasks/[taskId]` | PATCH | Operator | `route.ts:15` | `src/lib/tasks/tasks-api.ts:134` |

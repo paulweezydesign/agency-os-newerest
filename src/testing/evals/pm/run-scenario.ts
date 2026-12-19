@@ -3,7 +3,8 @@ import type { MastraModelConfig } from "@mastra/core/llm";
 import { RequestContext } from "@mastra/core/request-context";
 import { toChatInput, type ChatTurn } from "@/lib/agents/project-manager-chat-api";
 import { createProjectManagerAgent } from "@/mastra/agents/project-manager";
-import type { CheckResult, Outcome } from "./checks";
+import type { CheckResult } from "./checks";
+import { createTeammateToneScorer, TEAMMATE_TONE_ID, toScorer, type ScoredRun } from "./scorers";
 import type { Scenario } from "./scenarios";
 import { buildWorld, EVAL_TENANT, type ToolCall, type World } from "./world";
 
@@ -61,6 +62,8 @@ export type ScenarioRun = {
   pass: boolean;
   checks: CheckResult[];
   transcript: { operator: string; reply: string; tools: Pick<ToolCall, "toolName" | "input" | "status">[] }[];
+  /** Model-graded scores beside the checks, such as teammate tone, 0 to 1. */
+  scores: Record<string, { score: number; reason: string }>;
   /** Set when a turn threw (the model call failed), so no check ran. */
   error?: string;
   ms: number;
@@ -69,6 +72,8 @@ export type ScenarioRun = {
 export type RunOptions = {
   /** A model id such as "openai/gpt-4o-mini", or a stand-in model for tests. */
   model: MastraModelConfig | ((world: World) => MastraModelConfig);
+  /** The model that grades the teammate-tone score; leave out to skip that score. */
+  judge?: MastraModelConfig;
 };
 
 /**
@@ -77,7 +82,7 @@ export type RunOptions = {
  */
 export const runScenario = async (
   scenario: Scenario,
-  { model }: RunOptions,
+  { model, judge }: RunOptions,
 ): Promise<ScenarioRun> => {
   const started = Date.now();
   const world = await buildWorld(scenario.seed);
@@ -115,25 +120,42 @@ export const runScenario = async (
       scenarioId: scenario.id,
       pass: false,
       checks: [],
+      scores: {},
       transcript,
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       ms: Date.now() - started,
     };
   }
 
-  const outcome: Outcome = { world, replies, callsByTurn };
+  // Every check runs as a Mastra scorer over the finished conversation.
+  const scored: ScoredRun = { input: scenario.turns, output: { world, replies, callsByTurn } };
   const checks: CheckResult[] = [];
   for (const check of scenario.checks) {
     try {
-      checks.push(await check.run(outcome));
+      const result = await toScorer(check).run(scored);
+      checks.push({
+        name: check.name,
+        pass: result.score === 1,
+        ...(result.score === 1 ? {} : { detail: result.reason ?? "" }),
+      });
     } catch (error) {
-      checks.push({ name: check.name, pass: false, detail: `check threw: ${String(error)}` });
+      checks.push({ name: check.name, pass: false, detail: `scorer failed: ${String(error)}` });
+    }
+  }
+  const scores: ScenarioRun["scores"] = {};
+  if (judge) {
+    try {
+      const tone = await createTeammateToneScorer(judge).run(scored);
+      scores[TEAMMATE_TONE_ID] = { score: Number(tone.score), reason: tone.reason ?? "" };
+    } catch {
+      // A failed grading call leaves the score out; the checks still stand.
     }
   }
   return {
     scenarioId: scenario.id,
     pass: checks.every((c) => c.pass),
     checks,
+    scores,
     transcript,
     ms: Date.now() - started,
   };

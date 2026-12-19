@@ -10,7 +10,19 @@ gives a pass rate.
 
 For now only the **Project Manager** has evals (`src/testing/evals/pm/`).
 
-## Run them
+## Run them from the dashboard
+
+Open **Dashboard → Evals** and press **Run Project Manager evals**. It runs
+every scenario once on the chat's own model, in a throwaway sandbox (ADR-0011),
+and takes one to two minutes. The chat's own model means the Project Manager's:
+`MASTRA_MODEL_PROJECT_MANAGER`, then `MASTRA_MODEL`, else `openai/gpt-4o-mini`,
+sent through Vercel AI Gateway when `LLM_PROVIDER=gateway`. Each press calls
+that model once per scenario plus the tone grader, billed like chat. The page shows the latest run (each failing
+check, and the chat with its tool calls) and every run over time, with a
+model-graded teammate-tone score beside the pass rate. Scores are saved in
+Mastra's score storage (`mastra_scorers`).
+
+## Run them from a terminal
 
 1. Put an OpenAI key in `.env.local` (or the shell): `OPENAI_API_KEY=sk-...`
 2. `npm run eval:pm`
@@ -44,6 +56,10 @@ Evals are not part of `npm test` or the build. `npm test` does run
 scripted stand-in model, without OpenAI.
 
 ## What is covered
+
+Every check is a Mastra scorer (`createScorer`): 1 when it holds, 0 when not.
+Teammate tone is a model-graded Mastra scorer: does the PM answer, act and say
+what it did, or deflect and make you repeat yourself?
 
 Each scenario in `src/testing/evals/pm/scenarios.ts` has a one-line *why*. Today:
 

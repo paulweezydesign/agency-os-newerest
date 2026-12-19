@@ -28,6 +28,11 @@ vi.mock("@/lib/agent-runs/get-agent-run-service", () => ({
   getAgentRunRepository: factories.initialize,
   getAgentRunService: factories.initialize,
 }));
+vi.mock("@/lib/evals/get-eval-score-store", () => ({ withEvalScoreStore: factories.initialize }));
+vi.mock("@/lib/evals/run-pm-evals", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/evals/run-pm-evals")>()),
+  runPmEvalsInSandbox: factories.initialize,
+}));
 // Building the knowledge base does no I/O; its two methods are the storage calls.
 vi.mock("@/lib/rag/get-knowledge-base", () => ({
   getKnowledgeBase: () => ({ ingest: factories.initialize, query: factories.initialize }),
@@ -37,6 +42,7 @@ import * as workflow from "./clients/[clientId]/workflow/route";
 import * as pilot from "./operator-pilot/route";
 import * as pilotLead from "./operator-pilot/[id]/route";
 import * as agentRuns from "./projects/[projectId]/agent-runs/route";
+import * as pmEvals from "./evals/pm/route";
 import * as ragIngest from "./rag/ingest/route";
 import * as ragQuery from "./rag/query/route";
 
@@ -48,7 +54,7 @@ const LEAD_ID = "00000000-0000-4000-8000-000000000002";
 type RouteParams = { clientId: string; projectId: string; id: string };
 type Route = {
   label: string;
-  feature: "workflow" | "pilot" | "agent runs" | "knowledge base";
+  feature: "workflow" | "pilot" | "agent runs" | "knowledge base" | "evals";
   method: "GET" | "POST" | "PATCH";
   handler: (request: Request, context: { params: Promise<RouteParams> }) => Promise<Response>;
   query?: string;
@@ -68,6 +74,8 @@ const routes: Route[] = [
   { label: "/operator-pilot/:id PATCH", feature: "pilot", method: "PATCH", handler: pilotLead.PATCH, body: { kind: "assess", version: 0, requestId: RUN_ID, score: 70, reason: "Synthetic check" }, refusals: pilotWords },
   { label: "/projects/:id/agent-runs GET", feature: "agent runs", method: "GET", handler: agentRuns.GET, query: `?runId=${RUN_ID}`, refusals: standard },
   { label: "/projects/:id/agent-runs POST", feature: "agent runs", method: "POST", handler: agentRuns.POST, body: { runId: RUN_ID, fixtureId: FIXTURE.id }, refusals: standard },
+  { label: "/evals/pm GET", feature: "evals", method: "GET", handler: pmEvals.GET, refusals: standard },
+  { label: "/evals/pm POST", feature: "evals", method: "POST", handler: pmEvals.POST, body: {}, refusals: standard },
   { label: "/rag/ingest POST", feature: "knowledge base", method: "POST", handler: ragIngest.POST, body: { sourceId: "synthetic-source", title: "Synthetic note", text: "Synthetic text" }, refusals: standard },
   { label: "/rag/query POST", feature: "knowledge base", method: "POST", handler: ragQuery.POST, body: { query: "synthetic" }, refusals: standard },
 ];
@@ -98,6 +106,8 @@ beforeEach(() => {
   vi.stubEnv("AGENCYOS_AGENT_RUN_TENANT_ID", TENANT);
   vi.stubEnv("AGENCYOS_AGENT_RUN_PROJECT_ID", PROJECT_ID);
   vi.stubEnv("AGENCYOS_AGENT_RUN_MODEL", "test-model");
+  // Eval runs need the chat model connected before they reach the sandbox.
+  vi.stubEnv("OPENAI_API_KEY", "sk-synthetic");
   // The pilot handler logs the storage failure scripted above.
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
