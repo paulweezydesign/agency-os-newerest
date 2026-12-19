@@ -1,10 +1,12 @@
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { isSeedTeammateRole } from "@/lib/agents/seed-roster";
+import type { ClientService } from "@/lib/clients/client-service";
 import type { ArtifactService } from "@/lib/project-artifacts/artifact-service";
 import type { ProjectArtifact } from "@/lib/project-artifacts/schemas";
 import { ProjectNotFoundError, type ProjectService } from "@/lib/projects/project-service";
 import type { TaskService } from "@/lib/tasks/task-service";
 import type { JobApprovalPayload } from "./approval";
+import type { ClientNotesReader } from "./client-notes-for-job";
 import type { JobRepository } from "./job-repository";
 import type { KickoffWriter } from "./kickoff-writer";
 import {
@@ -70,6 +72,12 @@ export type KickoffServiceDeps = {
   actionLogs: AgentActionLogRepository;
   writer: KickoffWriter;
   runs: KickoffRuns;
+  /**
+   * The starting operator's notes about the Project's Client, so the brief and
+   * SOW start informed. Leave both out to draft from the job description alone.
+   */
+  clients?: Pick<ClientService, "get">;
+  clientNotes?: ClientNotesReader;
   now?: () => Date;
 };
 
@@ -146,6 +154,24 @@ export const createKickoffService = (deps: KickoffServiceDeps) => {
     return artifact;
   };
 
+  /**
+   * What the operator who started the Job has noted about the Project's Client.
+   * A failure here never stops the kickoff: the draft goes ahead without notes.
+   */
+  const notesFor = async (job: Job, clientId: string): Promise<string | null> => {
+    if (!deps.clients || !deps.clientNotes) return null;
+    try {
+      const client = await deps.clients.get(job.tenantId, clientId);
+      if (!client) return null;
+      return await deps.clientNotes({ tenantId: job.tenantId, userId: job.startedBy, clientName: client.name });
+    } catch (error) {
+      const kind =
+        error instanceof Error && /^[A-Za-z_$][A-Za-z0-9_$]{0,59}$/.test(error.name) ? error.name : "unknown error";
+      console.error(`[jobs] client notes unavailable: ${kind}`);
+      return null;
+    }
+  };
+
   /** Moves the Job to `state` unless it has already finished. */
   const moveTo = async (job: Job, state: Job["state"]) => {
     if (job.state === state || isFinishedJobState(job.state)) return job;
@@ -210,7 +236,11 @@ export const createKickoffService = (deps: KickoffServiceDeps) => {
       job = await moveTo(job, "drafting_brief");
       const project = await requireProject(tenantId, job.projectId);
 
-      const brief = await deps.writer.writeBrief({ projectName: project.name, description: job.description });
+      const brief = await deps.writer.writeBrief({
+        projectName: project.name,
+        description: job.description,
+        clientNotes: await notesFor(job, project.clientId),
+      });
       const artifact = await deps.artifacts.createProjectBrief({
         tenantId,
         projectId: job.projectId,
@@ -237,6 +267,7 @@ export const createKickoffService = (deps: KickoffServiceDeps) => {
         projectName: project.name,
         description: job.description,
         brief: { title: brief.title, body: brief.body },
+        clientNotes: await notesFor(job, project.clientId),
       });
       const artifact = await deps.artifacts.generateSOW({
         tenantId,

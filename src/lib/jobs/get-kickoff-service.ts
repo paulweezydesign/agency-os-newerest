@@ -1,4 +1,6 @@
 import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
+import { getAgentMemory } from "@/lib/agents/agent-memory";
+import { getClientService } from "@/lib/clients/get-client-service";
 import { connectMongo } from "@/lib/db/mongodb";
 import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
 import { getProjectService } from "@/lib/projects/get-project-service";
@@ -10,6 +12,7 @@ import {
   type KickoffRuns,
   type KickoffService,
 } from "./kickoff-service";
+import { createMemoryClientNotesReader } from "./client-notes-for-job";
 import { createMastraKickoffWriter } from "./mastra-kickoff-writer";
 import { createMongooseJobRepository } from "./mongoose-job-repository";
 
@@ -44,10 +47,11 @@ let cached: KickoffService | null = null;
 export const getKickoffService = async (): Promise<KickoffService> => {
   if (cached) return cached;
   await connectMongo();
-  const [projects, artifacts, tasks] = await Promise.all([
+  const [projects, artifacts, tasks, clients] = await Promise.all([
     getProjectService(),
     getArtifactService(),
     getTaskService(),
+    getClientService(),
   ]);
   cached = createKickoffService({
     jobs: createMongooseJobRepository(),
@@ -57,6 +61,8 @@ export const getKickoffService = async (): Promise<KickoffService> => {
     actionLogs: createMongooseAgentActionLogRepository(),
     writer: createMastraKickoffWriter(),
     runs: workflowKickoffRuns,
+    clients,
+    clientNotes: createMemoryClientNotesReader(async () => (await getAgentMemory())?.observational ?? null),
   });
   return cached;
 };

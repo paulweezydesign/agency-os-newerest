@@ -19,11 +19,14 @@ import {
   normalizePlannedTasks,
   type KickoffRuns,
 } from "./kickoff-service";
+import type { ClientNotesReader } from "./client-notes-for-job";
 import type { KickoffWriter } from "./kickoff-writer";
 
 const TENANT = "tenant-synthetic";
 
-const setup = async (overrides: { writer?: Partial<KickoffWriter>; runs?: Partial<KickoffRuns> } = {}) => {
+const setup = async (
+  overrides: { writer?: Partial<KickoffWriter>; runs?: Partial<KickoffRuns>; clientNotes?: ClientNotesReader } = {},
+) => {
   const clients = createClientService(createInMemoryClientRepository());
   const projects = createProjectService(
     createInMemoryProjectRepository(),
@@ -69,6 +72,7 @@ const setup = async (overrides: { writer?: Partial<KickoffWriter>; runs?: Partia
     writer,
     runs,
     now: () => new Date("2027-01-05T17:00:00.000Z"),
+    ...(overrides.clientNotes ? { clients, clientNotes: overrides.clientNotes } : {}),
   });
   return { service, jobs, tasks, artifacts, actionLogs, writer, runs, project };
 };
@@ -140,6 +144,41 @@ describe("kickoff service", () => {
     expect(ctx.writer.writeSow).toHaveBeenCalledWith(
       expect.objectContaining({ brief: { title: "Clinic website brief", body: "Goal: online booking." } }),
     );
+  });
+
+  it("drafts the brief and SOW from the starting operator's notes about the Project's Client", async () => {
+    const clientNotes = vi.fn<ClientNotesReader>(async () => "Preferences:\n- Hates purple");
+    const ctx = await setup({ clientNotes });
+    await runToApproval(ctx);
+
+    expect(clientNotes).toHaveBeenCalledWith({ tenantId: TENANT, userId: "user-operator", clientName: "Synthetic Dental" });
+    expect(ctx.writer.writeBrief).toHaveBeenCalledWith(
+      expect.objectContaining({ clientNotes: "Preferences:\n- Hates purple" }),
+    );
+    expect(ctx.writer.writeSow).toHaveBeenCalledWith(
+      expect.objectContaining({ clientNotes: "Preferences:\n- Hates purple" }),
+    );
+  });
+
+  it("drafts without notes when none can be read, and logs only the error's class", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ctx = await setup({
+      clientNotes: async () => {
+        throw new TypeError("secret-marker");
+      },
+    });
+    const job = await runToApproval(ctx);
+
+    expect(job.state).toBe("awaiting_approval");
+    expect(ctx.writer.writeBrief).toHaveBeenCalledWith(expect.objectContaining({ clientNotes: null }));
+    expect(error).toHaveBeenCalledWith("[jobs] client notes unavailable: TypeError");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("secret-marker");
+  });
+
+  it("drafts from the job description alone when no notes reader is set", async () => {
+    const ctx = await setup();
+    await runToApproval(ctx);
+    expect(ctx.writer.writeBrief).toHaveBeenCalledWith(expect.objectContaining({ clientNotes: null }));
   });
 
   it("records the approval, hands it to the workflow and refuses a second decision", async () => {

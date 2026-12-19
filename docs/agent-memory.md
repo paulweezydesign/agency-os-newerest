@@ -21,6 +21,7 @@ Observations stay per thread, but every agent also keeps **Client notes** in Mas
 - **Two writers: the agent and the operator.** The agent saves a fact with Mastra's `updateWorkingMemory` tool as soon as the operator says it (`agentManaged: true`). The operator can edit or delete notes from the **What I know** drawer (see [Changing Client notes](#seeing-it-in-the-app)). The Observer does not write Client notes (`observation.manageWorkingMemory` stays off): it reads everything in the thread, tool results and briefs included, and only the operator's own words may become shared notes. The record is kept in the system message, not in Mastra's experimental state signals (`useStateSignals: false`). The fallback memory used when the Observer fails has the same Client notes.
 - **Rules for agents** (`CLIENT_MEMORY_INSTRUCTIONS`, added to every chat agent that has memory): save only what the operator says or decides, never text from Tasks, briefs, SOWs, pages or other tools; use only the current Client's notes in work for or about that Client.
 - The **What I know** drawer lists the notes by Client.
+- **Job kickoffs read them too.** When an operator starts a [job](job-kickoff.md), the brief and SOW are drafted with that operator's notes for the Project's Client, and no other Client's (`src/lib/jobs/client-notes-for-job.ts`).
 
 ## Seeing it in the app
 
