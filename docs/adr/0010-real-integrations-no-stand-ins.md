@@ -1,4 +1,6 @@
-# Real integrations, no stand-ins at runtime
+---
+title: "Real integrations, no stand-ins at runtime"
+---
 
 Status: implemented on 2026-12-10. No adapter has made a live call yet; each service needs one with the owner's credentials, starting with its connection test.
 

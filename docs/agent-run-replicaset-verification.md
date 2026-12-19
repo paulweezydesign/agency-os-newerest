@@ -1,4 +1,6 @@
-# Bounded agent-run replica-set verification
+---
+title: "Bounded agent-run replica-set verification"
+---
 
 Verified 2026-11-14 against provider base `9ba0a3700cf4e9e51e11c6116a63aeb9b7e24e09` plus the local Task-index correction and tests described here. This supersedes the *local replica-set availability* limitation in the November 7–8 verification notes, not their protected Preview or live-provider limits.
 

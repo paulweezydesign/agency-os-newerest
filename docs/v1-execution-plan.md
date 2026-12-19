@@ -1,4 +1,6 @@
-# AgencyOS V1 execution plan
+---
+title: "AgencyOS V1 execution plan"
+---
 
 Date: 2026-11-07. Scope: a reviewable private-beta candidate, then one real-model internal delivery path. This is not a production rollout.
 

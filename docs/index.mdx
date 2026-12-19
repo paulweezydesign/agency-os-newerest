@@ -1,0 +1,21 @@
+---
+title: "AgencyOS"
+description: "Engineering docs for AgencyOS, the Next.js and Mastra monolith that runs the agency's client pipeline, projects and agents."
+---
+
+AgencyOS is a Next.js 15 App Router monolith that hosts Auth.js, MongoDB and Mastra agents in one deployable unit. These pages cover how to run it, how it is built and the decisions behind it.
+
+<CardGroup cols={2}>
+  <Card title="Runbooks" icon="terminal" href="/runbooks">
+    Bootstrap a local environment and handle day-to-day operations.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    How auth, data, the audit trail and outside services fit together.
+  </Card>
+  <Card title="Connecting outside services" icon="plug" href="/integrations">
+    Turn on Resend, Stripe, Slack, GitHub, Linear and the other adapters.
+  </Card>
+  <Card title="Architecture decisions" icon="scale-balanced" href="/adr/0001-mongodb-as-primary-store">
+    The ADRs that shaped v1.
+  </Card>
+</CardGroup>

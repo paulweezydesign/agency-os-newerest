@@ -4,8 +4,10 @@ import { runScenario, type ScenarioRun } from "./run-scenario";
 import { PM_SCENARIOS, type Scenario } from "./scenarios";
 
 export type SuiteOptions = {
-  /** Model id the Project Manager runs on, such as "openai/gpt-4o-mini". */
-  model: string;
+  /** The model the Project Manager runs on: an id such as "openai/gpt-4o-mini", or a gateway model. */
+  model: MastraModelConfig;
+  /** How the report names the model; defaults to the model id. */
+  label?: string;
   /** Grades teammate tone; leave out to skip it. */
   judge?: MastraModelConfig;
   trials?: number;
@@ -18,6 +20,7 @@ export type SuiteOptions = {
 /** Runs the Project Manager scenarios and summarises them. */
 export const runPmSuite = async ({
   model,
+  label,
   judge,
   trials = 1,
   only = [],
@@ -39,5 +42,6 @@ export const runPmSuite = async ({
       }
     }),
   );
-  return buildReport(scenarios, runs, { model, startedAt, trials });
+  const name = label ?? (typeof model === "string" ? model : "custom model");
+  return buildReport(scenarios, runs, { model: name, startedAt, trials });
 };

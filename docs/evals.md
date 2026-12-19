@@ -1,4 +1,6 @@
-# Agent evals
+---
+title: "Agent evals"
+---
 
 Evals play real conversations with an agent against an in-memory AgencyOS and
 score what it actually did: which tools it called, which Tasks exist at the
@@ -30,13 +32,21 @@ Optional settings:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `EVAL_MODEL` | `MASTRA_MODEL`, else `openai/gpt-4o-mini` | The model to test, so you can compare models |
+| `EVAL_MODEL` | `MASTRA_MODEL_PROJECT_MANAGER`, then `MASTRA_MODEL`, else `openai/gpt-4o-mini` | The model to test, so you can compare models |
+| `LLM_PROVIDER` | `openai` | `gateway` runs the evals through Vercel AI Gateway, with `AI_GATEWAY_API_KEY` in place of `OPENAI_API_KEY`. Gateway calls are billed by Vercel. |
 | `EVAL_TRIALS` | `3` | Runs per scenario |
 | `EVAL_SCENARIOS` | all | Comma-separated scenario ids, such as `create-then-assign` |
 | `EVAL_MIN_PASS_RATE` | none | Fail the command below this share, such as `0.8` |
 
 A full run is 13 scenarios × 3 trials, about 40 short chats on gpt-4o-mini.
 Nothing touches MongoDB, GitHub or the beta's data.
+
+To compare the two providers on the same model, run the suite twice and compare the two `pm-<time>.md` files:
+
+```bash
+npm run eval:pm
+LLM_PROVIDER=gateway npm run eval:pm
+```
 
 Evals are not part of `npm test` or the build. `npm test` does run
 `src/testing/evals/pm/harness.test.ts`, which checks the harness and its checks with a

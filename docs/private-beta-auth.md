@@ -1,4 +1,6 @@
-# Private-beta authentication configuration
+---
+title: "Private-beta authentication configuration"
+---
 
 ## Operator sign-in
 
@@ -130,6 +132,9 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | Route | Methods | Who | Checked at | Tenant scope |
 | --- | --- | --- | --- | --- |
 | `agents/[name]/chat` | POST | Operator | `route.ts:44`, `:59`, `:79` | `src/lib/agents/project-manager-chat-api.ts:249`, `src/lib/agents/teammate-chat-api.ts:92`, `route.ts:87` |
+| `agents/[name]/history` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:14` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
+| `agents/[name]/memory` | GET | Operator; 404 for a name no chat exists for | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:18` | `src/lib/agents/agent-memory-api.ts:76`; the thread is named from the session's tenant and user only |
+| `agents/[name]/memory` | PATCH | Operator; 404 for a name no chat exists for. Changes only the session's own Client notes | `src/lib/agents/agent-memory-api.ts:42`, called at `route.ts:35` | `src/lib/agents/agent-memory-api.ts:140`; the record is named from the session's tenant and user only |
 | `auth/[...nextauth]` | GET, POST | Public (sign-in itself) | Allowlist at `src/auth.ts:63` and `:87` | One fixed tenant, set by the allowlist |
 | `clients` | GET, POST | Operator | `route.ts:13`, `:24` | `src/lib/clients/clients-api.ts:104`, `:65` |
 | `clients/[clientId]` | GET | Operator | `route.ts:15` | `src/lib/clients/clients-api.ts:127` |
@@ -138,6 +143,8 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `clients/[clientId]/workflow` | GET, POST | Operator, and only while the dry-run workflow is switched on | `src/lib/client-pipeline/workflow-api.ts:15` | `workflow-api.ts:30`, `:50`, `:68`; the run must belong to the Client in the URL (`:51`) |
 | `health` | GET | Public, by design | None | Reads no tenant data; answers one status word |
 | `integrations/[integrationId]/check` | POST | Operator | `route.ts:13` | Reads no tenant data |
+| `jobs/[jobId]` | GET | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13` | `src/lib/jobs/jobs-api.ts:98`; the Job is read with the session's tenant |
+| `jobs/[jobId]/decision` | POST | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13` | `src/lib/jobs/jobs-api.ts:112`; the decision is recorded under the session's tenant |
 | `monday-sync-logs` | GET | Operator | `route.ts:10` | `src/lib/monday-sync/sync-logs-api.ts:29` |
 | `operator-pilot` | GET, POST | Operator; 404 for everyone while the pilot is off | `src/lib/operator-pilot/api.ts:87` | `api.ts:96`, `:113`, `:119` |
 | `operator-pilot/[id]` | GET, PATCH | Operator; 404 for everyone while the pilot is off | `src/lib/operator-pilot/api.ts:87` | `api.ts:97`, `:138` |
@@ -155,6 +162,7 @@ Paths are under `src/app/api/`; `route.ts` is the file in that folder. Line numb
 | `projects/[projectId]/design-reviews` | POST | Operator | `route.ts:36` | `design-reviews-api.ts:67` |
 | `projects/[projectId]/design-reviews/[reviewId]/decision` | POST | Client who owns the Project | `route.ts:17`; owner check at `design-reviews-api.ts:144` | `design-reviews-api.ts:151` |
 | `projects/[projectId]/github` | POST | Operator | `route.ts:14` | `src/lib/projects/projects-api.ts:232` |
+| `projects/[projectId]/jobs` | GET, POST | Operator; 404 for everyone while the job kickoff is off | `src/lib/jobs/jobs-api.ts:25`, called at `route.ts:13`, `:23` | `src/lib/jobs/jobs-api.ts:84`, `:63` |
 | `projects/[projectId]/spend` | POST | Operator | `route.ts:15` | `src/lib/projects/projects-api.ts:165` |
 | `projects/[projectId]/tasks` | GET, POST | Operator | `route.ts:18`, `:34` | `src/lib/tasks/tasks-api.ts:109`, `:77` |
 | `projects/[projectId]/uat` | GET | Operator, or Client who owns the Project | `route.ts:20`, `:30`; owner check at `route.ts:40` | `route.ts:24`, `:45` |
@@ -174,20 +182,21 @@ Tests: `src/app/api/session-route-access.test.ts` (24 route files), `src/app/api
 
 ### Server Actions
 
-A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and then checks the session with `getApiSessionAccessError` (`src/lib/auth/api-session-access.ts`), the same check the API routes make, before it opens its service. A caller who is not an operator gets `Unauthorized` or `Forbidden`, and the server opens no database connection. The action then hands the session to the same handler its API route uses, and the handler checks again. Line numbers were last checked on December 15, 2026.
+A Server Action is a public POST endpoint. Anyone who has its ID can call it with any arguments, from any page, so the check has to be inside the action. Each action below calls `auth()` and then checks the session with `getApiSessionAccessError` (`src/lib/auth/api-session-access.ts`), the same check the API routes make, before it opens its service. A caller who is not an operator gets `Unauthorized` or `Forbidden`, and the server opens no database connection. The action then hands the session to the same handler its API route uses, and the handler checks again. Line numbers were last checked on December 18, 2026.
 
 | File under `src/app/dashboard/` | Action | Who | Checked first at (action) | Checked again at (handler) | Tenant scope |
 | --- | --- | --- | --- | --- | --- |
-| `clients/actions.ts` | `createClientAction` | Operator | `actions.ts:21` | `src/lib/clients/clients-api.ts:48` | `clients-api.ts:65` |
-| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:22` | `src/lib/projects/projects-api.ts:77` | `projects-api.ts:85` |
-| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:30` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
-| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:72` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
-| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:56` | `src/lib/tasks/tasks-api.ts:69` | `tasks-api.ts:77` |
-| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:91` | `tasks-api.ts:126` | `tasks-api.ts:134` |
-| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:114` | `src/lib/projects/projects-api.ts:157` | `projects-api.ts:165` |
-| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:145` | `projects-api.ts:224` | `projects-api.ts:232` |
-| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:194` | `src/lib/project-artifacts/artifacts-api.ts:97` | `artifacts-api.ts:107` |
-| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:225` | `artifacts-api.ts:155` | `artifacts-api.ts:163` |
+| `clients/actions.ts` | `createClientAction` | Operator | `actions.ts:24` | `src/lib/clients/clients-api.ts:49` | `clients-api.ts:66` |
+| `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:25` | `src/lib/projects/projects-api.ts:78` | `projects-api.ts:86` |
+| `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:35` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
+| `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:75` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
+| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:74` | `src/lib/tasks/tasks-api.ts:70` | `tasks-api.ts:78` |
+| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:107` | `tasks-api.ts:127` | `tasks-api.ts:135` |
+| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:130` | `src/lib/projects/projects-api.ts:158` | `projects-api.ts:166` |
+| `projects/[projectId]/actions.ts` | `requestDepositAction` | Operator | `actions.ts:164` | `src/lib/stripe/deposits-api.ts:39` | `deposits-api.ts:56` |
+| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:196` | `projects-api.ts:225` | `projects-api.ts:233` |
+| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:243` | `src/lib/project-artifacts/artifacts-api.ts:98` | `artifacts-api.ts:108` |
+| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:271` | `artifacts-api.ts:156` | `artifacts-api.ts:164` |
 
 Three more actions are written inside pages. Each only calls Auth.js:
 

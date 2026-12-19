@@ -9,6 +9,7 @@ import {
   createProjectManagerAgent,
   type ProjectManagerAgent,
 } from "@/mastra/agents/project-manager";
+import { isAgentMemoryEnabled, loadAgentMemory } from "./agent-memory";
 import { getSpawnService } from "./get-spawn-service";
 import { requireAgentChatModel } from "./project-manager-chat-api";
 
@@ -28,8 +29,9 @@ export const getProjectManagerAgent = async (
   const clientService = await getClientService();
   const artifactService = await getArtifactService();
   const actionLogs = createMongooseAgentActionLogRepository();
+  const memory = await loadAgentMemory(env);
 
-  cached = createProjectManagerAgent({
+  const agent = createProjectManagerAgent({
     taskService,
     actionLogs,
     projectService,
@@ -37,6 +39,11 @@ export const getProjectManagerAgent = async (
     artifactService,
     github: getGitHubClient(),
     spawnService,
+    memory,
   });
-  return cached;
+  // Without the memory it should have, build again next time so memory comes back once the store is reachable.
+  if (memory || !isAgentMemoryEnabled(env)) {
+    cached = agent;
+  }
+  return agent;
 };

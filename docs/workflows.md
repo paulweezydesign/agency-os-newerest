@@ -1,4 +1,6 @@
-# Workflows
+---
+title: "Workflows"
+---
 
 ## Lead → onboard (client pipeline)
 
@@ -17,6 +19,10 @@
 4. After human approval (or in parallel for internal work), `buildMVPScaffold` records the MVP scaffold artifact.
 5. Agent action logs carry a `correlationId` across the chain.
 
+## One-step job kickoff
+
+When `AGENCYOS_JOB_KICKOFF_ENABLED=true`, a Project page has a **Start a job** form. Describe the work and press **Start job**: the Tech Lead drafts the brief, the Project Manager drafts the SOW, and the Job waits on its card for **Approve SOW** or **Deny**. Approving lets the Project Manager create the Tasks. It sends nothing to the Client: sending the SOW is still the `sow_send` policy gate above. See [One-step job kickoff](job-kickoff.md).
+
 ## Design review (+ Figma)
 
 1. Operator creates a design review with `assetUrl` and/or `figmaUrl`.
@@ -27,7 +33,7 @@
 
 - **Change Request** — impact fields; agency + client decision path, stored in MongoDB.
 - **UAT** — checklist items + sign-off (no e-sign vendor), stored in MongoDB.
-- **Deposit** — approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
+- **Deposit** — an operator starts one from the Deposits section of the Project page: entering an amount in dollars and choosing **Request deposit** opens an `invoice_or_deposit` policy gate, and nothing goes to Stripe until it is approved. Approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
 
 ## Scenario tests
 

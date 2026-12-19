@@ -1,4 +1,6 @@
-# AgencyOS v1 release readiness: November 29, 2026
+---
+title: "AgencyOS v1 release readiness: November 29, 2026"
+---
 
 **For what is left today, see [the ship checklist](ship-checklist.md), updated December 14, 2026.** This report is kept as the record of what was verified on November 29.
 
@@ -20,7 +22,7 @@ All hosted actions were synthetic and no external delivery occurred. A separate 
 
 ## Signed-in role and tenant evidence (isolated cloud runner)
 
-The [private access QA harness](../scripts/access-qa/README.md) passed against archived application commit `1edcd47d72b613107f0326ed920d556b4b6fe78f`, with a temporary second-tenant development fixture, actual Next.js HTTP routes, separate Auth.js cookie jars, and disposable loopback MongoDB 7.0.24. The anonymous caller received 401; the signed-in client received 403 for workflow start/read and gate denial; the second-tenant operator received 404 for client/workflow reads, workflow start/resume, and gate denial. The owner control succeeded. Rejected requests created no extra run, gate, or other-tenant audit entry, and the original gate stayed pending without effects.
+The [private access QA harness](https://github.com/paulweezydesign/agency-os-newerest/blob/main/scripts/access-qa/README.md) passed against archived application commit `1edcd47d72b613107f0326ed920d556b4b6fe78f`, with a temporary second-tenant development fixture, actual Next.js HTTP routes, separate Auth.js cookie jars, and disposable loopback MongoDB 7.0.24. The anonymous caller received 401; the signed-in client received 403 for workflow start/read and gate denial; the second-tenant operator received 404 for client/workflow reads, workflow start/resume, and gate denial. The owner control succeeded. Rejected requests created no extra run, gate, or other-tenant audit entry, and the original gate stayed pending without effects.
 
 The harness does not add an app route, a deployable identity, or a CI workflow. This confirms signed-in enforcement over HTTP in isolated QA, not additional account roles in the live Vercel Preview. No shared or customer database was used.
 

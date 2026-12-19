@@ -1,4 +1,6 @@
-# Repeatable local workflow demo
+---
+title: "Repeatable local workflow demo"
+---
 
 This demonstrates the existing deterministic synthetic lead workflow: saved Client → score/route → human gate → approval or denial → actual Mastra resume → persisted receipt and audit. It does not invoke an LLM or prove the broader brief/SOW/scaffold V1.
 

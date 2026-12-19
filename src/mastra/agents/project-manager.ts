@@ -1,5 +1,11 @@
 import { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
+import {
+  CLIENT_MEMORY_INSTRUCTIONS,
+  agentMemoryOption,
+  type ChatAgentMemory,
+} from "@/lib/agents/agent-memory";
+import { getModel } from "@/lib/llm/model";
 import { withoutMastraLogger } from "./without-mastra-logger";
 import type { ProjectManagerGithubToolDeps } from "../tools/github-tools";
 import { createProjectManagerGithubTools } from "../tools/github-tools";
@@ -21,6 +27,8 @@ export type ProjectManagerAgentDeps = ProjectManagerTaskToolDeps &
   Partial<Pick<ProjectLookupToolDeps, "clientService">> &
   Partial<Pick<ProjectBriefToolDeps, "artifactService">> & {
     model?: MastraModelConfig;
+    /** Observational memory: the operator's earlier chats, condensed. */
+    memory?: ChatAgentMemory;
   };
 
 export const PROJECT_MANAGER_INSTRUCTIONS = `You are the Project Manager (agent) for AgencyOS.
@@ -46,8 +54,11 @@ export const createProjectManagerAgent = (deps: ProjectManagerAgentDeps) =>
   withoutMastraLogger(new Agent({
     id: PROJECT_MANAGER_AGENT_NAME,
     name: "Project Manager",
-    instructions: PROJECT_MANAGER_INSTRUCTIONS,
-    model: deps.model ?? process.env.MASTRA_MODEL ?? "openai/gpt-4o-mini",
+    instructions: deps.memory
+      ? `${PROJECT_MANAGER_INSTRUCTIONS}\n\n${CLIENT_MEMORY_INSTRUCTIONS}`
+      : PROJECT_MANAGER_INSTRUCTIONS,
+    model: deps.model ?? getModel("project-manager"),
+    ...(deps.memory ? { memory: agentMemoryOption(deps.memory) } : {}),
     tools: {
       ...createProjectManagerTaskTools(deps),
       ...createProjectManagerGithubTools(deps),

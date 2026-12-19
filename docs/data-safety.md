@@ -1,4 +1,6 @@
-# Data safety
+---
+title: "Data safety"
+---
 
 How to keep the private beta's data safe: a backup that has been restored at least once, a database user that can do no more than the app needs, and secrets kept where they belong.
 
@@ -317,6 +319,9 @@ From `src/lib/integrations/registry.ts` and from every `process.env` read in `sr
 | `FIGMA_ACCESS_TOKEN` | Figma deep-links on design reviews | Optional | Yes |
 | `EXA_API_KEY` | Web research for the Research teammate | Optional | Yes |
 | `OPENAI_API_KEY`, `AGENCYOS_EMBEDDING_MODEL`, `MASTRA_MODEL` | Agent chat, knowledge base embeddings, draft suggestions. `MASTRA_MODEL` defaults to `openai/gpt-4o-mini` | Optional | The key, yes |
+| `LLM_PROVIDER`, `AI_GATEWAY_API_KEY`, `MASTRA_MODEL_<AGENT>` | `LLM_PROVIDER=gateway` sends agent model calls through Vercel AI Gateway, billed by Vercel by use; `AI_GATEWAY_API_KEY` signs in outside Vercel. `MASTRA_MODEL_<AGENT>` sets one agent's model ([Connecting outside services](integrations.md#ai-model-and-knowledge-base-openai)) | Optional. Leave `LLM_PROVIDER` unset unless gateway billing is agreed | The key, yes |
+| `AGENCYOS_JOB_KICKOFF_ENABLED` | The [one-step job kickoff](job-kickoff.md) on Project pages and its routes. Runs on Vercel Workflow, billed by Vercel by use | Optional. Off unless that billing is agreed | No |
+| `AGENCYOS_AGENT_MEMORY`, `AGENCYOS_AGENT_MEMORY_MODEL` | [Agent memory](agent-memory.md): on wherever `MONGODB_URI` is set unless `off`; the Observer's model defaults to `openai/gpt-5-mini` | Optional | No |
 | `AGENCYOS_OPERATOR_PILOT`, `AGENCYOS_OPERATOR_PILOT_MONGODB_URI`, `AGENCYOS_OPERATOR_PILOT_REAL_LEADS`, `AGENCYOS_OPERATOR_PILOT_AI_DRAFT` | The [operator pilot](operator-pilot.md). Off on Production whatever the values | Only if you run the pilot on a protected Preview | The URI, yes |
 
 `AUTH_TRUST_HOST` is read by Auth.js, not by the app's code ([Private-beta authentication](private-beta-auth.md)). Details of each outside service are in [Connecting outside services](integrations.md).

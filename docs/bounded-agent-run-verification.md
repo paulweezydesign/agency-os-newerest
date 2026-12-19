@@ -1,4 +1,6 @@
-# Bounded agent-run implementation and verification
+---
+title: "Bounded agent-run implementation and verification"
+---
 
 Date: 2026-11-07. Branch: `integrate/v1-review-candidate`.
 

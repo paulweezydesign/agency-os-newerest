@@ -11,6 +11,12 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
+import { InMemoryStore } from "@mastra/core/storage";
+import {
+  AGENT_MEMORY_DEFAULT_MODEL,
+  CLIENT_MEMORY_INSTRUCTIONS,
+  createAgentMemory,
+} from "@/lib/agents/agent-memory";
 import {
   PROJECT_MANAGER_INSTRUCTIONS,
   createProjectManagerAgent,
@@ -87,5 +93,15 @@ describe("project-manager agent", () => {
     const agent = createProjectManagerAgent(createAgentDeps(true));
 
     expect(agent.__getLogger()).toBe(noopLogger);
+  });
+});
+
+describe("project-manager agent with memory", () => {
+  it("is told how to keep the shared Client notes only when it has memory", async () => {
+    const memory = createAgentMemory({ storage: new InMemoryStore(), model: AGENT_MEMORY_DEFAULT_MODEL });
+    const withMemory = createProjectManagerAgent({ ...createAgentDeps(), memory });
+    const without = createProjectManagerAgent(createAgentDeps());
+    expect(await withMemory.getInstructions()).toContain(CLIENT_MEMORY_INSTRUCTIONS);
+    expect(await without.getInstructions()).toBe(PROJECT_MANAGER_INSTRUCTIONS);
   });
 });

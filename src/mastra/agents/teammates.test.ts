@@ -1,6 +1,12 @@
 import { noopLogger } from "@mastra/core/logger";
 import { describe, expect, it } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { InMemoryStore } from "@mastra/core/storage";
+import {
+  AGENT_MEMORY_DEFAULT_MODEL,
+  CLIENT_MEMORY_INSTRUCTIONS,
+  createAgentMemory,
+} from "@/lib/agents/agent-memory";
 import { SEED_TEAMMATE_ROLES } from "@/lib/agents/seed-roster";
 import {
   createAllSeedTeammateAgents,
@@ -144,6 +150,27 @@ describe("seed teammate agents", () => {
     expect(seeds).toHaveLength(SEED_TEAMMATE_ROLES.length);
     for (const agent of [...seeds, spawned]) {
       expect(agent.__getLogger()).toBe(noopLogger);
+    }
+  });
+});
+
+describe("teammates with memory", () => {
+  it("are told how to keep the shared Client notes only when they have memory", async () => {
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const memory = createAgentMemory({ storage: new InMemoryStore(), model: AGENT_MEMORY_DEFAULT_MODEL });
+    const spawnedOptions = { id: "spawned:spawn-1", specialization: "motion-design", justification: "Need trailer motion" };
+
+    for (const agent of [
+      createTeammateAgent("design", { actionLogs, memory }),
+      createSpawnedTeammateAgent(spawnedOptions, { actionLogs, memory }),
+    ]) {
+      expect(await agent.getInstructions()).toContain(CLIENT_MEMORY_INSTRUCTIONS);
+    }
+    for (const agent of [
+      createTeammateAgent("design", { actionLogs }),
+      createSpawnedTeammateAgent(spawnedOptions, { actionLogs }),
+    ]) {
+      expect(await agent.getInstructions()).not.toContain(CLIENT_MEMORY_INSTRUCTIONS);
     }
   });
 });
