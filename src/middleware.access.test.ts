@@ -150,11 +150,16 @@ describe("what the page guard covers", () => {
     },
   );
 
-  // These check access themselves; see the route and Server Action tests.
-  it.each(["/api/clients", "/api/auth/session", "/api/webhooks/stripe", "/signin", "/"])(
-    "does not run for %s",
-    (url) => {
-      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  it.each(["/signin", "/"])("does not run for %s", (url) => {
+    expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  });
+
+  // These check access themselves; see the route tests. The middleware runs for them
+  // only to refuse a write from another origin (middleware.api-origin.test.ts).
+  it.each(["/api/clients", "/api/auth/session", "/api/webhooks/stripe"])(
+    "does not send a signed-out request to %s to sign-in",
+    async (path) => {
+      expect(passedThrough(await visit(path))).toBe(true);
     },
   );
 });

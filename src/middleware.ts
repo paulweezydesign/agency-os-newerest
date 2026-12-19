@@ -6,8 +6,46 @@ import { findSeedClientIdForUser } from "@/lib/auth/seed-users";
 import { resolvePortalAccess } from "@/lib/auth/portal-access";
 import { toMiddlewareAuthSession } from "@/lib/auth/middleware-session";
 
+const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
+// Auth.js requires its own CSRF token there, and webhooks are sent by servers and signed.
+const CHECKED_ELSEWHERE = ["/api/auth/", "/api/webhooks/"];
+
+// Next.js also serves a route at a percent-encoded path that decodes to it, such as
+// /api%2Fclients for /api/clients, and nextUrl keeps the encoding.
+const decodePathname = (pathname: string) => {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+};
+
+/**
+ * A write to the API that the browser sent for a page on another origin. Sec-Fetch-Site
+ * decides whenever the browser sends it: Next.js writes a loopback host as localhost in
+ * nextUrl, so the Origin of a page opened at 127.0.0.1 never equals nextUrl.origin. A
+ * request with neither header passes: browsers send an Origin with every write from
+ * another origin, so it did not come from such a page.
+ */
+const isCrossOriginApiWrite = (request: NextRequest, pathname: string) => {
+  if (SAFE_METHODS.includes(request.method)) return false;
+  if (CHECKED_ELSEWHERE.some((prefix) => pathname.startsWith(prefix))) return false;
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null) return site !== "same-origin";
+  const origin = request.headers.get("origin");
+  return origin !== null && origin !== request.nextUrl.origin;
+};
+
 export const middleware = async (request: NextRequest) => {
   const { pathname } = request.nextUrl;
+  const routedPathname = decodePathname(pathname);
+  if (routedPathname.startsWith("/api/")) {
+    // Each route checks the session itself.
+    return isCrossOriginApiWrite(request, routedPathname)
+      ? NextResponse.json({ error: "Forbidden" }, { status: 403 })
+      : NextResponse.next();
+  }
+
   const isDashboard = pathname.startsWith("/dashboard");
   const isPortal = pathname.startsWith("/portal");
 
@@ -49,5 +87,5 @@ export const middleware = async (request: NextRequest) => {
 };
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/portal/:path*"],
+  matcher: ["/dashboard/:path*", "/portal/:path*", "/api/:path*"],
 };
