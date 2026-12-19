@@ -86,7 +86,7 @@ describe("shared Client working memory", () => {
     return memory;
   };
 
-  it("is one record per operator, kept as Client notes, that the agent and the Observer both update", () => {
+  it("is one record per operator, kept as Client notes, that only the chat agent updates", () => {
     const memory = createAgentMemory({ storage: new InMemoryStore(), model: AGENT_MEMORY_DEFAULT_MODEL });
     for (const view of [memory.observational, memory.history]) {
       expect(view.getMergedThreadConfig().workingMemory).toMatchObject({
@@ -97,9 +97,11 @@ describe("shared Client working memory", () => {
         useStateSignals: false,
       });
     }
-    expect(memory.observational.getMergedThreadConfig().observationalMemory).toMatchObject({
-      observation: { manageWorkingMemory: true },
-    });
+    // The Observer reads tool results and briefs too, so it must not write shared Client notes.
+    const observation = (memory.observational.getMergedThreadConfig().observationalMemory as {
+      observation?: { manageWorkingMemory?: boolean };
+    }).observation;
+    expect(observation?.manageWorkingMemory).not.toBe(true);
   });
 
   it("keeps preferences, decisions, contacts and constraints per Client", () => {

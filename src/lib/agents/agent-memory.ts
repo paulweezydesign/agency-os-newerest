@@ -63,9 +63,10 @@ export type ClientWorkingMemory = z.infer<typeof clientWorkingMemorySchema>;
 /**
  * Working memory for both views of an operator's threads. Resource scope makes
  * it one record per operator (`operator:<tenantId>:<userId>`), read by every
- * agent thread of theirs. The agent may update it as it chats (agentManaged),
- * and the Observer fills in what the agent missed (manageWorkingMemory below).
- * It is kept in the system message, not in Mastra's experimental state signals.
+ * agent thread of theirs. Only the chat agent updates it (agentManaged), under
+ * CLIENT_MEMORY_INSTRUCTIONS; the Observer does not (see manageWorkingMemory
+ * below). It is kept in the system message, not in Mastra's experimental state
+ * signals.
  */
 const clientWorkingMemory = {
   enabled: true,
@@ -125,8 +126,9 @@ export const createAgentMemory = ({
           scope: "thread",
           observation: {
             messageTokens,
-            // The Observer also files Client facts the agent didn't save itself.
-            manageWorkingMemory: true,
+            // Not manageWorkingMemory: the Observer would file facts from
+            // everything in the thread, tool results and briefs included, and
+            // only the operator's own words may become shared Client notes.
             // Vercel can stop a function once the reply is sent, which would cut
             // background buffering short. Observe and reflect in the request instead.
             bufferTokens: false,
