@@ -228,7 +228,7 @@ export const createPolicyGateEffects = (
     };
   };
 
-  const readDeposit = async (input: PolicyGateEffectInput) => {
+  const readDeposit = async (input: Pick<PolicyGateEffectInput, "tenantId" | "payload" | "projectId">) => {
     let deposit: ReturnType<typeof readDepositEffectPayload>;
     try {
       deposit = readDepositEffectPayload(input);
@@ -244,7 +244,9 @@ export const createPolicyGateEffects = (
   };
 
   // Reads only AgencyOS records; never a provider.
-  const resolve = async (input: PolicyGateEffectInput): Promise<Effect> => {
+  const resolve = async (
+    input: Pick<PolicyGateEffectInput, "tenantId" | "actionType" | "payload" | "projectId">,
+  ): Promise<Effect> => {
     switch (input.actionType) {
       case "client_email":
         return { provider: "resend", email: readEmailPayload(input.payload) };
@@ -278,21 +280,24 @@ export const createPolicyGateEffects = (
 
   return {
     resolveRequest: async (input) => {
-      if (input.actionType !== "sow_send") return input.payload;
-      let email: Email;
       try {
-        email = await readSow(input);
+        if (input.actionType !== "sow_send") {
+          // Approval's own check, so the queue holds no gate that approving can only refuse.
+          await resolve(input);
+          return input.payload;
+        }
+        const email = await readSow(input);
+        // What approval sends, fixed now so the approver sees it and a later
+        // change to the Client or the artifact cannot change it. The marker
+        // comes last, so nothing the request carried can stand in for it.
+        return { ...input.payload, to: email.to, subject: email.subject, body: email.body,
+          clientId: email.clientId, [SOW_SNAPSHOT_KEY]: SOW_SNAPSHOT_VERSION };
       } catch (error) {
         if (error instanceof InvalidPolicyGateEffectError) {
           throw new InvalidPolicyGateRequestError(error.reason);
         }
         throw error;
       }
-      // What approval sends, fixed now so the approver sees it and a later
-      // change to the Client or the artifact cannot change it. The marker
-      // comes last, so nothing the request carried can stand in for it.
-      return { ...input.payload, to: email.to, subject: email.subject, body: email.body,
-        clientId: email.clientId, [SOW_SNAPSHOT_KEY]: SOW_SNAPSHOT_VERSION };
     },
     prepare: async (input) => {
       const effect = await resolve(input);

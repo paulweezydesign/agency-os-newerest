@@ -9,6 +9,7 @@ import {
   operator,
   RESEND_REFUSED,
   RESEND_SENT,
+  TENANT,
   type GateWorld,
 } from "./testing/gate-world";
 
@@ -117,7 +118,9 @@ describe("decidePolicyGateAction", () => {
   });
 
   it("refuses an invalid saved action without refreshing", async () => {
-    const gate = await mocks.world!.request("client_email", { ...email, body: "" });
+    // Stored without the request's check, like a gate queued before requests were checked.
+    const gate = await mocks.world!.gates.create({ tenantId: TENANT, actionType: "client_email",
+      payload: { ...email, body: "" }, requestedBy: "agent-operator:user-operator", correlationId: "corr-stored" });
     mocks.world!.script([]);
 
     const result = await decidePolicyGateAction(gate.id, "approve");
