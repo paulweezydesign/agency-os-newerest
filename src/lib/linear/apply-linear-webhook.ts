@@ -25,6 +25,8 @@ export type ApplyLinearWebhookResult = {
 export const LINEAR_ISSUE_NOT_LINKED = "No AgencyOS task is linked to this Linear issue";
 const NOT_NEWER =
   "This Linear change is no newer than the issue as AgencyOS last pushed it, so the Task was left as it is.";
+const OVERTAKEN =
+  "A push from AgencyOS landed in Linear after this change, so it was not applied, and Linear may no longer hold that status.";
 const ALREADY_MATCHES = "The Task already matches Linear.";
 
 export type ApplyLinearWebhookDeps = {
@@ -122,12 +124,13 @@ const dropAssigneeEcho = async (
 const list = (items: string[]): string => items.join(" and ");
 
 /**
- * The event moved the issue to a state AgencyOS has no status for: that
- * change, mapped on its own, is a conflict.
+ * The conflict the event makes when it moved the issue to a state AgencyOS
+ * has no status for: that change, mapped on its own. Undefined otherwise.
  */
-const movedToUnmappedState = (event: LinearIssueUpdateEvent, task: Task): boolean =>
-  Object.hasOwn(event.updatedFrom, "stateId") &&
-  mapLinearIssueUpdate({ ...event, updatedFrom: { stateId: event.updatedFrom.stateId } }, task).conflicts.length > 0;
+const unmappedStateConflict = (event: LinearIssueUpdateEvent, task: Task): string | undefined =>
+  Object.hasOwn(event.updatedFrom, "stateId")
+    ? mapLinearIssueUpdate({ ...event, updatedFrom: { stateId: event.updatedFrom.stateId } }, task).conflicts[0]
+    : undefined;
 
 const ignored = (task: Task, message: string): ApplyLinearWebhookResult => ({
   outcome: "ignored",
@@ -156,7 +159,10 @@ const sameRevision = (now: TaskStatusRevision | null, seen: TaskStatusRevision):
  * Task already matches changes nothing and logs nothing. Any other is checked
  * against Linear's version of the issue that AgencyOS's last push kept: one
  * that is not newer describes the issue as AgencyOS pushed it, or older, and
- * is ignored without a sync log entry. While a push of the Task to Linear
+ * is ignored without a sync log entry. Only a move to a state AgencyOS has no
+ * status for, which no push sends, is still logged from such a report, as a
+ * conflict that Linear may no longer hold, applying nothing; an event that is
+ * applied again logs it again. While a push of the Task to Linear
  * holds its claim, a report throws LinearPushUnderWayError, since it may be
  * the report of that push, which has not kept its version yet; one that no
  * version can decide (it carries none, or the Task's assignee matches no
@@ -204,8 +210,28 @@ export const applyLinearIssueUpdate = async (
     waitsForPush = version !== null && !state.assigneeUnmatched;
     return state.pushLive && waitsForPush ? "push under way" : null;
   };
-  const answer = (why: "unlinked" | "not newer") =>
-    ignored(task, why === "unlinked" ? LINEAR_ISSUE_NOT_LINKED : NOT_NEWER);
+  const answer = async (why: "unlinked" | "not newer"): Promise<ApplyLinearWebhookResult> => {
+    // No push sends a state AgencyOS has no status for, so a report of one is
+    // never a push's own: a push that landed after it kept a newer version. An
+    // entry that cannot be written fails the event, so Linear's resend logs it.
+    const conflict = why === "not newer" ? unmappedStateConflict(event, task) : undefined;
+    if (conflict !== undefined) {
+      await syncLogs.append({
+        tenantId: task.tenantId,
+        taskId: task.id,
+        linearIssueId: event.data.id,
+        direction: "inbound",
+        outcome: "conflict",
+        message: `${conflict}. ${OVERTAKEN}`,
+        details: {
+          ...(event.data.identifier ? { identifier: event.data.identifier } : {}),
+          patch: {},
+          linearStateType: event.data.state.type,
+        },
+      });
+    }
+    return ignored(task, why === "unlinked" ? LINEAR_ISSUE_NOT_LINKED : NOT_NEWER);
+  };
 
   // Decided before anything is read from Linear or written, so the report of
   // AgencyOS's own push asks Linear nothing. A Task that is gone goes on to
@@ -217,7 +243,7 @@ export const applyLinearIssueUpdate = async (
   // Read before Linear is asked about the assignee, so the hold below is
   // refused when the Task's status changes meanwhile, even to and back, or a
   // push to Linear finishes meanwhile.
-  const seen = movedToUnmappedState(event, task)
+  const seen = unmappedStateConflict(event, task) !== undefined
     ? await tasks.getStatusRevision(task.tenantId, task.id, "linearIssueId")
     : null;
   const change = await dropAssigneeEcho(mapped, deps);

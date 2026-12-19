@@ -808,6 +808,9 @@ describe("applyLinearIssueUpdate and the status Linear holds", () => {
 const PUSHED = new Date("2026-12-10T11:59:59.000Z");
 const after = (ms: number) => new Date(PUSHED.getTime() + ms).toISOString();
 const NOT_NEWER = "This Linear change is no newer than the issue as AgencyOS last pushed it, so the Task was left as it is.";
+const CANCELED_CONFLICT = 'Linear status "Canceled" has no AgencyOS equivalent, so the Task status was left as it is.';
+// A Canceled report no newer than AgencyOS's last push: a push landed after it.
+const OVERTAKEN_CANCEL = `${CANCELED_CONFLICT} A push from AgencyOS landed in Linear after this change, so it was not applied, and Linear may no longer hold that status.`;
 
 /** Stores `version` as a push Linear carried out does: with the finish of its claim on the Task. */
 const savePushedVersion = async (tasks: TaskRepository, task: Task, version: Date) => {
@@ -843,6 +846,12 @@ const canceledWithBob = {
   state: LINEAR_STATES.canceled,
   assignee: LINEAR_USERS.bob,
   updatedFrom: { stateId: LINEAR_STATES.todo.id, assigneeId: LINEAR_USERS.alice.id },
+};
+
+/** A report older than AgencyOS's last push whose only conflict is a new assignee Linear names by id alone. */
+const olderUnnamedAssignee = () => {
+  const payload = issueUpdatePayload({ assignee: null, updatedFrom: { assigneeId: LINEAR_USERS.alice.id }, updatedAt: after(-1) });
+  return { ...payload, data: { ...payload.data, assigneeId: LINEAR_USERS.bob.id } };
 };
 
 describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
@@ -886,6 +895,71 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
     expect(result).toMatchObject({ outcome: "ignored", patch: {}, message: NOT_NEWER });
     expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+  });
+
+  it("logs a Canceled report older than AgencyOS's last push as a conflict Linear may no longer hold, and holds, writes, reads and asks nothing else", async () => {
+    const { tasks, syncLogs, task, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedVersion(tasks, task, PUSHED);
+    const spies = (["getLinearAssigneeMatch", "getStatusRevision", "holdTrackerStatus", "updateByTenantAndId"] as const).map(
+      (method) => vi.spyOn(tasks, method),
+    );
+
+    const result = await applyLinearIssueUpdate({
+      event: linearIssueUpdateEventSchema.parse(issueUpdatePayload({ ...canceledWithBob, updatedAt: after(-1) })),
+      task,
+      tasks,
+      syncLogs,
+      findUserId,
+    });
+
+    expect(result).toEqual({ outcome: "ignored", taskId: task.id, patch: {}, rejectedFields: [], message: NOT_NEWER });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([
+      expect.objectContaining({
+        taskId: task.id,
+        linearIssueId: LINEAR_ISSUE_ID,
+        direction: "inbound",
+        outcome: "conflict",
+        message: OVERTAKEN_CANCEL,
+        details: { identifier: "ENG-123", patch: {}, linearStateType: "canceled" },
+      }),
+    ]);
+    expect(findUserId).not.toHaveBeenCalled();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect((await tasks.getStatusRevision("tenant-a", task.id, "linearIssueId"))?.keptRevision).toBeNull();
+  });
+
+  it("fails the event when the entry for a Canceled report not newer cannot be written, so Linear's resend logs it once", async () => {
+    const { tasks, syncLogs, task, apply } = await setup();
+    await savePushedVersion(tasks, task, PUSHED);
+    const failure = new Error("Synthetic storage failure");
+    vi.spyOn(syncLogs, "append").mockRejectedValueOnce(failure);
+    const change = { state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id }, updatedAt: after(-1) };
+
+    await expect(apply(change)).rejects.toBe(failure);
+    const resent = await apply(change);
+
+    expect(resent).toMatchObject({ outcome: "ignored", message: NOT_NEWER });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([expect.objectContaining({ message: OVERTAKEN_CANCEL })]);
+  });
+
+  it.each([
+    // The Task's "jdoe" is Alice's display name, so the report reads as a change of assignee.
+    [
+      "Linear's report of AgencyOS's own push of the assignee, which left Canceled as Linear held it",
+      issueUpdatePayload({ state: LINEAR_STATES.canceled, ...assigned(LINEAR_USERS.alice), updatedAt: PUSHED.toISOString() }),
+    ],
+    ["an older report whose only conflict is its assignee", olderUnnamedAssignee()],
+  ])("logs nothing for %s: from a report not newer, only a move to a state AgencyOS has no status for is logged", async (_label, payload) => {
+    const { tasks, syncLogs, task, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedVersion(tasks, task, PUSHED);
+
+    const result = await applyLinearIssueUpdate({ event: linearIssueUpdateEventSchema.parse(payload), task, tasks, syncLogs, findUserId });
+
+    expect(result).toEqual({ outcome: "ignored", taskId: task.id, patch: {}, rejectedFields: [], message: NOT_NEWER });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(findUserId).not.toHaveBeenCalled();
   });
 
   it("applies a change newer than AgencyOS's last push, and leaves the stored version as that push stored it", async () => {
@@ -1049,6 +1123,42 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
     expect(await syncLogs.listByTenant("tenant-a")).toEqual([]);
   });
 
+  it("logs Canceled as a conflict Linear may no longer hold, holding nothing, when a push stores a newer version while Linear is asked about the assignee", async () => {
+    const { tasks, syncLogs, task, apply, findUserId } = await setup({ assignee: "jdoe" });
+    await savePushedVersion(tasks, task, PUSHED);
+    findUserId.mockImplementationOnce(async () => {
+      await pushUnderWay(tasks, task, "newer");
+      await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "newer", undefined, undefined, new Date(after(2)));
+      return LINEAR_USERS.alice.id;
+    });
+
+    const result = await apply({ ...canceledWithBob, updatedAt: after(1) });
+
+    expect(result).toMatchObject({ outcome: "ignored", patch: {}, message: NOT_NEWER });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([expect.objectContaining({ outcome: "conflict", message: OVERTAKEN_CANCEL })]);
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(false);
+  });
+
+  it("logs Canceled as a conflict Linear may no longer hold, keeping its hold, when a push stores a newer version between the hold and the write of the assignee the same change moved", async () => {
+    const { tasks, syncLogs, task, apply } = await setup({ assignee: "jdoe" });
+    await savePushedVersion(tasks, task, PUSHED);
+    const hold = tasks.holdTrackerStatus;
+    vi.spyOn(tasks, "holdTrackerStatus").mockImplementationOnce(async (...args) => {
+      const made = await hold(...args);
+      await pushUnderWay(tasks, task, "newer");
+      await tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "newer", undefined, undefined, new Date(after(2)));
+      return made;
+    });
+
+    const result = await apply({ ...canceledWithBob, updatedAt: after(1) });
+
+    expect(result).toMatchObject({ outcome: "ignored", patch: {}, message: NOT_NEWER });
+    expect(await syncLogs.listByTenant("tenant-a")).toEqual([expect.objectContaining({ outcome: "conflict", message: OVERTAKEN_CANCEL })]);
+    expect(await tasks.getByTenantAndId("tenant-a", task.id)).toEqual(task);
+    expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(true);
+  });
+
   it("holds Canceled newer than the stored version as before, and logs the conflict once", async () => {
     const { tasks, syncLogs, task, apply } = await setup();
     await savePushedVersion(tasks, task, PUSHED);
@@ -1060,7 +1170,7 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
     expect(await statusMirrored(tasks, task, "linearIssueId")).toBe(true);
   });
 
-  it("keeps no Canceled reported before an older push landed, once that push stored its version, so the next push sends AgencyOS's newer status", async () => {
+  it("keeps no Canceled reported before an older push landed, once that push stored its version, so the next push sends AgencyOS's newer status, and logs it as a conflict Linear may no longer hold", async () => {
     const tasks = createInMemoryTaskRepository();
     const syncLogs = createInMemorySyncLogRepository();
     let version = Date.parse("2026-12-10T11:00:00.000Z");
@@ -1137,7 +1247,10 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
       task: "done",
       issue: "completed",
     });
-    expect((await syncLogs.listByTenant("tenant-a")).filter((entry) => entry.direction === "inbound")).toEqual([]);
+    // Logged though the push of In Progress has since moved Linear off Canceled.
+    expect((await syncLogs.listByTenant("tenant-a")).filter((entry) => entry.direction === "inbound")).toEqual([
+      expect.objectContaining({ outcome: "conflict", message: OVERTAKEN_CANCEL }),
+    ]);
   });
 
   it.each([
@@ -1165,11 +1278,24 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
   );
 
   it.each([
-    ["applies a status", { state: LINEAR_STATES.done, updatedFrom: { stateId: LINEAR_STATES.todo.id } }, "success", false],
-    ["holds a canceled state", { state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id } }, "conflict", true],
+    [
+      "applies a status",
+      { state: LINEAR_STATES.done, updatedFrom: { stateId: LINEAR_STATES.todo.id } },
+      "success",
+      false,
+      ["Applied Linear status to the Task."],
+    ],
+    [
+      "holds a canceled state",
+      { state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.todo.id } },
+      "conflict",
+      true,
+      // Newest first: the report not newer is logged too, as a state no push sends.
+      [CANCELED_CONFLICT, OVERTAKEN_CANCEL],
+    ],
   ] as const)(
     "%s at once while a push is under way for a Task whose assignee the last push matched to no single Linear user, since that push keeps no version, and still ignores a report not newer",
-    async (_label, change, outcome, held) => {
+    async (_label, change, outcome, held, logged) => {
       // Carol is no Linear user, so a push of the Task keeps no version.
       const { tasks, syncLogs, task, apply } = await setup();
       await savePushedMatch(tasks, task, { name: "carol@agency.test", userId: null });
@@ -1181,7 +1307,7 @@ describe("applyLinearIssueUpdate and Linear's version of the issue", () => {
 
       expect(stale).toMatchObject({ outcome: "ignored", message: NOT_NEWER });
       expect(result).toMatchObject({ outcome });
-      expect(await syncLogs.listByTenant("tenant-a")).toHaveLength(1);
+      expect((await syncLogs.listByTenant("tenant-a")).map((entry) => entry.message)).toEqual(logged);
       expect((await tasks.getStatusRevision("tenant-a", task.id, "linearIssueId"))?.keptRevision).toBe(held ? 0 : null);
     },
   );

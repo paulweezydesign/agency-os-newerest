@@ -139,7 +139,9 @@ const assigneeMatch = (mapped: LinearOutboundIssue, issue: LinearIssue): LinearA
  * the status, left out when Linear holds it. Otherwise a change a person made
  * there just before would read as one AgencyOS already knows, and its report
  * would be ignored. A status the push left out may be one AgencyOS has no
- * equivalent for (null), which Linear already held.
+ * equivalent for (null): one Linear already held, or one a person set there
+ * just before the push landed, whose report the webhook still logs as a
+ * conflict, since no push sends such a state.
  */
 const seenAt = (mapped: LinearOutboundIssue, issue: LinearIssue, statusSent: boolean): Date | undefined =>
   issue.updatedAt !== undefined &&

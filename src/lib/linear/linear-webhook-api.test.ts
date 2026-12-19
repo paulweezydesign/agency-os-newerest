@@ -1,7 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import mongoose from "mongoose";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
+import { createMongooseTaskRepository } from "@/lib/tasks/mongoose-task-repository";
 import type { Task } from "@/lib/tasks/schemas";
-import { createInMemoryTaskRepository, type TaskRepository } from "@/lib/tasks/task-repository";
+import { getTaskModel } from "@/lib/tasks/task-model";
+import { createInMemoryTaskRepository, type TaskRepository, type TaskUpdateRecord } from "@/lib/tasks/task-repository";
+import { createMongooseWebhookEventRepository } from "@/lib/webhooks/mongoose-webhook-event-repository";
+import { getWebhookEventModel } from "@/lib/webhooks/webhook-event-model";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
 import { LinearClientError, type LinearIssue } from "./linear-client";
 import { createLinearHttpClient } from "./linear-http-client";
@@ -14,7 +20,9 @@ import {
   type LinearWebhookRuntime,
 } from "./linear-webhook-api";
 import { linearIssueUpdateEventSchema } from "./linear-webhook-schemas";
+import { createMongooseSyncLogRepository } from "./mongoose-sync-log-repository";
 import { syncTaskToLinear } from "./push-task-to-linear";
+import { getSyncLogModel } from "./sync-log-model";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
   issueUpdatePayload,
@@ -992,5 +1000,147 @@ describe("handleLinearWebhook for a Task whose assignee matches no single Linear
     expect(firstTry).toMatchObject({ status: 200, body: { outcome: "success", patch: { status: "in_progress" } } });
     expect((await tasks.getByTenantAndId("tenant-a", id))!.status).toBe("done");
     expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: null });
+  });
+});
+
+type Stores = Pick<LinearWebhookRuntime, "tasks" | "syncLogs" | "events">;
+
+/**
+ * AgencyOS pushes In Progress, then a person cancels the issue in Linear and
+ * Linear sends its report. When `overtaken`, the operator saves the Task's
+ * title before the report is handled: that push leaves the status out and
+ * keeps a version newer than the cancel.
+ */
+const cancelInLinear = async ({ tasks, syncLogs, events }: Stores, tenantId: string, overtaken: boolean) => {
+  let version = Date.parse("2026-12-10T11:00:00.000Z");
+  const linear = createUuidLinearClient({}, { versionAt: () => new Date((version += 1)) });
+  const issue = await linear.client.createIssue({ title: "Draft homepage", description: "Agency scope", status: "unstarted", assignee: null });
+  const { id } = await tasks.create({
+    tenantId,
+    projectId: "project-1",
+    title: "Draft homepage",
+    description: "Agency scope",
+    status: "todo",
+    assignee: null,
+    linearIssueId: issue.id,
+  });
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const save = async (patch: TaskUpdateRecord) => (await tasks.updateByTenantAndId(tenantId, id, patch))!;
+  const stored = async () => ({
+    task: await tasks.getByTenantAndId(tenantId, id),
+    revision: await tasks.getStatusRevision(tenantId, id, "linearIssueId"),
+  });
+
+  await sync(await save({ status: "in_progress" }));
+  const canceledAt = new Date((version += 1));
+  linear.issues.set(issue.id, { ...linear.issues.get(issue.id)!, status: null, updatedAt: canceledAt });
+  if (overtaken) await sync(await save({ title: "Ship homepage" }));
+  const before = await stored();
+  const report = {
+    issueId: issue.id,
+    state: LINEAR_STATES.canceled,
+    assignee: null,
+    updatedFrom: { stateId: LINEAR_STATES.inProgress.id },
+    createdAt: canceledAt.toISOString(),
+  };
+
+  const result = await handleLinearWebhook({
+    ...signedDelivery(issueUpdatePayload(report)),
+    secret: WEBHOOK_SECRET,
+    now: NOW,
+    getRuntime: async () => ({ tasks, syncLogs, events, findUserId: async () => null }),
+    sleep: async () => undefined,
+  });
+
+  return {
+    id,
+    result,
+    before,
+    after: await stored(),
+    issue: linear.issues.get(issue.id)!,
+    inbound: (await syncLogs.listByTenant(tenantId)).filter((entry) => entry.direction === "inbound"),
+    event: await events.get(keyOf(report)),
+  };
+};
+
+const CANCELED = 'Linear status "Canceled" has no AgencyOS equivalent, so the Task status was left as it is.';
+const OVERTAKEN = `${CANCELED} A push from AgencyOS landed in Linear after this change, so it was not applied, and Linear may no longer hold that status.`;
+
+const cancelCases = [
+  ["after a push of another field landed, logs it as a conflict Linear may no longer hold, answers ignored as before, and writes and holds nothing", true],
+  ["before that push, logs it as a conflict as before", false],
+] as const;
+
+/** The report is logged once, and changes neither the Task nor what is kept for Linear; Linear stays canceled. */
+const expectCancelLogged = (reported: Awaited<ReturnType<typeof cancelInLinear>>, overtaken: boolean) => {
+  expect(reported.result).toEqual({
+    status: 200,
+    body: {
+      outcome: overtaken ? "ignored" : "conflict",
+      taskId: reported.id,
+      patch: {},
+      rejectedFields: [],
+      message: overtaken ? NOT_NEWER : CANCELED,
+    },
+  });
+  expect(reported.inbound).toEqual([
+    expect.objectContaining({
+      taskId: reported.id,
+      linearIssueId: reported.issue.id,
+      outcome: "conflict",
+      message: overtaken ? OVERTAKEN : CANCELED,
+      // MongoDB leaves the empty patch out of a stored entry.
+      details: expect.objectContaining({ identifier: "ENG-123", linearStateType: "canceled" }),
+    }),
+  ]);
+  expect(reported.after).toEqual(reported.before);
+  expect(reported.issue).toMatchObject({ status: null, title: overtaken ? "Ship homepage" : "Draft homepage" });
+  expect(reported.event).toMatchObject({ status: "finished" });
+};
+
+describe("handleLinearWebhook and a Canceled report Linear sends", () => {
+  it.each(cancelCases)("%s", async (_label, overtaken) => {
+    const stores = {
+      tasks: createInMemoryTaskRepository(),
+      syncLogs: createInMemorySyncLogRepository(),
+      events: createInMemoryWebhookEventRepository({ now: () => new Date(NOW) }),
+    };
+
+    expectCancelLogged(await cancelInLinear(stores, "tenant-a", overtaken), overtaken);
+  });
+});
+
+const mongoUri = process.env.MONGODB_TEST_URI;
+// Explicit opt-in; never connect to a production or remote database from this suite.
+const mongoEnabled = !!mongoUri && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/[^?]*test[^?]*(\?|$)/.test(mongoUri);
+const mongoTenantPrefix = `linear-webhook-test-${randomUUID()}-`;
+
+describe.skipIf(!mongoEnabled)("handleLinearWebhook and a Canceled report Linear sends, with MongoDB (opt-in)", () => {
+  const issueIds: string[] = [];
+  beforeAll(async () => {
+    await mongoose.connect(mongoUri!);
+    await Promise.all([getTaskModel().init(), getSyncLogModel().init(), getWebhookEventModel().init()]);
+  });
+  afterAll(async () => {
+    const tenantId = { $regex: `^${mongoTenantPrefix}` };
+    await Promise.all([
+      getTaskModel().deleteMany({ tenantId }),
+      getSyncLogModel().deleteMany({ tenantId }),
+      ...issueIds.map((id) => getWebhookEventModel().deleteMany({ provider: "linear", eventId: { $regex: `^issue:${id}:` } })),
+    ]);
+    await mongoose.disconnect();
+  });
+
+  it.each(cancelCases)("%s", async (_label, overtaken) => {
+    const stores = {
+      tasks: createMongooseTaskRepository(),
+      syncLogs: createMongooseSyncLogRepository(),
+      events: createMongooseWebhookEventRepository(),
+    };
+
+    const reported = await cancelInLinear(stores, `${mongoTenantPrefix}${randomUUID()}`, overtaken);
+    issueIds.push(reported.issue.id);
+
+    expectCancelLogged(reported, overtaken);
   });
 });
