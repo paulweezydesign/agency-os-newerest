@@ -65,7 +65,7 @@ A service stays disconnected until its server environment variables are set (ADR
 - `/dashboard` — agency operators (clients, projects, tasks, artifacts, design reviews)
 - `/dashboard/policy-gates` — approval queue for client-facing and money actions
 - `/dashboard/connections` — which outside services are connected, with a read-only connection test
-- `/dashboard/agents` — chat with the Project Manager and the seed teammates
+- `/dashboard/agents` — chat with the Project Manager, the seed teammates and the specialists (spawned teammates) the Project Manager brought on for a Project, listed under **Specialists** with their Project and Client; a specialist's chat is at `/dashboard/agents/spawned:<id>`
 - `/dashboard/operator-pilot` — the opt-in pilot; returns not found unless enabled
 - `/portal` — client status, artifacts, design review decisions
 - `/api/*` — thin route handlers calling `*-api.ts` handlers with RBAC
