@@ -103,6 +103,9 @@ const createArtifactOfKind =
         body: parsed.body,
       });
 
+      // The artifact is stored, so a lost entry must not answer an error: a
+      // retry would store a second artifact. Only the error's class is logged:
+      // a database error message can carry a host or connection string.
       await actionLogs.append({
         tenantId: input.tenantId,
         agentName: input.actorName,
@@ -116,6 +119,12 @@ const createArtifactOfKind =
         status: "success",
         correlationId: input.correlationId,
         projectId: input.projectId,
+      }).catch((error: unknown) => {
+        console.error(
+          `[project-artifacts] artifact ${artifact.id} is stored, but the ${toolName} entry failed: ${
+            error instanceof Error ? error.name : "unknown error"
+          }`,
+        );
       });
 
       return artifact;

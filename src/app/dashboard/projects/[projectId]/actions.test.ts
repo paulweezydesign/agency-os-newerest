@@ -42,6 +42,7 @@ vi.mock("@/lib/tasks/get-task-service", () => ({
 
 import {
   bindGithubRepoAction,
+  createArtifactAction,
   createTaskAction,
   recordProjectSpendAction,
   requestDepositAction,
@@ -344,5 +345,46 @@ describe("Task actions when the audit entry cannot be written", () => {
 
     expect(await updateTaskStatusAction(project.id, "task-gone", "done")).toEqual({ error: "Not found" });
     expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith(`/dashboard/projects/${project.id}`);
+  });
+});
+
+describe("createArtifactAction", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("shows the stored artifact when its audit entry cannot be written", async () => {
+    signIn(operator);
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(createInMemoryProjectRepository(), clients, createInMemoryBudgetAlertRepository());
+    const client = await clients.create({ tenantId: TENANT, name: "Acme" });
+    const project = await projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 10000, timelineStart: "2026-09-01", timelineEnd: "2026-12-01" });
+    const actionLogs = createInMemoryAgentActionLogRepository();
+    const service = createArtifactService(createInMemoryArtifactRepository(), projects, actionLogs, { request: vi.fn() });
+    mocks.service = service;
+    const append = actionLogs.append.bind(actionLogs);
+    vi.spyOn(actionLogs, "append").mockImplementation(async (entry) => {
+      if (entry.status !== "success") return append(entry);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const form = new FormData();
+    form.set("kind", "brief");
+    form.set("title", "Kickoff brief");
+    form.set("body", "Goals and constraints");
+
+    const result = await createArtifactAction(project.id, {}, form);
+
+    // The form's success state: the Project page refreshes and lists the one brief.
+    expect(result).toEqual({});
+    expect(revalidatePath).toHaveBeenCalledWith(`/dashboard/projects/${project.id}`);
+    const stored = await service.listByProject(TENANT, project.id);
+    expect(stored).toEqual([expect.objectContaining({ kind: "brief", title: "Kickoff brief" })]);
+    expect((await actionLogs.listPage({ tenantId: TENANT, limit: 10 })).entries).toEqual([]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[project-artifacts] artifact ${stored[0]!.id} is stored, but the createProjectBrief entry failed: MongoNetworkError`);
   });
 });
