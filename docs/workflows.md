@@ -16,8 +16,9 @@ title: "Workflows"
 1. On a Project, create a `brief` artifact.
 2. Generate a `sow` artifact from agreed scope.
 3. `sendSowToClient` opens a `sow_send` policy gate that stores the recipient, subject and body (no silent client email; refused when the Client has no usable contact email, and the Project page shows why).
-4. After human approval (or in parallel for internal work), `buildMVPScaffold` records the MVP scaffold artifact.
-5. Agent action logs carry a `correlationId` across the chain.
+4. Once an operator approves that gate and Resend accepts the email (the approval queue says "Sent through Resend."), the SOW also shows in the Client portal. The portal shows no other artifact: not the brief, not the MVP scaffold, and not a SOW whose send is pending, denied, failed, or has an outcome AgencyOS could not record.
+5. After human approval (or in parallel for internal work), `buildMVPScaffold` records the MVP scaffold artifact.
+6. Agent action logs carry a `correlationId` across the chain.
 
 ## One-step job kickoff
 
@@ -33,7 +34,7 @@ When `AGENCYOS_JOB_KICKOFF_ENABLED=true`, a Project page has a **Start a job** f
 
 - **Change Request** — impact fields; agency + client decision path, stored in MongoDB.
 - **UAT** — checklist items + sign-off (no e-sign vendor), stored in MongoDB.
-- **Deposit** — an operator starts one from the Deposits section of the Project page: entering an amount in dollars and choosing **Request deposit** opens an `invoice_or_deposit` policy gate, and nothing goes to Stripe until it is approved. Approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
+- **Deposit** — an operator starts one from the Deposits section of the Project page: entering an amount in dollars and choosing **Request deposit** opens an `invoice_or_deposit` policy gate, and nothing goes to Stripe until it is approved. The form sends a request key with each submit and keeps it until a Deposit is requested, so a submit retried after a failure answers the gate its first try stored instead of opening a second one (ticket 38). Approving an `invoice_or_deposit` gate creates a Stripe Checkout Session and stores a Deposit request with its link. The Client pays on Stripe; the verified Stripe webhook then credits `Project.depositTotal` once, with the amount AgencyOS recorded. Checkout returns the Client to the public `/pay/thank-you` or `/pay/cancelled` page, and that return credits nothing. A delayed payment shows as processing until Stripe settles it.
 
 ## Scenario tests
 

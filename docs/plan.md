@@ -6,22 +6,22 @@ Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` 
 
 ## Reading this board
 
-Last reconciled with the code on 2026-12-14. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
+Last reconciled with the code on 2026-12-14; the table below was brought up to date on 2026-12-20. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
 
 `done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Which are on for the beta is in [What ships](ship-checklist.md#what-ships). The table below says what is real today.
 
 | Area | State today |
 | --- | --- |
 | Hosting | Vercel. Pushes to `main` deploy to Production; other branches and pull requests get Preview deployments. Three Vercel projects build the repository today. The beta's is `agency-os-newerest` in the `pwdesigns-new-team` team, chosen on 2026-12-14 ([ship checklist](ship-checklist.md), step 3) |
-| Health check and hosted operations | `GET /api/health` answers 200 or 503 from one database `ping`. `docs/runbooks.md` covers hosted logs, rolling back, stopping access and what to check after an incident. None of it has been carried out on the hosted site yet |
-| Response headers | Every response carries `X-Frame-Options: DENY`, a `frame-ancestors 'none'` policy, `nosniff`, a referrer policy and a permissions policy, and no `X-Powered-By` |
+| Health check and hosted operations | `GET /api/health` answers 200 or 503 from one database `ping`. `docs/runbooks.md` covers hosted logs, rolling back, stopping access and what to check after an incident. On the hosted site the health check has been run ([ship checklist](ship-checklist.md), steps 8 and 9), the ten-minute check of 2026-12-17 read the hosted logs, and an uptime monitor has watched the health check since 2026-12-18 (step 10). Rolling back and stopping access have not been carried out there yet |
+| Response headers | Every page carries a Content-Security-Policy with a nonce made for each request, which limits scripts, styles and every other source to AgencyOS itself (images may also be `data:` and `blob:` URLs); API routes and static files carry `frame-ancestors 'none'`; every response carries `X-Frame-Options: DENY`, `nosniff`, a referrer policy and a permissions policy, and no `X-Powered-By` |
 | Who may call what | Every route, Server Action and page is listed with its rule and the test that pins it (`docs/private-beta-auth.md`); the list fails when a new one has no rule |
-| Backups | `scripts/backup` backs up, checks, restores and verifies one database; rehearsed locally with every kind of record the app stores (`docs/data-safety.md`). No backup of a hosted database has been taken yet |
+| Backups | `scripts/backup` backs up, checks, restores and verifies one database; rehearsed locally with every kind of record the app stores (`docs/data-safety.md`). The beta's database was first backed up, and one restore of that backup rehearsed, on 2026-12-17 ([ship checklist](ship-checklist.md), steps 11 and 12) |
 | Release checks | `npm run prod:check` (the production build over HTTP), `npm run ui:check` (accessibility of every page state), `npm run ui:smoke` (the acceptance list in a browser), `npm run check:db-roles` (the database roles, with access control on). All local; none replaces the check on the hosted site |
-| Database roles | The app needs `readWrite` on its own database only, backup needs `read`, restore needs `readWrite` on its target. Proven on a local MongoDB with access control on (`docs/data-safety.md`). Not yet tried on the hosted cluster |
-| Audit log | An operator's write to a Task, Client or Project, each policy gate decision, each pipeline run and each agent tool leaves an entry. Operators read them at `/dashboard/audit-log`, 50 to a page, newest first (`docs/architecture.md`, Audit trail) |
+| Database roles | The app needs `readWrite` on its own database only, backup needs `read`, restore needs `readWrite` on its target. Proven on a local MongoDB with access control on (`docs/data-safety.md`). The beta's own database user, with `readWrite` on that database only, was created on 2026-12-15 ([ship checklist](ship-checklist.md), step 5); the proof itself has not been run on the hosted cluster |
+| Audit log | An operator's write to a Task, Client or Project, each policy gate request and decision, each pipeline run and each agent tool leaves an entry. So does Stripe's webhook when it credits a Deposit, marks its payment processing or failed, or refuses a Checkout Session that does not match its Deposit. Operators read them at `/dashboard/audit-log`, 50 to a page, newest first (`docs/architecture.md`, Audit trail) |
 | A page that fails to render | Shows AgencyOS's own error page with a way on and a reference to quote, never the error |
-| Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development |
+| Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development; every session ends 7 days after sign-in |
 | Client portal sign-in | Local development only. The seed client account is the only client identity |
 | Clients, Projects, Tasks, audit log, policy gates, artifacts, budget alerts, spawned agents, workflow runs, agent runs, tracker sync logs | Stored in MongoDB |
 | Design reviews, change requests, UAT checklists, Deposit requests, webhook event ledger | Stored in MongoDB. Review, change request and UAT decisions use compare-and-set updates |
@@ -179,7 +179,7 @@ Note: Tickets 07 and 08 shipped both mirrors against in-memory tracker clients. 
 
 **Status:** `in_progress`
 
-- [x] `(portal)` routes: status + artifacts (client role) (ticket 14; approvals later)
+- [x] `(portal)` routes: status + the SOWs sent to the Client (client role) (ticket 14; approvals later). Since 2026-12-19 the portal shows no other artifact and no Spend (`.scratch/private-beta/issues/12-the-client-portal-before-clients-are-invited.md`)
 - [x] Design review: asset URL, annotate, client approve/reject (ticket 15)
 - [x] Budget guardrails (80/100/120% alerts) on Project
 - [x] Change requests + UAT checklist (ticket 17)
@@ -250,7 +250,7 @@ Work added after the original board, October to December 2026. Each item names t
 - [x] Error pages of AgencyOS's own, and failure messages that say what happened in agent chat and the Project forms (2026-12-14)
 - [x] A form whose save fails keeps what was typed (2026-12-15, pull request #43)
 - [x] Tickets for the smaller faults the readiness work found, each checked against the code (2026-12-14, `.scratch/private-beta`)
-- [ ] The owner's steps in `docs/ship-checklist.md`: unlock GitHub Actions for CodeQL, the beta's own database and user, the hosted ten-minute check, the first backup and restore rehearsal. The one Vercel project was chosen on 2026-12-14 (pull request #47)
+- [ ] The owner's steps in `docs/ship-checklist.md`. Done: the one Vercel project (2026-12-14, pull request #47), the beta's own database and user (2026-12-15), the ten-minute check with its earlier steps and the first backup and restore rehearsal (2026-12-17). Left: the ten-minute check's December 19 steps, with one test-mode Deposit and the seven-day sign-in check; the release record; and unlocking GitHub Actions for CodeQL, which is on hold
 
 **Exit:** the goal and acceptance list in `docs/release-v1.md`, with its blockers closed.
 

@@ -6,7 +6,7 @@
 
 **Found:** December 14, in ticket 12 (client portal read-through). Moved here on December 19, when the owner approved ticket 12's option 1: its items 1 to 4 block inviting a Client, and its items 5 to 12 become one polish ticket alongside. Every line below was re-read on December 19, after ticket 12's items 3 and 4 were built.
 
-**In the private beta:** cannot happen. No Client is invited (`docs/ship-checklist.md:15`), and no hosted account can have the Client role (`docs/ship-checklist.md:184`). Everything below matters the day Client sign-in is built (later work, `docs/ship-checklist.md:196`; ticket 12, item 2).
+**In the private beta:** cannot happen. No Client is invited (`docs/ship-checklist.md:15`), and no hosted account can have the Client role (`docs/ship-checklist.md:188`). Everything below matters the day Client sign-in is built (later work, `docs/ship-checklist.md:200`; ticket 12, item 2).
 
 **Items.** The ticket 12 item number is in brackets. `page.tsx` is `src/app/(portal)/portal/projects/[projectId]/page.tsx`; `portal/page.tsx` is `src/app/(portal)/portal/page.tsx`; `design-review-actions.tsx` is in the same folder as `page.tsx`.
 
@@ -20,7 +20,7 @@ Wording that speaks to an operator, or raw values
 
 Error states
 7. (11) **Design review decisions have no pending state.** Approve and Reject stay enabled while the request is in flight (`design-review-actions.tsx:57-70`), so a double click sends two decisions, and the second is refused as already decided. If the answer is not JSON (a proxy or platform error page), `response.json()` throws (`:32`) and the Client sees nothing at all. A refused decision shows the API's own text, for example "Forbidden" or "Invalid request" (`:33-35`).
-8. (12) **A signed-in Client-role user with no linked Client is sent to the sign-in page with no message.** `resolvePortalAccess` answers `/signin` for them (`src/lib/auth/portal-access.ts:34-37`); the page guard (`src/middleware.ts:39-46`) and each page (`portal/page.tsx:17-19`, `page.tsx:28-30`) redirect there. They are already signed in, and the sign-in page reads no session, so it explains nothing (`src/app/signin/page.tsx`). The pages also send any other answer than 200 from their handler to `/signin` (`page.tsx:45-47`, after a 404 is shown as not found; `portal/page.tsx:27-29`); the handler runs the access check the page has just passed, so that path is reached only if the two checks ever differ.
+8. (12) **A signed-in Client-role user with no linked Client is sent to the sign-in page with no message.** `resolvePortalAccess` answers `/signin` for them (`src/lib/auth/portal-access.ts:34-37`); the page guard (`src/middleware.ts:94-101`) and each page (`portal/page.tsx:17-19`, `page.tsx:28-30`) redirect there. They are already signed in, and the sign-in page reads no session, so it explains nothing (`src/app/signin/page.tsx`). The pages also send any other answer than 200 from their handler to `/signin` (`page.tsx:45-47`, after a 404 is shown as not found; `portal/page.tsx:27-29`); the handler runs the access check the page has just passed, so that path is reached only if the two checks ever differ.
 
 Also from ticket 12, outside its items 5 to 12, so the owner can triage them here
 - (13) A Project with no Deposit shows no Deposit section at all (`src/app/(portal)/portal/projects/[projectId]/portal-deposits.tsx:13`). That is reasonable; the owner decides whether "No deposit requested" should be said.
@@ -36,3 +36,5 @@ Also from ticket 12, outside its items 5 to 12, so the owner can triage them her
 **Not in this ticket.** Client sign-in and invitations (ticket 12, item 2). Which artifacts a Client sees, and Spend (ticket 12, items 3 and 4, built December 19). The Stripe payment pages under `src/app/pay/`. The screen-reader and phone check (ticket 14).
 
 ## Comments
+
+- December 20: the citations of `src/middleware.ts` (item 8) and of `docs/ship-checklist.md` ("In the private beta") now point at today's lines; both files changed after this ticket was written. Of the other files it cites, only `scripts/ui-check/states.mjs` has changed since, and its cited lines (`:402`, `:405`) still hold.

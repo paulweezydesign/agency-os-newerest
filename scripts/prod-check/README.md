@@ -8,10 +8,11 @@ It does not replace the same checks on the hosted site. It cannot see Vercel's s
 
 It builds the committed tree of `HEAD` (or of `--commit <id>`), not the working tree, in a temporary folder. The build and the server get a fixed, small environment: a random `AUTH_SECRET`, the check's own database, one GitHub account id on the admin allowlist, no key for any outside service, and `AGENCYOS_ENABLE_DEMO_AUTH=true`, the one flag a careless deployment might carry.
 
-1. **The build.** `next build` succeeds. Every route under `/api`, `/dashboard` and `/portal` is rendered per request, never once at build time.
+1. **The build.** `next build` succeeds. Every route is rendered per request, never once at build time: a page built once would carry no nonce, and its Content-Security-Policy would block its scripts. No seed password, read from `src/lib/demo/demo-credentials.ts`, is in any file under `.next/server` or `.next/static`, or in any of the app's own files that the build's `.nft.json` traces list, which a deployment copies into its server functions.
 2. **Signed out.**
    - `GET /api/health` answers `200 {"status":"ok"}` and is not cached; other methods get 405.
    - The five security headers arrive on a page, an API route and a static file, and no `X-Powered-By` header is sent.
+   - The page's Content-Security-Policy is exactly the production nonce policy of `src/middleware.ts`, every script on it carries that request's nonce, and a second request gets a new one; the API route and the static file only forbid framing.
    - The sign-in page has no password form, Auth.js lists no password provider, and a seed password gets no session.
    - Dashboard and portal pages redirect to sign-in, operator API routes answer 401 (reads, and writes to Clients, agent chat and the knowledge base), and the public pages open.
    - The three webhook routes answer 503 while their secrets are unset.

@@ -22,7 +22,7 @@ Seed sign-in accounts, offered only when `npm run dev` runs with `AGENCYOS_ENABL
 - `operator@agencyos.local` / `operator-dev`
 - `client@agencyos.local` / `client-dev` (client portal)
 
-Without that setting the sign-in page offers GitHub only, and it needs the OAuth settings in [private-beta sign-in](docs/private-beta-auth.md). Deployed builds never accept the seed passwords.
+Without that setting the sign-in page offers GitHub only, and it needs the OAuth settings in [private-beta sign-in](docs/private-beta-auth.md). Deployed builds never accept the seed passwords, and do not contain them.
 
 ## Scripts
 
@@ -32,7 +32,7 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run lint` — ESLint
 - `npm run build` — lint, typecheck, tests, then the production build
 - `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
-- `npm run test:access` — only the tests that pin who may call each route, action and page, and the response headers
+- `npm run test:access` — most of the tests that pin who may call each route, action and page, and `src/lib/http/security-headers.test.ts`, which pins the response headers' values. The full suite (`npm run test`) also runs the rest, such as the middleware's tests for writes from another origin and for the page policy's nonce
 
 Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a database of its own and removes it afterwards:
 
