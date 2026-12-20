@@ -10,6 +10,7 @@ import type { TaskService } from "@/lib/tasks/task-service";
 import { createReadProjectDocumentsTool } from "./project-brief-tools";
 import { createFindProjectsTool } from "./project-lookup-tools";
 import { createListTasksTool } from "./task-tools";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 /** What a teammate needs to see its own work and the Projects it belongs to. */
 export type TeammateWorkDeps = {
@@ -157,7 +158,7 @@ export const createUpdateMyTaskTool = ({
           status: "error",
           correlationId,
           taskId: input.taskId,
-        });
+        }).catch(logUnwrittenErrorEntry(agentName, "updateMyTask", correlationId));
         throw error;
       }
 

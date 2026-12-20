@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  createInMemoryAgentActionLogRepository,
+  type AgentActionLogRepository,
+} from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
@@ -8,7 +11,7 @@ import { createInMemoryProjectRepository } from "@/lib/projects/project-reposito
 import { createProjectService } from "@/lib/projects/project-service";
 import { createInMemoryTaskRepository } from "@/lib/tasks/task-repository";
 import { createTaskService } from "@/lib/tasks/task-service";
-import { createTeammateWorkTools } from "./teammate-work-tools";
+import { createTeammateWorkTools, NotYourTaskError } from "./teammate-work-tools";
 
 const TENANT = "tenant-default";
 
@@ -115,5 +118,64 @@ describe("teammate work tools", () => {
     });
     const result = (await tools.listMyTasks.execute!({}, context())) as { tasks: { id: string }[] };
     expect(result.tasks.map((entry) => entry.id)).toEqual([task.id]);
+  });
+});
+
+describe("teammate work tools when the audit log cannot be written", () => {
+  /**
+   * From here on every append fails as a database write does: a round trip
+   * later, so a tool has to wait for it, and with a host in its message.
+   */
+  const failAppends = (actionLogs: AgentActionLogRepository) => {
+    vi.spyOn(actionLogs, "append").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connection to db.example.test:27017 closed"), { name: "MongoNetworkError" });
+    });
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("updateMyTask refuses another teammate's Task with its own error, not the error entry's", async () => {
+    const { tools, taskService, actionLogs, api } = await setup();
+    const logged = failAppends(actionLogs);
+
+    const failure = await tools.updateMyTask
+      .execute!({ taskId: api.id, status: "done" }, context("c-down"))
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(NotYourTaskError);
+    expect(failure).toHaveProperty(
+      "message",
+      "That Task is not assigned to you; ask the Project Manager to reassign it.",
+    );
+    expect((await taskService.get(TENANT, api.id))?.status).toBe("todo");
+    expect(logged.mock.calls).toEqual([
+      [
+        "[agents] design updateMyTask failed and its error entry was not written (correlation c-down): MongoNetworkError",
+      ],
+    ]);
+  });
+
+  it("still writes updateMyTask's error entry when the log works, and refuses with its own error", async () => {
+    const { tools, actionLogs, api } = await setup();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(
+      tools.updateMyTask.execute!({ taskId: api.id, status: "done" }, context("c-refused")),
+    ).rejects.toBeInstanceOf(NotYourTaskError);
+
+    expect(await actionLogs.listByCorrelationId(TENANT, "c-refused")).toEqual([
+      expect.objectContaining({
+        agentName: "design",
+        toolName: "updateMyTask",
+        status: "error",
+        taskId: api.id,
+        output: { error: "That Task is not assigned to you; ask the Project Manager to reassign it." },
+      }),
+    ]);
+    expect(logged).not.toHaveBeenCalled();
   });
 });

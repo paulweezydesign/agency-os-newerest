@@ -4,6 +4,7 @@ import {
   ProjectNotFoundError,
   type ProjectService,
 } from "@/lib/projects/project-service";
+import { logUnwrittenErrorEntry } from "@/mastra/tools/unwritten-error-entry";
 import { SPAWN_CAP_PER_PROJECT } from "./seed-roster";
 import type {
   SpawnedAgent,
@@ -84,7 +85,7 @@ export const createSpawnService = (
         status: "error",
         correlationId,
         projectId: parsed.projectId,
-      });
+      }).catch(logUnwrittenErrorEntry(createdBy, "spawnTeammate", correlationId));
       throw new SpawnCapExceededError();
     }
 

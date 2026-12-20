@@ -3,6 +3,7 @@ import type { ToolExecutionContext } from "@mastra/core/tools";
 import { z } from "zod";
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import type { ClientPipelineService } from "@/lib/client-pipeline/client-pipeline-service";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 export const runClientPipelineInputSchema = z.object({
   clientId: z.string().min(1),
@@ -82,7 +83,7 @@ export const createRunClientPipelineTool = (deps: {
           },
           status: "error",
           correlationId,
-        });
+        }).catch(logUnwrittenErrorEntry(deps.agentName, "runClientPipeline", correlationId));
         throw error;
       }
     },

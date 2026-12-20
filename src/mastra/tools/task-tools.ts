@@ -7,6 +7,7 @@ import {
   SEED_TEAMMATE_ROLES,
 } from "@/lib/agents/seed-roster";
 import type { TaskService } from "@/lib/tasks/task-service";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 export const PROJECT_MANAGER_AGENT_NAME = "project-manager";
 
@@ -74,21 +75,6 @@ const readRequestFields = (
 
   return { tenantId, correlationId };
 };
-
-/**
- * A failed call's error entry that could not be written is only logged, so the
- * agent still gets the call's own error. Only the class: a database error
- * message can carry a host.
- */
-const logUnwrittenErrorEntry =
-  (toolName: string, correlationId: string) =>
-  (error: unknown): void => {
-    console.error(
-      `[agents] ${PROJECT_MANAGER_AGENT_NAME} ${toolName} failed and its error entry was not written (correlation ${correlationId}): ${
-        error instanceof Error ? error.name : "unknown error"
-      }`,
-    );
-  };
 
 export const createListTasksTool = ({
   taskService,
@@ -189,7 +175,7 @@ export const createCreateTaskTool = ({
           status: "error",
           correlationId,
           projectId: input.projectId,
-        }).catch(logUnwrittenErrorEntry("createTask", correlationId));
+        }).catch(logUnwrittenErrorEntry(PROJECT_MANAGER_AGENT_NAME, "createTask", correlationId));
         throw error;
       }
     },
@@ -238,7 +224,7 @@ export const createAssignTaskTool = ({
           status: "error",
           correlationId,
           taskId: input.taskId,
-        }).catch(logUnwrittenErrorEntry("assignTask", correlationId));
+        }).catch(logUnwrittenErrorEntry(PROJECT_MANAGER_AGENT_NAME, "assignTask", correlationId));
         throw error;
       }
     },
