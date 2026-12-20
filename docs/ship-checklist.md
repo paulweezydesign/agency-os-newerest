@@ -69,9 +69,10 @@ Each step says where the detail is. Tick a box only after its "you should see".
 ### Land the code
 
 1. - [ ] **Unlock GitHub Actions for CodeQL.** _On hold until the GitHub account is paid. Until then CircleCI's `verify`, `build` and `build-node24` are the checks that count; this step does not block a release._ No job has started on GitHub Actions since commit `7db991b` on December 11, for an account-level reason that only you can fix. Actions now runs only CodeQL (`.github/workflows/codeql.yml`); the verify workflows were removed in pull request #46. Fix it in GitHub's own settings, then re-run the failed CodeQL jobs on the newest commit of `main`. You should see both CodeQL `Analyze` jobs pass. The other checks run on CircleCI (`.circleci/config.yml`, pull request #45) on every push, without this step: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0.50 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts. Before you merge a pull request, see those three jobs pass in CircleCI.
-2. - [x] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has then.
+2. - [ ] **Merge the pull requests.** A merge to `main` deploys to Production on Vercel, with the variables Production has then.
    - [x] Pull request #40, the main readiness work: merged on December 14 (merge commit `cef92a2`).
    - [x] Pull request #48, the follow-up work ([After the merge](#after-the-merge)): merged on December 15 (merge commit `9e742f1`).
+   - [ ] Pull request #83, the December 19 and 20 work: the launch checks for the services now connected, and tickets 02 to 05, 07, 08, 12, 15, 16 and 35 to 39. Merge it once CircleCI's `verify`, `build` and `build-node24` pass on it, then sign in again (every older session ends) and do step 9.
 
 ### Set up hosting
 
