@@ -146,6 +146,35 @@ describe("kickoff service", () => {
     );
   });
 
+  it("records a brief and SOW whose audit entries cannot be written, and goes on", async () => {
+    const ctx = await setup();
+    const append = ctx.actionLogs.append.bind(ctx.actionLogs);
+    const failing = vi.spyOn(ctx.actionLogs, "append").mockImplementation(async (entry) => {
+      if (entry.status !== "success" || !["createProjectBrief", "generateSOW"].includes(entry.toolName)) return append(entry);
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const job = await runToApproval(ctx);
+    const lines = logged.mock.calls.flat();
+    failing.mockRestore();
+    logged.mockRestore();
+
+    // The steps did not fail, so the workflow retries nothing and drafts each once.
+    const artifacts = await ctx.artifacts.listByProject(TENANT, ctx.project.id);
+    expect(artifacts.map((artifact) => artifact.kind).sort()).toEqual(["brief", "sow"]);
+    expect(job).toMatchObject({
+      state: "awaiting_approval",
+      briefArtifactId: artifacts.find((artifact) => artifact.kind === "brief")!.id,
+      sowArtifactId: artifacts.find((artifact) => artifact.kind === "sow")!.id,
+    });
+    expect(ctx.writer.writeBrief).toHaveBeenCalledTimes(1);
+    expect(lines).toEqual([
+      `[project-artifacts] artifact ${job.briefArtifactId} is stored, but the createProjectBrief entry failed: MongoNetworkError`,
+      `[project-artifacts] artifact ${job.sowArtifactId} is stored, but the generateSOW entry failed: MongoNetworkError`,
+    ]);
+  });
+
   it("drafts the brief and SOW from the starting operator's notes about the Project's Client", async () => {
     const clientNotes = vi.fn<ClientNotesReader>(async () => "Preferences:\n- Hates purple");
     const ctx = await setup({ clientNotes });
