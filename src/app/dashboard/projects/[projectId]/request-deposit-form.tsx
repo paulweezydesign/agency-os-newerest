@@ -59,6 +59,8 @@ export const RequestDepositForm = ({ projectId }: RequestDepositFormProps) => {
           defaultValue={keptValue(state, "amount")}
           type="number"
           min="0.01"
+          // The most Stripe can charge (STRIPE_MAX_AMOUNT_CENTS), pinned by the form's test.
+          max="9999999999.99"
           step="0.01"
           required
           aria-invalid={state.invalid}

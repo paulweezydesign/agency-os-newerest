@@ -19,6 +19,7 @@ vi.mock("react", async (importActual) => ({
   },
 }));
 
+import { STRIPE_MAX_AMOUNT_CENTS } from "@/lib/stripe/stripe-client";
 import { requestDepositAction } from "./actions";
 import { RequestDepositForm, withRequestKey } from "./request-deposit-form";
 
@@ -88,5 +89,16 @@ describe("the Request deposit form's request key", () => {
     expect(keys[0]).toMatch(/^[\w-]{8,100}$/);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+});
+
+describe("the Request deposit form's amount field", () => {
+  it("lets the browser refuse more than Stripe can charge, before the form is sent", () => {
+    const html = renderToStaticMarkup(createElement(RequestDepositForm, { projectId: "project-1" }));
+    const field = html.match(/<input[^>]*name="amount"[^>]*>/)?.[0] ?? "";
+
+    expect(field).toContain(`max="${(STRIPE_MAX_AMOUNT_CENTS / 100).toFixed(2)}"`);
+    expect(field).toContain('min="0.01"');
+    expect(field).toContain('step="0.01"');
   });
 });

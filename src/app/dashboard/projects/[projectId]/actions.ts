@@ -24,6 +24,8 @@ import {
 import { getTaskService } from "@/lib/tasks/get-task-service";
 import { handleStartDeposit } from "@/lib/stripe/deposits-api";
 import { getDepositService } from "@/lib/stripe/get-deposit-service";
+import { STRIPE_MAX_AMOUNT_CENTS } from "@/lib/stripe/stripe-client";
+import { formatUsd } from "./deposit-display";
 
 export type TaskActionState = {
   error?: string;
@@ -156,6 +158,9 @@ export const recordProjectSpendAction = async (
   };
 };
 
+// Every amount the Deposit route refuses: not above 0, a fraction of a cent, or more than Stripe can charge.
+const AMOUNT_REFUSED = `Enter an amount in dollars and cents, from $0.01 to ${formatUsd(STRIPE_MAX_AMOUNT_CENTS / 100)}.`;
+
 /**
  * Asks for a Deposit: opens an `invoice_or_deposit` policy gate for the amount.
  * Nothing goes to Stripe until an operator approves the gate.
@@ -184,7 +189,7 @@ export const requestDepositAction = async (
   return {
     error:
       result.status === 400
-        ? "Enter an amount in dollars greater than 0."
+        ? AMOUNT_REFUSED
         : "error" in result.body
           ? result.body.error
           : "Unable to request a Deposit",

@@ -197,12 +197,14 @@ describe("requestDepositAction", () => {
     expect(await gates.listByTenant(TENANT)).toHaveLength(1);
   });
 
-  it.each(["0", "-5", "abc"])("refuses the amount %s as the field's fault, and queues nothing", async (typed) => {
+  // A fraction of a cent and more than Stripe can charge are refused after the
+  // handler's own check, so the one message must cover them too.
+  it.each(["0", "-5", "abc", "12.345", "10000000000"])("refuses the amount %s as the field's fault, and queues nothing", async (typed) => {
     signIn(operator);
     const { gates, project } = await createWorld();
 
     expect(await requestDepositAction(project.id, {}, amount(typed))).toEqual({
-      error: "Enter an amount in dollars greater than 0.", invalid: true,
+      error: "Enter an amount in dollars and cents, from $0.01 to $9,999,999,999.99.", invalid: true,
     });
     expect(await gates.listByTenant(TENANT)).toEqual([]);
     expect(revalidatePath).not.toHaveBeenCalled();
