@@ -58,6 +58,24 @@ describe("the page guard on a production build", () => {
     },
   );
 
+  // A production Next.js server also serves a page at a percent-encoded path that
+  // decodes to it, such as /%64ashboard for /dashboard (middleware.api-origin.test.ts).
+  it.each(["/%64ashboard", "/dashboard%2Fpolicy-gates", "/%70ortal", "/%70ortal/projects/project-1"])(
+    "sends an anonymous visitor from %s, which decodes to a guarded page, to sign-in",
+    async (path) => {
+      const response = await visit(path);
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(
+        `${ORIGIN}/signin?callbackUrl=${encodeURIComponent(path)}`,
+      );
+    },
+  );
+
+  it("lets an allowlisted account into a dashboard page at its encoded path", async () => {
+    expect(passedThrough(await visit("/%64ashboard/clients", await github(42)))).toBe(true);
+  });
+
   it.each([42, 43])("lets allowlisted GitHub account %i into the dashboard", async (accountId) => {
     expect(passedThrough(await visit("/dashboard/clients", await github(accountId)))).toBe(true);
   });

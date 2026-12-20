@@ -11,8 +11,8 @@ const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
 // Auth.js requires its own CSRF token there, and webhooks are sent by servers and signed.
 const CHECKED_ELSEWHERE = ["/api/auth/", "/api/webhooks/"];
 
-// Next.js also serves a route at a percent-encoded path that decodes to it, such as
-// /api%2Fclients for /api/clients, and nextUrl keeps the encoding.
+// Next.js also serves a route at a percent-encoded path that decodes to it (/api%2Fclients,
+// /%64ashboard), and nextUrl keeps the encoding: the API check and the page guard decode it.
 const decodePathname = (pathname: string) => {
   try {
     return decodeURIComponent(pathname);
@@ -63,8 +63,8 @@ export const middleware = async (request: NextRequest) => {
       : NextResponse.next();
   }
 
-  const isDashboard = pathname.startsWith("/dashboard");
-  const isPortal = pathname.startsWith("/portal");
+  const isDashboard = routedPathname.startsWith("/dashboard");
+  const isPortal = routedPathname.startsWith("/portal");
 
   if (!isDashboard && !isPortal) {
     return renderPage(request);
