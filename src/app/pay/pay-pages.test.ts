@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import { config } from "@/middleware";
+import { config, middleware } from "@/middleware";
 import { CHECKOUT_RETURN_PATHS } from "@/lib/stripe/stripe-http-client";
 import CancelledPage from "./cancelled/page";
 import PayLayout, { metadata } from "./layout";
@@ -38,10 +39,12 @@ describe("Checkout return pages", () => {
     expect(metadata.robots).toEqual({ index: false, follow: false });
   });
 
-  it("are where Checkout sends the Client, and open without signing in", () => {
+  // The middleware runs for these pages too, to set their Content-Security-Policy, and lets a signed-out visit through.
+  it("are where Checkout sends the Client, and open without signing in", async () => {
     expect(CHECKOUT_RETURN_PATHS).toEqual({ success: "/pay/thank-you", cancel: "/pay/cancelled" });
     for (const url of Object.values(CHECKOUT_RETURN_PATHS)) {
-      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+      const response = await middleware(new NextRequest(`https://agencyos.example.com${url}`));
+      expect(response.headers.get("x-middleware-next")).toBe("1");
     }
     expect(unstable_doesMiddlewareMatch({ config, url: "/portal/projects/project-1" })).toBe(true);
   });

@@ -4,7 +4,7 @@ Hybrid agency CRM/PM with an internal AI agent workforce (Mastra-in-Next + Mongo
 
 ## Where it stands
 
-A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, OpenAI) has a real adapter but stays disconnected until its server environment variables are set. Until then a requested action fails with a message that names the missing variables, and nothing is sent, charged or opened. None of these adapters has made a live call yet. [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open. What is left before the beta goes live, and the steps only the owner can do, are in [the ship checklist](docs/ship-checklist.md).
+A private, single-tenant beta. The operator side sits behind allowlisted GitHub sign-in and stores its records in MongoDB, including design reviews, change requests, UAT checklists and the knowledge base. Each outside service (Resend email, Stripe deposits, Slack, GitHub, Linear, Monday.com, Figma, Exa search, and an AI model through OpenAI or Vercel AI Gateway) has a real adapter that stays disconnected until its server environment variables are set. A requested action that needs a disconnected service fails with a message that names the missing variables, and nothing is sent, charged or opened. Which services are on for the beta is in [What ships](docs/ship-checklist.md#what-ships). [Connecting outside services](docs/integrations.md) says how to switch each one on, and `docs/plan.md` lists what is built and what is still open. What is left before the beta goes live, and the steps only the owner can do, are in [the ship checklist](docs/ship-checklist.md).
 
 ## Setup
 
@@ -22,7 +22,7 @@ Seed sign-in accounts, offered only when `npm run dev` runs with `AGENCYOS_ENABL
 - `operator@agencyos.local` / `operator-dev`
 - `client@agencyos.local` / `client-dev` (client portal)
 
-Without that setting the sign-in page offers GitHub only, and it needs the OAuth settings in [private-beta sign-in](docs/private-beta-auth.md). Deployed builds never accept the seed passwords.
+Without that setting the sign-in page offers GitHub only, and it needs the OAuth settings in [private-beta sign-in](docs/private-beta-auth.md). Deployed builds never accept the seed passwords, and do not contain them.
 
 ## Scripts
 
@@ -32,7 +32,7 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 - `npm run lint` — ESLint
 - `npm run build` — lint, typecheck, tests, then the production build
 - `npm run test:scenarios` — the lead → onboard, brief → SOW → scaffold and sample seed scenarios, as tests on in-memory repositories (nothing is written to MongoDB)
-- `npm run test:access` — only the tests that pin who may call each route, action and page, and the response headers
+- `npm run test:access` — most of the tests that pin who may call each route, action and page, and `src/lib/http/security-headers.test.ts`, which pins the response headers' values. The full suite (`npm run test`) also runs the rest, such as the middleware's tests for writes from another origin and for the page policy's nonce
 
 Release checks. Each needs a local MongoDB named by `MONGODB_TEST_URI`, uses a database of its own and removes it afterwards:
 

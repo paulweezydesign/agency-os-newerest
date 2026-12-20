@@ -2,10 +2,11 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import GitHub from "next-auth/providers/github";
 import type { JWT } from "next-auth/jwt";
-import { findSeedUser, type AppRole } from "@/lib/auth/seed-users";
+import type { AppRole } from "@/lib/auth/seed-users";
 import {
   isGitHubOAuthConfigured,
   isLocalDemoAuthEnabled,
+  isWithinSessionLimit,
   resolveGitHubOperator,
   resolveActiveSessionIdentity,
 } from "@/lib/auth/operator-identity";
@@ -31,6 +32,7 @@ declare module "next-auth/jwt" {
     role?: AppRole;
     tenantId?: string;
     authSource?: "github" | "demo";
+    signedInAt?: number;
   }
 }
 
@@ -46,9 +48,14 @@ const providers = [
     },
     authorize: async (credentials) => {
       if (typeof credentials?.email !== "string" || typeof credentials?.password !== "string") return null;
-      const user = findSeedUser(credentials.email, credentials.password);
-      if (!user) return null;
-      return { id: user.id, email: user.email, name: user.name, role: user.role, tenantId: user.tenantId };
+      // A literal NODE_ENV test, not demoEnabled: `next build` turns it into false and drops
+      // the import, so no production build contains the seed passwords (npm run prod:check).
+      if (process.env.NODE_ENV === "development") {
+        const { findSeedUser } = await import("@/lib/demo/demo-credentials");
+        const user = findSeedUser(credentials.email, credentials.password);
+        if (user) return { id: user.id, email: user.email, name: user.name, role: user.role, tenantId: user.tenantId };
+      }
+      return null;
     },
   })] : []),
 ];
@@ -79,8 +86,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.role = user.role;
         token.tenantId = user.tenantId;
         token.authSource = account.provider === "github" ? "github" : "demo";
+        token.signedInAt = Math.floor(Date.now() / 1000);
       }
-      return token;
+      // Past the limit, /api/auth/session clears the cookie instead of issuing it again.
+      return isWithinSessionLimit(token.signedInAt) ? token : null;
     },
     session: async ({ session, token }) => {
       const typed = token as JWT;

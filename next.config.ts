@@ -11,6 +11,10 @@ export const appNextConfig: NextConfig = {
   headers: async () => securityHeaderRules(),
   // Next.js otherwise adds `X-Powered-By: Next.js` to every page it renders.
   poweredByHeader: false,
+  // `next build` leaves out the import of the demo passwords (src/auth.ts), but the file
+  // tracer still lists their source for every route that loads src/auth.ts, so a
+  // deployment would copy it into those server functions.
+  outputFileTracingExcludes: { "*": ["./src/lib/demo/demo-credentials.ts"] },
 };
 
 // Vercel Workflow compiles "use workflow" and "use step" functions and adds

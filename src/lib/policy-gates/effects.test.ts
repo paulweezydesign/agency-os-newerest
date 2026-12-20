@@ -85,6 +85,11 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
   const request = (actionType: PolicyGateActionType, payload: Record<string, unknown>, projectId?: string) =>
     service.request({ tenantId: TENANT, actionType, payload, projectId,
       requestedBy: "operator", correlationId: `corr-${actionType}` });
+  // Stored without the request's check, like a gate queued before requests
+  // were checked, which approval must still refuse.
+  const store = (actionType: PolicyGateActionType, payload: Record<string, unknown>, projectId?: string) =>
+    gates.create({ tenantId: TENANT, actionType, payload, projectId,
+      requestedBy: "operator", correlationId: `corr-${actionType}` });
   const approve = (gateId: string) =>
     handleDecidePolicyGate({ session: operator, service, gateId, body: { decision: "approve" } });
   const decisionLogs = async (correlationId: string) =>
@@ -98,7 +103,7 @@ const setup = ({ steps = [], env = CONNECTED }: { steps?: ScriptedStep[]; env?: 
   };
 
   return { scripted, resend, stripe, gates, actionLogs, clients, projects, artifacts, depositRequests, effects,
-    service, request, approve, decisionLogs, createProject };
+    service, request, store, approve, decisionLogs, createProject };
 };
 
 // A driver error whose message names the database host.
@@ -185,9 +190,9 @@ describe("client_email effect", () => {
     "lead@client.test, other@client.test",
     "lead@client.test\r\nBcc: other@client.test",
     "not-an-address",
-  ])("refuses the recipient %j with 400 before the claim", async (to) => {
-    const { scripted, resend, gates, request, approve, decisionLogs } = setup();
-    const gate = await request("client_email", { ...email, to });
+  ])("refuses a stored recipient %j with 400 before the claim", async (to) => {
+    const { scripted, resend, gates, store, approve, decisionLogs } = setup();
+    const gate = await store("client_email", { ...email, to });
 
     const result = await approve(gate.id);
 
@@ -198,7 +203,7 @@ describe("client_email effect", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
-  // The pre-claim check copies the adapter's rule; this keeps the two from drifting apart.
+  // The request and pre-claim checks copy the adapter's rule; this keeps them from drifting apart.
   it.each([
     { label: "a plain address", to: "lead@client.test" },
     { label: "a padded address", to: " lead@client.test " },
@@ -208,14 +213,17 @@ describe("client_email effect", () => {
     { label: "a domain without a dot", to: "lead@client" },
     { label: "a 320-character address", to: `${"a".repeat(308)}@client.test` },
     { label: "a 321-character address", to: `${"a".repeat(309)}@client.test` },
-  ])("refuses $label before the claim exactly when the Resend adapter would", async ({ to }) => {
+  ])("refuses $label when requested, and before the claim, exactly when the Resend adapter would", async ({ to }) => {
     const probe = createScriptedFetch([RESEND_SENT]);
     const adapterAccepts = await createResendHttpClient(RESEND_ENV, { fetch: probe.fetch })
       .sendEmail({ ...email, to }).then(() => true, () => false);
-    const { request, approve } = setup({ steps: [RESEND_SENT] });
-    const gate = await request("client_email", { ...email, to });
+    const { service, store, approve } = setup({ steps: [RESEND_SENT] });
+    const requested = await handleRequestPolicyGate({ session: operator, service,
+      body: { actionType: "client_email", payload: { ...email, to } } });
+    const stored = await store("client_email", { ...email, to });
 
-    expect((await approve(gate.id)).status).toBe(adapterAccepts ? 200 : 400);
+    expect(requested.status).toBe(adapterAccepts ? 201 : 400);
+    expect((await approve(stored.id)).status).toBe(adapterAccepts ? 200 : 400);
   });
 
   it("records a Resend refusal as failed with Resend's explanation", async () => {
@@ -608,10 +616,10 @@ describe("invoice_or_deposit effect", () => {
     { label: "a fraction of a cent", payload: { amount: 10.005 } },
     { label: "another currency", payload: { amount: 100, currency: "eur" } },
     { label: "more than Stripe can charge", payload: { amount: 10_000_000_000 } },
-  ])("refuses a Deposit with $label with 400 before the claim", async ({ payload }) => {
-    const { scripted, stripe, gates, request, approve, createProject } = setup();
+  ])("refuses a stored Deposit with $label with 400 before the claim", async ({ payload }) => {
+    const { scripted, stripe, gates, store, approve, createProject } = setup();
     const project = await createProject();
-    const gate = await request("invoice_or_deposit", { ...payload, projectId: project.id }, project.id);
+    const gate = await store("invoice_or_deposit", { ...payload, projectId: project.id }, project.id);
 
     expect((await approve(gate.id)).status).toBe(400);
     expect(await gates.getByTenantAndId(TENANT, gate.id)).toMatchObject({ status: "pending", effectStatus: "idle" });
@@ -619,19 +627,19 @@ describe("invoice_or_deposit effect", () => {
     expect(scripted.requests).toHaveLength(0);
   });
 
-  it("says why a Deposit above Stripe's maximum is refused", async () => {
-    const { request, approve, createProject } = setup();
+  it("says why a stored Deposit above Stripe's maximum is refused", async () => {
+    const { store, approve, createProject } = setup();
     const project = await createProject();
-    const gate = await request("invoice_or_deposit",
+    const gate = await store("invoice_or_deposit",
       { ...depositPayload(project.id), amount: 10_000_000_000 }, project.id);
 
     expect(await approve(gate.id)).toMatchObject({ status: 400,
       body: { error: expect.stringContaining("Deposit amount is more than Stripe can charge ($9,999,999,999.99).") } });
   });
 
-  it("refuses a Deposit for a Project that does not exist with 400 before the claim", async () => {
-    const { scripted, stripe, gates, depositRequests, request, approve } = setup();
-    const gate = await request("invoice_or_deposit", depositPayload("no-such-project"), "no-such-project");
+  it("refuses a stored Deposit for a Project that does not exist with 400 before the claim", async () => {
+    const { scripted, stripe, gates, depositRequests, store, approve } = setup();
+    const gate = await store("invoice_or_deposit", depositPayload("no-such-project"), "no-such-project");
 
     const result = await approve(gate.id);
 
@@ -912,5 +920,76 @@ describe("invoice_or_deposit effect when the Deposit request cannot be stored", 
     expect(logged.mock.calls.flat().join(" ")).toBe(
       `[policy-gates] gate ${gate.id}: Checkout Session ${SESSION_ID} was not expired: AgencyOS could not read whether a Deposit request is stored for it (MongoServerSelectionError).`);
     logged.mockRestore();
+  });
+});
+
+describe("a live action requested through POST /api/policy-gates", () => {
+  const deposit = (projectId: string | undefined, fields: Record<string, unknown>) =>
+    ({ actionType: "invoice_or_deposit", projectId, payload: { kind: "deposit", projectId, ...fields } });
+
+  it.each([
+    { label: "a Deposit above Stripe's maximum", body: (projectId: string) => deposit(projectId, { amount: 10_000_000_000 }),
+      reason: "Deposit amount is more than Stripe can charge ($9,999,999,999.99)." },
+    { label: "a Deposit of a fraction of a cent", body: (projectId: string) => deposit(projectId, { amount: 10.005 }),
+      reason: "The Deposit amount must be a positive number of dollars in whole cents." },
+    { label: "a Deposit in another currency",
+      body: (projectId: string) => deposit(projectId, { amount: 100, currency: "eur" }),
+      reason: "Deposits are collected in US dollars only." },
+    { label: "a Deposit with no amount", body: (projectId: string) => deposit(projectId, {}),
+      reason: "The Deposit amount must be a positive number of dollars in whole cents." },
+    { label: "a Deposit for a Project that does not exist", body: () => deposit("no-such-project", { amount: 100 }),
+      reason: "The Project no longer exists." },
+    { label: "a Deposit that names no Project", body: () => deposit(undefined, { amount: 100 }),
+      reason: "The Deposit names no Project." },
+    { label: "an email to a recipient with a display name",
+      body: () => ({ actionType: "client_email", payload: { ...email, to: "Lead <lead@client.test>" } }),
+      reason: "The recipient must be one email address such as name@example.com, without a display name." },
+    { label: "an email with an empty subject",
+      body: () => ({ actionType: "client_email", payload: { ...email, subject: "" } }),
+      reason: "The email has no subject." },
+    { label: "an email with an empty body",
+      body: () => ({ actionType: "client_email", payload: { ...email, body: "" } }),
+      reason: "The email has no body." },
+  ])("refuses $label with 400 and the reason approval would give, and queues nothing", async ({ body, reason }) => {
+    const { scripted, gates, actionLogs, service, createProject } = setup();
+    const project = await createProject();
+
+    const result = await handleRequestPolicyGate({ session: operator, service,
+      body: { ...body(project.id), correlationId: "corr-refused" } });
+
+    expect(result).toEqual({ status: 400, body: { error: reason } });
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
+    expect(await actionLogs.listByCorrelationId(TENANT, "corr-refused")).toEqual([]);
+    expect(scripted.requests).toHaveLength(0);
+  });
+
+  it("queues a Deposit and an email it can perform exactly as they were requested", async () => {
+    const { gates, service, createProject } = setup();
+    const project = await createProject();
+    const requests = [
+      deposit(project.id, { amount: 1250.5, currency: "usd" }),
+      { actionType: "invoice_or_deposit", projectId: project.id, payload: { amount: 2500 } },
+      { actionType: "client_email", payload: email },
+    ];
+
+    for (const body of requests) {
+      const result = await handleRequestPolicyGate({ session: operator, service, body });
+      expect(result).toMatchObject({ status: 201, body: { status: "pending" } });
+      const gate = result.status === 201 ? await gates.getByTenantAndId(TENANT, result.body.id) : null;
+      expect(gate?.payload).toEqual(body.payload);
+    }
+    expect(await gates.listByTenant(TENANT)).toHaveLength(3);
+  });
+
+  it("queues nothing when the Deposit's Project cannot be read", async () => {
+    const { gates, actionLogs, projects, service, createProject } = setup();
+    const project = await createProject();
+    const unreadable = databaseError();
+    vi.spyOn(projects, "getByTenantAndId").mockRejectedValueOnce(unreadable);
+
+    await expect(handleRequestPolicyGate({ session: operator, service,
+      body: { ...deposit(project.id, { amount: 100 }), correlationId: "corr-unread" } })).rejects.toBe(unreadable);
+    expect(await gates.listByTenant(TENANT)).toEqual([]);
+    expect(await actionLogs.listByCorrelationId(TENANT, "corr-unread")).toEqual([]);
   });
 });

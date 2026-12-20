@@ -202,6 +202,45 @@ describe("lead intake to policy-gated onboarding contract (Issue #27)", () => {
     },
   );
 
+  it("rejects a contact email over 320 characters before running the pipeline", async () => {
+    const { clients, actionLogs, appended, pipeline, policyGates, runEffect } = makeFixture();
+    const run = vi.spyOn(pipeline, "run");
+    const client = await clients.create({
+      tenantId: "tenant-a", name: "Long Address", contactEmail: "lead@example.test",
+    });
+    const result = await handleRunClientPipeline({
+      session: operator, service: pipeline, actionLogs, clientId: client.id,
+      body: { leadScore: 70, contactEmail: `${"a".repeat(309)}@client.test` },
+    });
+    expect(result).toEqual({
+      status: 400, body: { error: "Invalid request" },
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(await clients.get("tenant-a", client.id))
+      .toMatchObject({ pipelineStage: "lead", contactEmail: "lead@example.test" });
+    expect(await policyGates.listPending("tenant-a")).toHaveLength(0);
+    expect(appended).not.toHaveBeenCalled();
+    expect(runEffect).not.toHaveBeenCalled();
+  });
+
+  it("saves and queues a contact email of exactly 320 characters, not counting spaces around it", async () => {
+    const { clients, actionLogs, pipeline, policyGates, runEffect } = makeFixture();
+    const contactEmail = `${"a".repeat(308)}@client.test`;
+    const client = await clients.create({
+      tenantId: "tenant-a", name: "Longest Address", contactEmail: "lead@example.test",
+    });
+    const result = await handleRunClientPipeline({
+      session: operator, service: pipeline, actionLogs, clientId: client.id,
+      body: { leadScore: 70, contactEmail: ` ${contactEmail} ` },
+    });
+    expect(result.status).toBe(200);
+    expect(await clients.get("tenant-a", client.id))
+      .toMatchObject({ pipelineStage: "onboard", contactEmail });
+    expect((await policyGates.listPending("tenant-a")).map((gate) => gate.payload.to))
+      .toEqual([contactEmail]);
+    expect(runEffect).not.toHaveBeenCalled();
+  });
+
   it("rejects anonymous, client-role, and cross-tenant pipeline requests", async () => {
     const { clients, actionLogs, appended, pipeline, policyGates, runEffect } = makeFixture();
     const client = await clients.create({

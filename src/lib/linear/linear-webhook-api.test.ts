@@ -1,7 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import mongoose from "mongoose";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createScriptedFetch } from "@/lib/integrations/testing/scripted-fetch";
+import { createMongooseTaskRepository } from "@/lib/tasks/mongoose-task-repository";
 import type { Task } from "@/lib/tasks/schemas";
-import { createInMemoryTaskRepository, type TaskRepository } from "@/lib/tasks/task-repository";
+import { getTaskModel } from "@/lib/tasks/task-model";
+import { createInMemoryTaskRepository, type TaskRepository, type TaskUpdateRecord } from "@/lib/tasks/task-repository";
+import { createMongooseWebhookEventRepository } from "@/lib/webhooks/mongoose-webhook-event-repository";
+import { getWebhookEventModel } from "@/lib/webhooks/webhook-event-model";
 import { createInMemoryWebhookEventRepository } from "@/lib/webhooks/webhook-event-repository";
 import { LinearClientError, type LinearIssue } from "./linear-client";
 import { createLinearHttpClient } from "./linear-http-client";
@@ -14,7 +20,9 @@ import {
   type LinearWebhookRuntime,
 } from "./linear-webhook-api";
 import { linearIssueUpdateEventSchema } from "./linear-webhook-schemas";
+import { createMongooseSyncLogRepository } from "./mongoose-sync-log-repository";
 import { syncTaskToLinear } from "./push-task-to-linear";
+import { getSyncLogModel } from "./sync-log-model";
 import { createInMemorySyncLogRepository } from "./sync-log-repository";
 import {
   issueUpdatePayload,
@@ -174,7 +182,11 @@ describe("handleLinearWebhook", () => {
     );
     const conflict = await deliver(
       signedDelivery(
-        issueUpdatePayload({ state: LINEAR_STATES.canceled, updatedFrom: { stateId: LINEAR_STATES.inProgress.id } }),
+        issueUpdatePayload({
+          state: LINEAR_STATES.canceled,
+          updatedFrom: { stateId: LINEAR_STATES.inProgress.id },
+          createdAt: "2026-12-10T11:59:59.900Z",
+        }),
       ),
     );
 
@@ -659,18 +671,22 @@ describe("handleLinearWebhook after AgencyOS pushed the assignee", () => {
 const PUSHED = "2026-12-10T11:59:59.500Z";
 const after = (ms: number) => new Date(Date.parse(PUSHED) + ms).toISOString();
 const NOT_NEWER = "This Linear change is no newer than the issue as AgencyOS last pushed it, so the Task was left as it is.";
+const KNOWN_LATER = "This Linear change is older than what AgencyOS already knows of the fields it changed, so the Task was left as it is.";
 const PUSH_UNDER_WAY = { error: "A push of this Task to Linear is under way; send this change again" };
 // The issue a push linked in place of a deleted one.
 const NEW_ISSUE_ID = "7d0c1a52-6f2e-4c55-9a3b-0c4d5e6f7a8b";
 
+/** What a push keeps whose answer showed the issue holding the Task's assignee and status. */
+const pushedAt = (version: string) => ({ issue: new Date(version), status: new Date(version), assignee: new Date(version) });
+
 /**
  * Takes the Task's claim on Linear as a push does. The answer drops it, saving
- * the version Linear answered the push with, when one is given.
+ * the versions Linear answered the push with, when one is given.
  */
 const pushUnderWay = async (tasks: TaskRepository, task: Task) => {
   await tasks.claimTrackerPush("tenant-a", task.id, "linearIssueId", { token: "under-way", now: new Date() });
   return (version?: string) =>
-    tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "under-way", undefined, undefined, version === undefined ? undefined : new Date(version));
+    tasks.finishTrackerPush("tenant-a", task.id, "linearIssueId", "under-way", undefined, undefined, version === undefined ? undefined : pushedAt(version));
 };
 
 describe("handleLinearWebhook while a push of the Task to Linear is under way", () => {
@@ -807,7 +823,7 @@ describe("handleLinearWebhook while a push of the Task to Linear is under way", 
           NEW_ISSUE_ID,
           undefined,
           undefined,
-          linkedVersion === undefined ? undefined : new Date(linkedVersion),
+          linkedVersion === undefined ? undefined : pushedAt(linkedVersion),
         );
       });
       const change = { assignee: LINEAR_USERS.bob, updatedFrom: { assigneeId: null }, updatedAt: reported };
@@ -915,10 +931,10 @@ describe("handleLinearWebhook keeps a save made during a push", () => {
 });
 
 describe("handleLinearWebhook for a Task whose assignee matches no single Linear user", () => {
-  it("applies Linear's report of an earlier push at once during a later push, as before versions, so the Task and Linear end on the later save", async () => {
+  it("ignores Linear's report of an earlier push during a later push by the status's version, at once, so the Task and Linear end on the later save", async () => {
     const { tasks, syncLogs, deliver, advance } = await setup();
     let version = Date.parse("2026-12-10T11:00:00.000Z");
-    // As the adapter: "tech-lead" is no Linear user, so the issue's assignee stays as it is and no push keeps a version.
+    // As the adapter: "tech-lead" is no Linear user, so the issue's assignee stays as it is and a push keeps the status's version only.
     const linear = createUuidLinearClient(
       { [LINEAR_USERS.alice.id]: [LINEAR_USERS.alice.email] },
       { versionAt: () => new Date((version += 1)), assignsOnlyMatchedUsers: true },
@@ -982,15 +998,359 @@ describe("handleLinearWebhook for a Task whose assignee matches no single Linear
     answer();
     await pushing;
     linear.client.updateIssue = update;
-    await deliver(signedDelivery(issueUpdatePayload(second)));
-    if (firstTry.status === 503) {
-      advance(60_000);
-      await deliver(signedDelivery(issueUpdatePayload({ ...first, webhookTimestamp: NOW + 60_000 })));
-    }
+    const secondTry = await deliver(signedDelivery(issueUpdatePayload(second)));
+    advance(60_000);
     await sync(await save({ title: "T3" }));
 
-    expect(firstTry).toMatchObject({ status: 200, body: { outcome: "success", patch: { status: "in_progress" } } });
+    expect(firstTry).toMatchObject({ status: 200, body: { outcome: "ignored", patch: {}, message: KNOWN_LATER } });
+    expect(secondTry).toMatchObject({ status: 200, body: { outcome: "unchanged", patch: {} } });
     expect((await tasks.getByTenantAndId("tenant-a", id))!.status).toBe("done");
     expect(linear.issues.get(issueId)).toMatchObject({ status: "completed", assignee: null });
+  });
+});
+
+type Stores = Pick<LinearWebhookRuntime, "tasks" | "syncLogs" | "events">;
+
+/**
+ * AgencyOS pushes In Progress, then a person cancels the issue in Linear and
+ * Linear sends its report. When `overtaken`, the operator saves the Task's
+ * title before the report is handled: that push leaves the status out and
+ * keeps a version newer than the cancel.
+ */
+const cancelInLinear = async ({ tasks, syncLogs, events }: Stores, tenantId: string, overtaken: boolean) => {
+  let version = Date.parse("2026-12-10T11:00:00.000Z");
+  const linear = createUuidLinearClient({}, { versionAt: () => new Date((version += 1)) });
+  const issue = await linear.client.createIssue({ title: "Draft homepage", description: "Agency scope", status: "unstarted", assignee: null });
+  const { id } = await tasks.create({
+    tenantId,
+    projectId: "project-1",
+    title: "Draft homepage",
+    description: "Agency scope",
+    status: "todo",
+    assignee: null,
+    linearIssueId: issue.id,
+  });
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const save = async (patch: TaskUpdateRecord) => (await tasks.updateByTenantAndId(tenantId, id, patch))!;
+  const stored = async () => ({
+    task: await tasks.getByTenantAndId(tenantId, id),
+    revision: await tasks.getStatusRevision(tenantId, id, "linearIssueId"),
+  });
+
+  await sync(await save({ status: "in_progress" }));
+  const canceledAt = new Date((version += 1));
+  linear.issues.set(issue.id, { ...linear.issues.get(issue.id)!, status: null, updatedAt: canceledAt });
+  if (overtaken) await sync(await save({ title: "Ship homepage" }));
+  const before = await stored();
+  const report = {
+    issueId: issue.id,
+    state: LINEAR_STATES.canceled,
+    assignee: null,
+    updatedFrom: { stateId: LINEAR_STATES.inProgress.id },
+    createdAt: canceledAt.toISOString(),
+  };
+
+  const result = await handleLinearWebhook({
+    ...signedDelivery(issueUpdatePayload(report)),
+    secret: WEBHOOK_SECRET,
+    now: NOW,
+    getRuntime: async () => ({ tasks, syncLogs, events, findUserId: async () => null }),
+    sleep: async () => undefined,
+  });
+
+  return {
+    id,
+    result,
+    before,
+    after: await stored(),
+    issue: linear.issues.get(issue.id)!,
+    inbound: (await syncLogs.listByTenant(tenantId)).filter((entry) => entry.direction === "inbound"),
+    event: await events.get(keyOf(report)),
+  };
+};
+
+const CANCELED = 'Linear status "Canceled" has no AgencyOS equivalent, so the Task status was left as it is.';
+const OVERTAKEN = `${CANCELED} A push from AgencyOS landed in Linear after this change, so it was not applied, and Linear may no longer hold that status.`;
+
+const cancelCases = [
+  ["after a push of another field landed, logs it as a conflict Linear may no longer hold, answers ignored as before, and writes and holds nothing", true],
+  ["before that push, logs it as a conflict as before", false],
+] as const;
+
+/** The report is logged once, and changes neither the Task nor what is kept for Linear; Linear stays canceled. */
+const expectCancelLogged = (reported: Awaited<ReturnType<typeof cancelInLinear>>, overtaken: boolean) => {
+  expect(reported.result).toEqual({
+    status: 200,
+    body: {
+      outcome: overtaken ? "ignored" : "conflict",
+      taskId: reported.id,
+      patch: {},
+      rejectedFields: [],
+      message: overtaken ? NOT_NEWER : CANCELED,
+    },
+  });
+  expect(reported.inbound).toEqual([
+    expect.objectContaining({
+      taskId: reported.id,
+      linearIssueId: reported.issue.id,
+      outcome: "conflict",
+      message: overtaken ? OVERTAKEN : CANCELED,
+      // MongoDB leaves the empty patch out of a stored entry.
+      details: expect.objectContaining({ identifier: "ENG-123", linearStateType: "canceled" }),
+    }),
+  ]);
+  expect(reported.after).toEqual(reported.before);
+  expect(reported.issue).toMatchObject({ status: null, title: overtaken ? "Ship homepage" : "Draft homepage" });
+  expect(reported.event).toMatchObject({ status: "finished" });
+};
+
+describe("handleLinearWebhook and a Canceled report Linear sends", () => {
+  it.each(cancelCases)("%s", async (_label, overtaken) => {
+    const stores = {
+      tasks: createInMemoryTaskRepository(),
+      syncLogs: createInMemorySyncLogRepository(),
+      events: createInMemoryWebhookEventRepository({ now: () => new Date(NOW) }),
+    };
+
+    expectCancelLogged(await cancelInLinear(stores, "tenant-a", overtaken), overtaken);
+  });
+});
+
+const STATE_OF = { unstarted: LINEAR_STATES.todo, started: LINEAR_STATES.inProgress, completed: LINEAR_STATES.done } as const;
+const USER_OF: Record<string, (typeof LINEAR_USERS)[keyof typeof LINEAR_USERS]> = {
+  [LINEAR_USERS.alice.email]: LINEAR_USERS.alice,
+  [LINEAR_USERS.bob.email]: LINEAR_USERS.bob,
+};
+
+type IssueChange = { status?: keyof typeof STATE_OF; assignee?: string | null };
+
+/**
+ * A Task linked to an issue the Linear double stamps with versions, pushed
+ * once, so AgencyOS keeps Linear's versions of it. `inLinear` changes the
+ * issue as a person does in Linear and answers Linear's report of that change.
+ */
+const pushedToLinear = async ({ tasks, syncLogs, events }: Stores, tenantId: string, assignee: string | null) => {
+  let version = Date.parse("2026-12-10T11:00:00.000Z");
+  const versionAt = () => new Date((version += 1));
+  const linear = createUuidLinearClient(
+    { [LINEAR_USERS.alice.id]: [LINEAR_USERS.alice.email], [LINEAR_USERS.bob.id]: [LINEAR_USERS.bob.email] },
+    { versionAt },
+  );
+  const sync = syncTaskToLinear({ tasks, syncLogs, getLinear: () => linear.client });
+  const created = await tasks.create({ tenantId, projectId: "project-1", title: "Draft homepage", description: "Agency scope", status: "todo", assignee });
+  await sync(created);
+  const { id } = created;
+  const issueId = (await tasks.getByTenantAndId(tenantId, id))!.linearIssueId!;
+  const inLinear = (change: IssueChange) => {
+    const before = linear.issues.get(issueId)!;
+    const after = { ...before, ...change, updatedAt: versionAt() };
+    linear.issues.set(issueId, after);
+    return {
+      issueId,
+      title: after.title,
+      description: after.description,
+      state: STATE_OF[after.status as keyof typeof STATE_OF],
+      assignee: after.assignee === null ? null : USER_OF[after.assignee]!,
+      updatedFrom: {
+        ...(change.status === undefined ? {} : { stateId: STATE_OF[before.status as keyof typeof STATE_OF].id }),
+        ...(change.assignee === undefined ? {} : { assigneeId: before.assignee === null ? null : USER_OF[before.assignee]!.id }),
+      },
+      createdAt: after.updatedAt.toISOString(),
+    };
+  };
+  return {
+    linear,
+    issue: () => linear.issues.get(issueId)!,
+    task: () => tasks.getByTenantAndId(tenantId, id),
+    save: async (patch: TaskUpdateRecord) => sync((await tasks.updateByTenantAndId(tenantId, id, patch))!),
+    inLinear,
+    inbound: async () => (await syncLogs.listByTenant(tenantId)).filter((entry) => entry.direction === "inbound"),
+    deliver: (report: IssueUpdateOptions) =>
+      handleLinearWebhook({
+        ...signedDelivery(issueUpdatePayload(report)),
+        secret: WEBHOOK_SECRET,
+        now: NOW,
+        getRuntime: async () => ({ tasks, syncLogs, events, findUserId: async () => null }),
+        sleep: async () => undefined,
+      }),
+  };
+};
+
+const lateRetryCases: Array<[string, [IssueChange, IssueChange], { late: string; task: Partial<Task>; issue: IssueChange }]> = [
+  [
+    "ignores Linear's late report of a status that a later status change made in Linear replaced",
+    [{ status: "started" }, { status: "completed" }],
+    { late: "ignored", task: { status: "done" }, issue: { status: "completed" } },
+  ],
+  [
+    "ignores Linear's late report of an assignee that a later assignee change made in Linear replaced",
+    [{ assignee: LINEAR_USERS.bob.email }, { assignee: LINEAR_USERS.alice.email }],
+    { late: "ignored", task: { assignee: LINEAR_USERS.alice.email }, issue: { assignee: LINEAR_USERS.alice.email } },
+  ],
+  [
+    "ignores Linear's late report of a status that was changed back in Linear since",
+    [{ status: "started" }, { status: "unstarted" }],
+    { late: "ignored", task: { status: "todo" }, issue: { status: "unstarted" } },
+  ],
+  [
+    "still applies Linear's late report of a status when only the assignee changed in Linear since",
+    [{ status: "started" }, { assignee: LINEAR_USERS.bob.email }],
+    {
+      late: "success",
+      task: { status: "in_progress", assignee: LINEAR_USERS.bob.email },
+      issue: { status: "started", assignee: LINEAR_USERS.bob.email },
+    },
+  ],
+];
+
+/**
+ * Two changes made in Linear, one after the other; Linear's report of the
+ * later one arrives first and that of the earlier one late (a resend after a
+ * 503, for one). Then one more save of the title goes to Linear.
+ */
+const lateRetry = async (stores: Stores, tenantId: string, changes: [IssueChange, IssueChange]) => {
+  const linked = await pushedToLinear(stores, tenantId, null);
+  const [earlier, later] = changes.map(linked.inLinear);
+  await linked.deliver(later!);
+  const late = await linked.deliver(earlier!);
+  await linked.save({ title: "Ship homepage" });
+  return { late, task: await linked.task(), issue: linked.issue() };
+};
+
+/**
+ * The Task, assigned `assignee` and pushed once, is saved In Progress; that
+ * push lands in Linear just after someone assigned Bob there. Linear's report
+ * of Bob arrives while the push is under way, and again once it is done. Then
+ * one more save of the title goes to Linear.
+ */
+const assignedDuringPush = async (stores: Stores, tenantId: string, assignee: string | null) => {
+  const linked = await pushedToLinear(stores, tenantId, assignee);
+  const update = linked.linear.client.updateIssue;
+  let report: IssueUpdateOptions | undefined;
+  let landed = () => undefined as void;
+  const hasLanded = new Promise<void>((resolve) => {
+    landed = resolve;
+  });
+  let answer = () => undefined as void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  linked.linear.client.updateIssue = async (issueId, input): Promise<LinearIssue> => {
+    linked.linear.client.updateIssue = update;
+    report = linked.inLinear({ assignee: LINEAR_USERS.bob.email });
+    const result = await update(issueId, input);
+    landed();
+    await answered;
+    return result;
+  };
+  const pushing = linked.save({ status: "in_progress" });
+  await hasLanded;
+  const held = await linked.deliver(report!);
+  answer();
+  await pushing;
+  const resent = await linked.deliver(report!);
+  await linked.save({ title: "Ship homepage" });
+  return { held, resent, task: await linked.task(), issue: linked.issue() };
+};
+
+const assignedDuringPushCases = [
+  ["keeps an assignee set in Linear during a push of the status, for a Task assigned to someone", LINEAR_USERS.alice.email],
+  ["keeps an assignee set in Linear during a push of the status, for a Task assigned to no one", null],
+] as const;
+
+const expectAssigneeKept = (kept: Awaited<ReturnType<typeof assignedDuringPush>>) => {
+  expect(kept.held).toEqual({ status: 503, body: PUSH_UNDER_WAY });
+  expect(kept.resent).toMatchObject({ status: 200, body: { outcome: "success", patch: { assignee: LINEAR_USERS.bob.email } } });
+  expect(kept.task).toMatchObject({ status: "in_progress", assignee: LINEAR_USERS.bob.email, title: "Ship homepage" });
+  expect(kept.issue).toMatchObject({ status: "started", assignee: LINEAR_USERS.bob.email, title: "Ship homepage" });
+};
+
+describe("handleLinearWebhook and Linear's version of each field", () => {
+  const stores = () => ({
+    tasks: createInMemoryTaskRepository(),
+    syncLogs: createInMemorySyncLogRepository(),
+    events: createInMemoryWebhookEventRepository({ now: () => new Date(NOW) }),
+  });
+
+  it.each(lateRetryCases)("%s", async (_label, changes, expected) => {
+    const retried = await lateRetry(stores(), "tenant-a", changes);
+
+    expect(retried.late).toMatchObject({ status: 200, body: { outcome: expected.late } });
+    expect(retried.task).toMatchObject(expected.task);
+    expect(retried.issue).toMatchObject(expected.issue);
+  });
+
+  it.each(assignedDuringPushCases)("%s", async (_label, assignee) => {
+    expectAssigneeKept(await assignedDuringPush(stores(), "tenant-a", assignee));
+  });
+});
+
+const mongoUri = process.env.MONGODB_TEST_URI;
+// Explicit opt-in; never connect to a production or remote database from this suite.
+const mongoEnabled = !!mongoUri && /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/[^?]*test[^?]*(\?|$)/.test(mongoUri);
+const mongoTenantPrefix = `linear-webhook-test-${randomUUID()}-`;
+
+describe.skipIf(!mongoEnabled)("handleLinearWebhook and a Canceled report Linear sends, with MongoDB (opt-in)", () => {
+  const issueIds: string[] = [];
+  beforeAll(async () => {
+    await mongoose.connect(mongoUri!);
+    await Promise.all([getTaskModel().init(), getSyncLogModel().init(), getWebhookEventModel().init()]);
+  });
+  afterAll(async () => {
+    const tenantId = { $regex: `^${mongoTenantPrefix}` };
+    await Promise.all([
+      getTaskModel().deleteMany({ tenantId }),
+      getSyncLogModel().deleteMany({ tenantId }),
+      ...issueIds.map((id) => getWebhookEventModel().deleteMany({ provider: "linear", eventId: { $regex: `^issue:${id}:` } })),
+    ]);
+    await mongoose.disconnect();
+  });
+
+  it.each(cancelCases)("%s", async (_label, overtaken) => {
+    const stores = {
+      tasks: createMongooseTaskRepository(),
+      syncLogs: createMongooseSyncLogRepository(),
+      events: createMongooseWebhookEventRepository(),
+    };
+
+    const reported = await cancelInLinear(stores, `${mongoTenantPrefix}${randomUUID()}`, overtaken);
+    issueIds.push(reported.issue.id);
+
+    expectCancelLogged(reported, overtaken);
+  });
+});
+
+describe.skipIf(!mongoEnabled)("handleLinearWebhook and Linear's version of each field, with MongoDB (opt-in)", () => {
+  const tenantPrefix = `${mongoTenantPrefix}fields-`;
+  beforeAll(async () => {
+    await mongoose.connect(mongoUri!);
+    await Promise.all([getTaskModel().init(), getSyncLogModel().init(), getWebhookEventModel().init()]);
+  });
+  afterAll(async () => {
+    const tenantId = { $regex: `^${tenantPrefix}` };
+    const issueIds = (await getTaskModel().find({ tenantId }).select({ linearIssueId: 1 }).lean()).map((task) => task.linearIssueId);
+    await Promise.all([
+      getTaskModel().deleteMany({ tenantId }),
+      getSyncLogModel().deleteMany({ tenantId }),
+      ...issueIds.map((id) => getWebhookEventModel().deleteMany({ provider: "linear", eventId: { $regex: `^issue:${id}:` } })),
+    ]);
+    await mongoose.disconnect();
+  });
+  const stores = () => ({
+    tasks: createMongooseTaskRepository(),
+    syncLogs: createMongooseSyncLogRepository(),
+    events: createMongooseWebhookEventRepository(),
+  });
+
+  it.each(lateRetryCases)("%s", async (_label, changes, expected) => {
+    const retried = await lateRetry(stores(), `${tenantPrefix}${randomUUID()}`, changes);
+
+    expect(retried.late).toMatchObject({ status: 200, body: { outcome: expected.late } });
+    expect(retried.task).toMatchObject(expected.task);
+    expect(retried.issue).toMatchObject(expected.issue);
+  });
+
+  it.each(assignedDuringPushCases)("%s", async (_label, assignee) => {
+    expectAssigneeKept(await assignedDuringPush(stores(), `${tenantPrefix}${randomUUID()}`, assignee));
   });
 });

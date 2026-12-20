@@ -31,7 +31,8 @@ async function run(options) {
   const netLog = path.join(out, "server-network.jsonl");
   await mkdir(path.join(out, "screenshots"), { recursive: true });
   await rm(netLog, { force: true });
-  const seed = parseSeedUsers(await readFile(path.join(root, "src/lib/auth/seed-users.ts"), "utf8"));
+  const seed = parseSeedUsers(await readFile(path.join(root, "src/lib/auth/seed-users.ts"), "utf8"),
+    await readFile(path.join(root, "src/lib/demo/demo-credentials.ts"), "utf8"));
   const thresholds = parseLeadThresholds(await readFile(path.join(root, "src/lib/client-pipeline/client-pipeline-service.ts"), "utf8"));
   const secret = randomBytes(32).toString("hex");
   const results = createResults();

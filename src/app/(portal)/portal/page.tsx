@@ -52,7 +52,7 @@ const PortalHomePage = async () => {
               <p className="text-sm text-slate-600">
                 Timeline {project.timelineStart} <span aria-hidden="true">→</span>
                 <span className="sr-only">to</span> {project.timelineEnd} · Budget{" "}
-                {project.budget} · Spend {project.spend}
+                {project.budget}
               </p>
             </li>
           ))}

@@ -21,6 +21,8 @@ export type DepositService = {
     amount: number;
     requestedBy: string;
     correlationId: string;
+    /** The caller's key for this request: a repeat with it answers the gate the first stored. */
+    requestKey?: string;
   }) => Promise<PolicyGate>;
 };
 
@@ -34,6 +36,7 @@ export const createDepositService = (deps: {
     amount,
     requestedBy,
     correlationId,
+    requestKey,
   }) => {
     depositAmountSchema.parse(amount);
 
@@ -48,6 +51,7 @@ export const createDepositService = (deps: {
       projectId,
       requestedBy,
       correlationId,
+      requestKey,
       payload: {
         kind: "deposit",
         amount,
@@ -65,8 +69,11 @@ export type ApplyCheckoutResult =
   | { outcome: "awaiting_payment" }
   /** No Deposit request holds this Checkout Session: AgencyOS did not create it, or could not record it. */
   | { outcome: "unknown_session" }
-  /** The session does not carry what AgencyOS stored for it; nothing is credited. */
-  | { outcome: "mismatch" }
+  /**
+   * The session does not carry what AgencyOS stored for it; nothing is
+   * credited. Tenant, Project and gate are the stored request's, not the session's.
+   */
+  | { outcome: "mismatch"; tenantId: string; projectId: string; gateId: string }
   | {
       /**
        * `payment_processing`: the Client finished Checkout with a delayed
@@ -77,11 +84,15 @@ export type ApplyCheckoutResult =
       outcome: "payment_processing" | "payment_failed" | "already_settled";
       tenantId: string;
       projectId: string;
+      gateId: string;
     }
   | {
       outcome: "credited" | "already_credited";
       tenantId: string;
       projectId: string;
+      gateId: string;
+      /** The stored request's amount, which is what the Project was credited. */
+      amount: number;
       depositTotal: number;
     };
 
@@ -109,10 +120,19 @@ type DepositRequestLookup = Pick<DepositRequestRepository, "getBySessionId">;
 const findMatchingRequest = async (
   depositRequests: DepositRequestLookup,
   session: CheckoutSessionPayment,
-): Promise<{ request: DepositRequest } | { outcome: "unknown_session" | "mismatch" }> => {
+): Promise<
+  { request: DepositRequest } | Extract<ApplyCheckoutResult, { outcome: "unknown_session" | "mismatch" }>
+> => {
   const request = await depositRequests.getBySessionId(session.id);
   if (!request) return { outcome: "unknown_session" };
-  if (!matchesDepositRequest(session, request)) return { outcome: "mismatch" };
+  if (!matchesDepositRequest(session, request)) {
+    return {
+      outcome: "mismatch",
+      tenantId: request.tenantId,
+      projectId: request.projectId,
+      gateId: request.gateId,
+    };
+  }
   return { request };
 };
 
@@ -137,6 +157,7 @@ export const applyCheckoutPending = async (
     outcome: moved || request.status === "processing" ? "payment_processing" : "already_settled",
     tenantId: request.tenantId,
     projectId: request.projectId,
+    gateId: request.gateId,
   };
 };
 
@@ -160,6 +181,7 @@ export const applyCheckoutFailed = async (
     outcome: moved || request.status === "failed" ? "payment_failed" : "already_settled",
     tenantId: request.tenantId,
     projectId: request.projectId,
+    gateId: request.gateId,
   };
 };
 
@@ -202,6 +224,8 @@ export const applyCheckoutCompleted = async (
     outcome: credit.credited ? "credited" : "already_credited",
     tenantId: request.tenantId,
     projectId: request.projectId,
+    gateId: request.gateId,
+    amount: request.amount,
     depositTotal: credit.project.depositTotal,
   };
 };

@@ -12,6 +12,10 @@ import { config, middleware } from "./middleware";
 const SECRET = "test-only-secret-not-used-in-any-deployment";
 const ORIGIN = "https://agencyos.example.com";
 const COOKIE = "__Secure-authjs.session-token";
+const DAY = 24 * 60 * 60;
+
+// The sign-in time src/auth.ts writes into the token, in seconds.
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
 const sessionCookie = async (token: Record<string, unknown>, secret = SECRET) =>
   `${COOKIE}=${await encode({ token, secret, salt: COOKIE })}`;
@@ -21,11 +25,12 @@ const visit = (path: string, cookie?: string) =>
 
 const passedThrough = (response: Response) => response.headers.get("x-middleware-next") === "1";
 
-const github = (accountId: number, claims: Record<string, unknown> = {}) =>
-  sessionCookie({ authSource: "github", id: `github:${accountId}`, sub: `github:${accountId}`, ...claims });
+const github = (accountId: number, claims: Record<string, unknown> = {}) => sessionCookie({
+  authSource: "github", id: `github:${accountId}`, sub: `github:${accountId}`, signedInAt: nowInSeconds(), ...claims,
+});
 
 const demo = (id: string, role: string) =>
-  sessionCookie({ authSource: "demo", id, sub: id, role, tenantId: "tenant-default" });
+  sessionCookie({ authSource: "demo", id, sub: id, role, tenantId: "tenant-default", signedInAt: nowInSeconds() });
 
 beforeEach(() => {
   // A production build with the demo flag left on by mistake.
@@ -53,6 +58,24 @@ describe("the page guard on a production build", () => {
     },
   );
 
+  // A production Next.js server also serves a page at a percent-encoded path that
+  // decodes to it, such as /%64ashboard for /dashboard (middleware.api-origin.test.ts).
+  it.each(["/%64ashboard", "/dashboard%2Fpolicy-gates", "/%70ortal", "/%70ortal/projects/project-1"])(
+    "sends an anonymous visitor from %s, which decodes to a guarded page, to sign-in",
+    async (path) => {
+      const response = await visit(path);
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(
+        `${ORIGIN}/signin?callbackUrl=${encodeURIComponent(path)}`,
+      );
+    },
+  );
+
+  it("lets an allowlisted account into a dashboard page at its encoded path", async () => {
+    expect(passedThrough(await visit("/%64ashboard/clients", await github(42)))).toBe(true);
+  });
+
   it.each([42, 43])("lets allowlisted GitHub account %i into the dashboard", async (accountId) => {
     expect(passedThrough(await visit("/dashboard/clients", await github(accountId)))).toBe(true);
   });
@@ -79,6 +102,20 @@ describe("the page guard on a production build", () => {
     expect(passedThrough(await visit("/dashboard", outsider))).toBe(false);
   });
 
+  it("lets a session in until 7 days after sign-in, and sends it to sign-in from then on", async () => {
+    const lastMinute = await github(42, { signedInAt: nowInSeconds() - 7 * DAY + 60 });
+    const ended = await github(42, { signedInAt: nowInSeconds() - 7 * DAY });
+
+    expect(passedThrough(await visit("/dashboard", lastMinute))).toBe(true);
+    expect((await visit("/dashboard", ended)).headers.get("location")).toBe(`${ORIGIN}/signin?callbackUrl=%2Fdashboard`);
+  });
+
+  it("sends a session without a sign-in time to sign-in, as every session issued before the limit has none", async () => {
+    const response = await visit("/dashboard", await github(42, { signedInAt: undefined }));
+
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/signin?callbackUrl=%2Fdashboard`);
+  });
+
   it.each([
     ["user-admin", "admin", "/dashboard"],
     ["user-operator", "agent-operator", "/dashboard"],
@@ -92,7 +129,7 @@ describe("the page guard on a production build", () => {
   });
 
   it("does not accept a session encrypted with another secret", async () => {
-    const cookie = await sessionCookie({ authSource: "github", id: "github:42" }, "another-test-secret");
+    const cookie = await sessionCookie({ authSource: "github", id: "github:42", signedInAt: nowInSeconds() }, "another-test-secret");
 
     expect(passedThrough(await visit("/dashboard", cookie))).toBe(false);
   });
@@ -131,11 +168,17 @@ describe("what the page guard covers", () => {
     },
   );
 
-  // These check access themselves; see the route and Server Action tests.
-  it.each(["/api/clients", "/api/auth/session", "/api/webhooks/stripe", "/signin", "/"])(
-    "does not run for %s",
-    (url) => {
-      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  // The middleware runs for every page to set its Content-Security-Policy (middleware.csp.test.ts).
+  it.each(["/signin", "/", "/pay/thank-you", "/no-such-page"])("lets a signed-out visitor see %s", async (path) => {
+    expect(passedThrough(await visit(path))).toBe(true);
+  });
+
+  // These check access themselves; see the route tests. The middleware runs for them
+  // only to refuse a write from another origin (middleware.api-origin.test.ts).
+  it.each(["/api/clients", "/api/auth/session", "/api/webhooks/stripe"])(
+    "does not send a signed-out request to %s to sign-in",
+    async (path) => {
+      expect(passedThrough(await visit(path))).toBe(true);
     },
   );
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
@@ -32,8 +32,9 @@ const setup = async () => {
     effectRan: false,
     createdAt: new Date().toISOString(),
   }));
+  const repository = createInMemoryArtifactRepository();
   const artifacts = createArtifactService(
-    createInMemoryArtifactRepository(),
+    repository,
     projects,
     actionLogs,
     { request: policyRequest },
@@ -51,10 +52,14 @@ const setup = async () => {
     timelineEnd: "2026-12-01",
   });
 
-  return { artifacts, actionLogs, policyRequest, project };
+  return { artifacts, actionLogs, policyRequest, project, repository };
 };
 
 describe("createArtifactService", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("persists brief, sow, and mvp_scaffold artifacts", async () => {
     const { artifacts, project, actionLogs } = await setup();
 
@@ -95,6 +100,20 @@ describe("createArtifactService", () => {
 
     const logs = await actionLogs.listByCorrelationId("tenant-a", "corr-brief");
     expect(logs[0]?.toolName).toBe("createProjectBrief");
+  });
+
+  it("writes one success entry holding the stored artifact, and logs no line", async () => {
+    const { artifacts, project, actionLogs } = await setup();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const sow = await artifacts.generateSOW({ tenantId: "tenant-a", projectId: project.id, title: "SOW",
+      body: "Scope and price", correlationId: "corr-entry", actorName: "agent-operator" });
+
+    expect(await actionLogs.listByCorrelationId("tenant-a", "corr-entry")).toEqual([
+      expect.objectContaining({ toolName: "generateSOW", status: "success", agentName: "agent-operator",
+        projectId: project.id, input: { projectId: project.id, title: "SOW", kind: "sow" }, output: { artifact: sow } }),
+    ]);
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it("queues SOW send through the policy gate without sending immediately", async () => {
@@ -166,6 +185,55 @@ describe("createArtifactService", () => {
   });
 });
 
+describe("creating an artifact when the audit log fails", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["createProjectBrief", "brief"],
+    ["generateSOW", "sow"],
+    ["buildMVPScaffold", "mvp_scaffold"],
+  ] as const)("answers the stored artifact when its %s entry cannot be written", async (toolName, kind) => {
+    const { artifacts, project, actionLogs } = await setup();
+    const append = actionLogs.append.bind(actionLogs);
+    // Only the create's success entry fails, and only after a round trip, as a
+    // driver's write does, so the create has to wait for it before answering.
+    vi.spyOn(actionLogs, "append").mockImplementation(async (entry) => {
+      if (entry.status !== "success") return append(entry);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const artifact = await artifacts[toolName]({ tenantId: "tenant-a", projectId: project.id, title: "Website",
+      body: "Scope and price", correlationId: "corr-create", actorName: "agent-operator" });
+
+    // Answered as stored, so the operator has nothing to retry and the Project keeps one artifact.
+    expect(artifact).toMatchObject({ kind, title: "Website", body: "Scope and price" });
+    expect(await artifacts.listByProject("tenant-a", project.id)).toEqual([artifact]);
+    expect(await actionLogs.listByCorrelationId("tenant-a", "corr-create")).toEqual([]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[project-artifacts] artifact ${artifact.id} is stored, but the ${toolName} entry failed: MongoNetworkError`);
+  });
+
+  it("writes the error entry when the artifact itself cannot be stored", async () => {
+    const { artifacts, project, actionLogs, repository } = await setup();
+    vi.spyOn(repository, "create").mockRejectedValueOnce(new Error("Artifact store unavailable"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(artifacts.generateSOW({ tenantId: "tenant-a", projectId: project.id, title: "SOW", body: "Scope",
+      correlationId: "corr-create-fail", actorName: "agent-operator" })).rejects.toThrow("Artifact store unavailable");
+
+    expect(await artifacts.listByProject("tenant-a", project.id)).toEqual([]);
+    expect(await actionLogs.listByCorrelationId("tenant-a", "corr-create-fail")).toEqual([
+      expect.objectContaining({ toolName: "generateSOW", status: "error", input: { projectId: project.id, kind: "sow" },
+        output: { error: "Artifact store unavailable" } }),
+    ]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+});
+
 describe("sendSowToClient through the real policy gate service", () => {
   const TENANT = "tenant-a";
   const operator = { user: { id: "operator-1", role: "agent-operator", tenantId: TENANT } } as const;
@@ -197,8 +265,12 @@ describe("sendSowToClient through the real policy gate service", () => {
       body: "Scope and price", correlationId: "corr-sow", actorName: "agent-operator" });
     const send = () => handleSendSow({ session: operator, service, projectId: project.id,
       body: { artifactId: sow.id } });
-    return { gates, send };
+    return { gates, actionLogs, send };
   };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it("stores the recipient, subject and body in the gate", async () => {
     const { gates, send } = await world("owner@acme.test");
@@ -216,5 +288,29 @@ describe("sendSowToClient through the real policy gate service", () => {
 
     expect(await send()).toEqual({ status: 400, body: { error: "The Project's Client has no contact email." } });
     expect(await gates.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it("answers 200 with the stored gate when its sendSowToClient entry cannot be written", async () => {
+    const { gates, actionLogs, send } = await world("owner@acme.test");
+    const append = actionLogs.append.bind(actionLogs);
+    // Only the send's success entry fails, and only after a round trip, as a
+    // driver's write does, so the send has to wait for it before answering.
+    vi.spyOn(actionLogs, "append").mockImplementation(async (entry) => {
+      if (entry.toolName !== "sendSowToClient" || entry.status !== "success") return append(entry);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connect to db-host:27017 failed"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await send();
+
+    // A 200 leaves the operator nothing to retry, so the Project keeps one gate.
+    const stored = await gates.listByTenant(TENANT);
+    expect(stored).toEqual([expect.objectContaining({ actionType: "sow_send", status: "pending" })]);
+    expect(result).toEqual({ status: 200, body: { gateId: stored[0]!.id, status: "pending" } });
+    expect((await actionLogs.listByCorrelationId(TENANT, stored[0]!.correlationId)).map((entry) => entry.toolName))
+      .toEqual(["policyGates.request"]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      `[policy-gates] gate ${stored[0]!.id} is recorded, but the sendSowToClient entry failed: MongoNetworkError`);
   });
 });

@@ -107,6 +107,41 @@ describe("clients API handlers", () => {
     expect(await service.list("tenant-default")).toHaveLength(0);
   });
 
+  it("rejects a lead email over 320 characters without creating a record", async () => {
+    const { service } = createDeps();
+
+    const result = await handleCreateClient({
+      session: operatorSession,
+      service,
+      body: { name: "Acme Co", contactEmail: `${"a".repeat(309)}@client.test` },
+    });
+
+    expect(result).toEqual({
+      status: 400,
+      body: {
+        error: "Invalid request",
+        fieldErrors: { contactEmail: "Enter one email address, such as name@example.com." },
+      },
+    });
+    expect(await service.list("tenant-default")).toHaveLength(0);
+  });
+
+  it("persists a lead email of exactly 320 characters, not counting spaces around it", async () => {
+    const { service } = createDeps();
+    const contactEmail = `${"a".repeat(308)}@client.test`;
+
+    const result = await handleCreateClient({
+      session: operatorSession,
+      service,
+      body: { name: "Acme Co", contactEmail: ` ${contactEmail} ` },
+    });
+
+    expect(result).toMatchObject({ status: 201, body: { contactEmail } });
+    expect(await service.list("tenant-default")).toEqual([
+      expect.objectContaining({ contactEmail }),
+    ]);
+  });
+
   it("allows an operator to get a client by id", async () => {
     const { service } = createDeps();
     const created = await handleCreateClient({

@@ -6,31 +6,31 @@ Living task board. Update status as slices ship. Decisions live in `CONTEXT.md` 
 
 ## Reading this board
 
-Last reconciled with the code on 2026-12-14. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
+Last reconciled with the code on 2026-12-14; the table below was brought up to date on 2026-12-20. What is left before the private beta goes live is in [the ship checklist](ship-checklist.md).
 
-`done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Apart from the OpenAI paths noted below, none has made a live call yet. The table below says what is real today.
+`done` means built and covered by tests. It does not mean connected to the live service. The stand-ins are gone: every outside service has a real adapter that stays off until its server environment variables are set ([ADR-0010](adr/0010-real-integrations-no-stand-ins.md)). Which are on for the beta is in [What ships](ship-checklist.md#what-ships). The table below says what is real today.
 
 | Area | State today |
 | --- | --- |
 | Hosting | Vercel. Pushes to `main` deploy to Production; other branches and pull requests get Preview deployments. Three Vercel projects build the repository today. The beta's is `agency-os-newerest` in the `pwdesigns-new-team` team, chosen on 2026-12-14 ([ship checklist](ship-checklist.md), step 3) |
-| Health check and hosted operations | `GET /api/health` answers 200 or 503 from one database `ping`. `docs/runbooks.md` covers hosted logs, rolling back, stopping access and what to check after an incident. None of it has been carried out on the hosted site yet |
-| Response headers | Every response carries `X-Frame-Options: DENY`, a `frame-ancestors 'none'` policy, `nosniff`, a referrer policy and a permissions policy, and no `X-Powered-By` |
+| Health check and hosted operations | `GET /api/health` answers 200 or 503 from one database `ping`. `docs/runbooks.md` covers hosted logs, rolling back, stopping access and what to check after an incident. On the hosted site the health check has been run ([ship checklist](ship-checklist.md), steps 8 and 9), the ten-minute check of 2026-12-17 read the hosted logs, and an uptime monitor has watched the health check since 2026-12-18 (step 10). Rolling back and stopping access have not been carried out there yet |
+| Response headers | Every page carries a Content-Security-Policy with a nonce made for each request, which limits scripts, styles and every other source to AgencyOS itself (images may also be `data:` and `blob:` URLs); API routes and static files carry `frame-ancestors 'none'`; every response carries `X-Frame-Options: DENY`, `nosniff`, a referrer policy and a permissions policy, and no `X-Powered-By` |
 | Who may call what | Every route, Server Action and page is listed with its rule and the test that pins it (`docs/private-beta-auth.md`); the list fails when a new one has no rule |
-| Backups | `scripts/backup` backs up, checks, restores and verifies one database; rehearsed locally with every kind of record the app stores (`docs/data-safety.md`). No backup of a hosted database has been taken yet |
+| Backups | `scripts/backup` backs up, checks, restores and verifies one database; rehearsed locally with every kind of record the app stores (`docs/data-safety.md`). The beta's database was first backed up, and one restore of that backup rehearsed, on 2026-12-17 ([ship checklist](ship-checklist.md), steps 11 and 12) |
 | Release checks | `npm run prod:check` (the production build over HTTP), `npm run ui:check` (accessibility of every page state), `npm run ui:smoke` (the acceptance list in a browser), `npm run check:db-roles` (the database roles, with access control on). All local; none replaces the check on the hosted site |
-| Database roles | The app needs `readWrite` on its own database only, backup needs `read`, restore needs `readWrite` on its target. Proven on a local MongoDB with access control on (`docs/data-safety.md`). Not yet tried on the hosted cluster |
-| Audit log | An operator's write to a Task, Client or Project, each policy gate decision, each pipeline run and each agent tool leaves an entry. Operators read them at `/dashboard/audit-log`, 50 to a page, newest first (`docs/architecture.md`, Audit trail) |
+| Database roles | The app needs `readWrite` on its own database only, backup needs `read`, restore needs `readWrite` on its target. Proven on a local MongoDB with access control on (`docs/data-safety.md`). The beta's own database user, with `readWrite` on that database only, was created on 2026-12-15 ([ship checklist](ship-checklist.md), step 5); the proof itself has not been run on the hosted cluster |
+| Audit log | An operator's write to a Task, Client or Project, each policy gate request and decision, each pipeline run and each agent tool leaves an entry. So does Stripe's webhook when it credits a Deposit, marks its payment processing or failed, or refuses a Checkout Session that does not match its Deposit. Operators read them at `/dashboard/audit-log`, 50 to a page, newest first (`docs/architecture.md`, Audit trail) |
 | A page that fails to render | Shows AgencyOS's own error page with a way on and a reference to quote, never the error |
-| Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development |
+| Operator sign-in | GitHub OAuth, allowlisted by numeric account ID; the round trip was accepted on the protected Preview. Seed passwords work only in local development; every session ends 7 days after sign-in |
 | Client portal sign-in | Local development only. The seed client account is the only client identity |
 | Clients, Projects, Tasks, audit log, policy gates, artifacts, budget alerts, spawned agents, workflow runs, agent runs, tracker sync logs | Stored in MongoDB |
 | Design reviews, change requests, UAT checklists, Deposit requests, webhook event ledger | Stored in MongoDB. Review, change request and UAT decisions use compare-and-set updates |
 | Research knowledge base | Documents and their OpenAI embeddings stored in MongoDB. Needs `OPENAI_API_KEY` |
-| Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa | Real HTTP adapters, off until their variables are set. A requested action fails and names the missing variables; Slack notices and tracker mirrors are skipped. Not yet tried against the live services. Setup: `docs/integrations.md` |
+| Resend, Stripe, Slack, GitHub, Linear, Monday.com, Figma, Exa | Real HTTP adapters, off until their variables are set. [What ships](ship-checklist.md#what-ships) says which are on for the beta. For one that is off, a requested action fails and names the missing variables; Slack notices and tracker mirrors are skipped. Setup: `docs/integrations.md` |
 | Approving a client email, SOW send or deposit | Sends through Resend or creates the Stripe Checkout Session, once. Refused while the provider is not connected (for a deposit, also while the Stripe webhook is not); the gate stays pending |
-| Stripe, Linear and Monday.com webhooks | Verify the provider's signature over the raw body and apply each event once. Answer 503 until their signing secret is set. No real delivery yet |
+| Stripe, Linear and Monday.com webhooks | Verify the provider's signature over the raw body and apply each event once. Answer 503 until their signing secret is set. [What ships](ship-checklist.md#what-ships) says which are set for the beta |
 | Which services are connected | `/dashboard/connections`, with a read-only connection test for each service that offers one |
-| Agent chat (Project Manager and teammates) | Calls the model named by `MASTRA_MODEL`, default `openai/gpt-4o-mini`. Needs `OPENAI_API_KEY`: without it, or while `OPENAI_BASE_URL` is set, chat answers 503 at once and says why. Task tools write to MongoDB; the GitHub, Exa and knowledge base tools use the real adapters. Each operator's chat with each agent is kept in MongoDB with Mastra's observational memory ([Agent memory](agent-memory.md)) |
+| Agent chat (Project Manager and teammates) | Calls each agent's model: `MASTRA_MODEL_<AGENT>`, then `MASTRA_MODEL`, default `openai/gpt-4o-mini`. `LLM_PROVIDER=gateway` sends the call through Vercel AI Gateway; otherwise it goes to OpenAI with `OPENAI_API_KEY` ([What ships](ship-checklist.md#what-ships) says which the beta uses). Without the provider's credential (that key, or something for the gateway to sign in with), or while `OPENAI_BASE_URL` is set, chat answers 503 at once and says why. Task tools write to MongoDB; the GitHub, Exa and knowledge base tools use the real adapters. Each operator's chat with each agent is kept in MongoDB with Mastra's observational memory ([Agent memory](agent-memory.md)) |
 | Durable client pipeline (dry run) | Local development and Vercel Preview only, behind `AGENCYOS_DRY_RUN_WORKFLOW`. Production shows the older, non-durable pipeline form |
 | Bounded agent run (Task to brief) | Built, off by default, rejected in production. Never run against the live provider |
 | Operator pilot and AI draft suggestions | Built, off by default, cannot be enabled in Vercel Production. One live suggestion recorded on 2026-12-06 |
@@ -179,7 +179,7 @@ Note: Tickets 07 and 08 shipped both mirrors against in-memory tracker clients. 
 
 **Status:** `in_progress`
 
-- [x] `(portal)` routes: status + artifacts (client role) (ticket 14; approvals later)
+- [x] `(portal)` routes: status + the SOWs sent to the Client (client role) (ticket 14; approvals later). Since 2026-12-19 the portal shows no other artifact and no Spend (`.scratch/private-beta/issues/12-the-client-portal-before-clients-are-invited.md`)
 - [x] Design review: asset URL, annotate, client approve/reject (ticket 15)
 - [x] Budget guardrails (80/100/120% alerts) on Project
 - [x] Change requests + UAT checklist (ticket 17)
@@ -204,7 +204,7 @@ Note: Tickets 07 and 08 shipped both mirrors against in-memory tracker clients. 
 
 **Exit:** Phase 1 “essential” human integrations complete atop Paul-first set.
 
-Note: Built against stand-ins first. Since 2026-12-10 Figma, Slack and Stripe use real adapters and the Stripe webhook verifies real signatures; none has been connected to a live account yet.
+Note: Built against stand-ins first. Since 2026-12-10 Figma, Slack and Stripe use real adapters and the Stripe webhook verifies real signatures. [What ships](ship-checklist.md#what-ships) says which of them are connected on the beta.
 
 ---
 
@@ -239,7 +239,7 @@ Work added after the original board, October to December 2026. Each item names t
 - [x] Optional AI draft suggestions in the pilot. One live suggestion recorded on 2026-12-06
 - [x] CI runs lint, typecheck, tests and build on every push: on CircleCI since 2026-12-15 (`.circleci/config.yml`, pull requests #45 and #46), with MongoDB 7.0.50 because MongoDB 8.0 cannot start on CircleCI's hosts. GitHub Actions keeps only CodeQL
 - [x] Stop stand-in effects from reading as real. Every stand-in is replaced by a real adapter that stays off until configured, and a guard test keeps stand-ins out of runtime code. The approval queue shows what really happened, and gates approved under the stand-ins are shown as recorded without a provider reference, never as sent (ADR-0010, `docs/integrations.md`)
-- [ ] First live call for each outside service, starting with its connection test, then the live checks listed per service in `docs/integrations.md`
+- [ ] First live call for each outside service, starting with its connection test, then the live checks listed per service in `docs/integrations.md`. Start with the services already on for the beta ([What ships](ship-checklist.md#what-ships))
 - [x] Public health check and a hosted operations runbook: logs, rollback, stopping access, after an incident (2026-12-14, `docs/runbooks.md`)
 - [x] Sign-in and access audit: every route, Server Action and page pinned to its rule; safe response headers (2026-12-14, `docs/private-beta-auth.md`)
 - [x] Backup and restore tool with a rehearsed restore, the smallest database role, and a secrets scan of the whole history (2026-12-14, `docs/data-safety.md`)
@@ -250,7 +250,7 @@ Work added after the original board, October to December 2026. Each item names t
 - [x] Error pages of AgencyOS's own, and failure messages that say what happened in agent chat and the Project forms (2026-12-14)
 - [x] A form whose save fails keeps what was typed (2026-12-15, pull request #43)
 - [x] Tickets for the smaller faults the readiness work found, each checked against the code (2026-12-14, `.scratch/private-beta`)
-- [ ] The owner's steps in `docs/ship-checklist.md`: unlock GitHub Actions for CodeQL, the beta's own database and user, the hosted ten-minute check, the first backup and restore rehearsal. The one Vercel project was chosen on 2026-12-14 (pull request #47)
+- [ ] The owner's steps in `docs/ship-checklist.md`. Done: the one Vercel project (2026-12-14, pull request #47), the beta's own database and user (2026-12-15), the ten-minute check with its earlier steps and the first backup and restore rehearsal (2026-12-17). Left: the ten-minute check's December 19 steps, with one test-mode Deposit and the seven-day sign-in check; the release record; and unlocking GitHub Actions for CodeQL, which is on hold
 
 **Exit:** the goal and acceptance list in `docs/release-v1.md`, with its blockers closed.
 

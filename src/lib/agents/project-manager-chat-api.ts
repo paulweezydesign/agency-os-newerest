@@ -50,6 +50,8 @@ export type ChatMemoryScope = { resource: string; thread: string };
 export type ChatCallOptions = {
   requestContext: RequestContext;
   memory?: ChatMemoryScope;
+  /** Aborted when chat gives up on the reply; Mastra then stops the model call and runs no more tools. */
+  abortSignal?: AbortSignal;
 };
 
 export type ChatAgent = {
@@ -190,9 +192,37 @@ const reportMemoryFailure = (agentName: string): void => {
 const callOptions = (
   requestContext: RequestContext,
   memory: ChatMemoryScope | undefined,
-): ChatCallOptions => (memory ? { requestContext, memory } : { requestContext });
+  abortSignal: AbortSignal,
+): ChatCallOptions =>
+  memory ? { requestContext, memory, abortSignal } : { requestContext, abortSignal };
 
-/** The reply text, or null when the model call failed (already logged). */
+/** How long the model may take to send a reply's first text, or all of it without streaming. */
+export const FIRST_TEXT_LIMIT_MS = 60_000;
+
+/** How long the model may take to send each later piece of a streamed reply. */
+const NEXT_TEXT_LIMIT_MS = 30_000;
+
+/** The model sent no text within its limit. */
+class ChatTimedOut extends Error {
+  override name = "ChatTimedOut";
+}
+
+/** Settles as `wait` does, or fails with ChatTimedOut once `deadline` (ms since the epoch) passes. */
+const beforeDeadline = async <T>(wait: Promise<T>, deadline: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      wait,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ChatTimedOut()), deadline - Date.now());
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** The reply text, or null when the model call failed or took too long (already logged). */
 export const generateReply = async (
   agent: ChatAgent,
   message: ChatInput,
@@ -200,18 +230,27 @@ export const generateReply = async (
   agentName: string,
   memory?: ChatMemoryScope,
 ): Promise<string | null> => {
+  const call = new AbortController();
+  const deadline = Date.now() + FIRST_TEXT_LIMIT_MS;
+  const generate = () =>
+    beforeDeadline(
+      agent.generate(message, callOptions(requestContext, memory, call.signal)),
+      deadline,
+    );
   try {
-    let generated = await agent.generate(message, callOptions(requestContext, memory));
+    let generated = await generate();
     if (memory && isMemoryFailure(generated.tripwire)) {
       reportMemoryFailure(agentName);
       requestContext.set(AGENT_MEMORY_FALLBACK, true);
-      generated = await agent.generate(message, callOptions(requestContext, memory));
+      generated = await generate();
     }
     if (generated.tripwire) {
       throw new ChatStopped();
     }
     return generated.text;
   } catch (error) {
+    // A call that took too long is still running, and could still use its tools.
+    call.abort();
     reportChatFailure(agentName, error);
     return null;
   }
@@ -225,8 +264,9 @@ class ChatStopped extends Error {
 /**
  * Waits for the first piece of text, so a model call that fails before any
  * text arrives becomes an error status instead of an empty 200. A failure
- * after that errors the stream, so the reader rejects. Returns null when the
- * model call failed (already logged).
+ * after that errors the stream, so the reader rejects. Text that does not come
+ * within its limit counts as a failure, and the model call is stopped. Returns
+ * null when the model call failed (already logged).
  */
 export const streamReply = async (
   agent: ChatAgent,
@@ -235,16 +275,27 @@ export const streamReply = async (
   agentName: string,
   memory?: ChatMemoryScope,
 ): Promise<ReadableStream<Uint8Array> | null> => {
+  const call = new AbortController();
   let output!: ChatStreamOutput;
   let iterator!: AsyncIterator<string>;
-  const start = async () => {
-    output = await agent.stream(message, callOptions(requestContext, memory));
+  const start = async (deadline: number) => {
+    output = await beforeDeadline(
+      agent.stream(message, callOptions(requestContext, memory, call.signal)),
+      deadline,
+    );
     iterator = output.textStream[Symbol.asyncIterator]();
   };
 
-  const nextText = async (): Promise<string | null> => {
+  // return() waits for a pending read, which only the abort ends, so it is not awaited.
+  // There is no iterator yet when agent.stream() itself took too long.
+  const stop = () => {
+    call.abort();
+    iterator?.return?.().catch(() => undefined);
+  };
+
+  const nextText = async (deadline: number): Promise<string | null> => {
     for (;;) {
-      const step = await iterator.next();
+      const step = await beforeDeadline(iterator.next(), deadline);
       if (step.done) {
         if (output.error) {
           throw output.error;
@@ -260,11 +311,12 @@ export const streamReply = async (
     }
   };
 
+  const firstTextBy = Date.now() + FIRST_TEXT_LIMIT_MS;
   let pending: string | null;
   try {
-    await start();
+    await start(firstTextBy);
     try {
-      pending = await nextText();
+      pending = await nextText(firstTextBy);
     } catch (error) {
       // A tripwire stops the turn before any text, so nothing was sent yet.
       if (!(memory && error instanceof ChatStopped && isMemoryFailure(output.tripwire))) {
@@ -272,10 +324,11 @@ export const streamReply = async (
       }
       reportMemoryFailure(agentName);
       requestContext.set(AGENT_MEMORY_FALLBACK, true);
-      await start();
-      pending = await nextText();
+      await start(firstTextBy);
+      pending = await nextText(firstTextBy);
     }
   } catch (error) {
+    stop();
     reportChatFailure(agentName, error);
     return null;
   }
@@ -286,8 +339,9 @@ export const streamReply = async (
     pull: async (controller) => {
       if (pending === null && !ended) {
         try {
-          pending = await nextText();
+          pending = await nextText(Date.now() + NEXT_TEXT_LIMIT_MS);
         } catch (error) {
+          stop();
           reportChatFailure(agentName, error);
           controller.error(new Error(AGENT_CHAT_FAILED_MESSAGE));
           return;

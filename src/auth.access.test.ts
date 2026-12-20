@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encode } from "next-auth/jwt";
 import { seedUsers } from "@/lib/auth/seed-users";
 import { getSessionContext } from "@/lib/auth/session-context";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 
 /**
@@ -40,6 +41,10 @@ const HOSTED_SESSION_COOKIE = "__Secure-authjs.session-token";
 const LOCAL_SESSION_COOKIE = "authjs.session-token";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const GITHUB_USER_URL = "https://api.github.com/user";
+const DAY = 24 * 60 * 60;
+
+// The sign-in time src/auth.ts writes into the token, in seconds.
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
 type Environment = Record<string, string | undefined>;
 
@@ -145,6 +150,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -159,7 +165,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
     expect(Object.keys(await providers.json())).toEqual(["github"]);
   });
 
-  it.each(seedUsers.map((user) => [user.email, user.password]))(
+  it.each(seedUsers.map((user) => [user.email, seedPasswords[user.id]]))(
     "does not accept the seed password of %s",
     async (email, password) => {
       const handle = await loadAuth(hosted);
@@ -175,7 +181,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
   it("does not accept a session that local demo sign-in issued, under either cookie name", async () => {
     const local = await loadAuth(localDemo);
     const admin = seedUsers[0]!;
-    const signedIn = await submitSeedPassword(local, LOCAL_ORIGIN, admin.email, admin.password);
+    const signedIn = await submitSeedPassword(local, LOCAL_ORIGIN, admin.email, seedPasswords[admin.id]);
     const localCookie = sessionCookieOf(signedIn)!.split(";")[0]!;
     // The password works locally, so the refusals in this block are not vacuous.
     expect(await identity(local, LOCAL_ORIGIN, [localCookie])).toEqual({
@@ -195,7 +201,7 @@ describe("a production build with AGENCYOS_ENABLE_DEMO_AUTH=true", () => {
     async (id, role, tenantId) => {
       const handle = await loadAuth(hosted);
       // The worst case: AUTH_SECRET was reused between a laptop and the deployment.
-      const cookie = await mint({ authSource: "demo", id, role, tenantId, sub: id });
+      const cookie = await mint({ authSource: "demo", id, role, tenantId, sub: id, signedInAt: nowInSeconds() });
 
       // Read before any role check: `identity` drops a Client whatever the session says.
       const response = await get(handle, `${HOSTED_ORIGIN}/api/auth/session`, [cookie]);
@@ -259,7 +265,7 @@ describe("GitHub sign-in", () => {
 
 describe("an existing GitHub session", () => {
   const session = (id: string, extra: Record<string, unknown> = {}) =>
-    mint({ authSource: "github", id, sub: id, ...extra });
+    mint({ authSource: "github", id, sub: id, signedInAt: nowInSeconds(), ...extra });
 
   it("is checked against the allowlist on every read, so removal ends it", async () => {
     const handle = await loadAuth(hosted);
@@ -314,6 +320,50 @@ describe("an existing GitHub session", () => {
     expect(forged.headers.get("location")).toBe(`${HOSTED_ORIGIN}/signin?error=MissingCSRF`);
     expect(sessionCookieOf(forged)).toBeUndefined();
     expect(sessionCookieOf(signedOut)).toMatch(new RegExp(`^${HOSTED_SESSION_COOKIE}=; .*Max-Age=0`));
+  });
+
+  it("ends 7 days after sign-in, however often /api/auth/session issues its cookie again", async () => {
+    const signInTime = new Date("2026-12-19T09:00:00.000Z").getTime();
+    vi.useFakeTimers({ toFake: ["Date"], now: signInTime });
+    const handle = await loadAuth(hosted);
+    scriptGitHub({ id: 42, login: "synthetic-operator", email: "operator@example.com" });
+    const signedIn = sessionCookieOf(await signInWithGitHub(handle))!.split(";")[0]!;
+    // A plain read, and an update that asks for a new sign-in time.
+    const reissue = async (cookie: string) => {
+      const { csrfToken, cookies } = await csrf(handle, HOSTED_ORIGIN);
+      return [
+        await get(handle, `${HOSTED_ORIGIN}/api/auth/session`, [cookie]),
+        await handle(new Request(`${HOSTED_ORIGIN}/api/auth/session`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: [...cookies, cookie].join("; ") },
+          body: JSON.stringify({ csrfToken, data: { signedInAt: nowInSeconds() } }),
+        })),
+      ];
+    };
+
+    vi.setSystemTime(signInTime + (7 * DAY - 1) * 1000);
+    const renewed = (await reissue(signedIn)).map((response) => sessionCookieOf(response)!.split(";")[0]!);
+    for (const cookie of renewed) {
+      expect(await identity(handle, HOSTED_ORIGIN, [cookie])).toMatchObject({ userId: "github:42", role: "admin" });
+    }
+
+    vi.setSystemTime(signInTime + 7 * DAY * 1000);
+    for (const cookie of renewed) {
+      for (const refused of await reissue(cookie)) {
+        expect(await refused.json()).toBeNull();
+        expect(sessionCookieOf(refused)).toMatch(new RegExp(`^${HOSTED_SESSION_COOKIE}=; .*Max-Age=0`));
+      }
+    }
+  });
+
+  it("ends at once without a sign-in time, as every session issued before the limit has none", async () => {
+    const handle = await loadAuth(hosted);
+    const cookie = await session("github:42", { signedInAt: undefined });
+
+    const response = await get(handle, `${HOSTED_ORIGIN}/api/auth/session`, [cookie]);
+
+    expect(await response.json()).toBeNull();
+    expect(sessionCookieOf(response)).toMatch(new RegExp(`^${HOSTED_SESSION_COOKIE}=; .*Max-Age=0`));
   });
 });
 

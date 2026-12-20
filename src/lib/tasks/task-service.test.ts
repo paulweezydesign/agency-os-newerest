@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  createInMemoryAgentActionLogRepository,
+  type AgentActionLogRepository,
+} from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryTaskRepository } from "./task-repository";
-import { createTaskService } from "./task-service";
+import { createTaskService, TaskSavedWithoutAuditEntryError } from "./task-service";
 
 const createStack = async () => {
   const clients = createClientService(createInMemoryClientRepository());
@@ -146,5 +149,75 @@ describe("createTaskService", () => {
         actorName: "agent-operator",
       }),
     ).rejects.toThrow(/project/i);
+  });
+});
+
+describe("createTaskService when the audit entry cannot be written", () => {
+  /** From here on every append fails, as when the log's store is down. */
+  const failAppends = (actionLogs: AgentActionLogRepository) => {
+    vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the created Task, names it in an [audit] line, and throws it as stored", async () => {
+    const { tasks, actionLogs, project } = await createStack();
+    const logged = failAppends(actionLogs);
+
+    const failure = await tasks
+      .create({
+        tenantId: "tenant-a",
+        projectId: project.id,
+        title: "Task one",
+        correlationId: "corr-create",
+        actorName: "agent-operator",
+      })
+      .then(() => undefined, (error: unknown) => error);
+
+    const stored = await tasks.listByProject("tenant-a", project.id);
+    expect(stored).toHaveLength(1);
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toMatchObject({
+      toolName: "tasks.create",
+      undone: false,
+      task: stored[0],
+      cause: expect.objectContaining({ message: "log store down" }),
+    });
+    expect(logged).toHaveBeenCalledWith(
+      `[audit] tasks.create for ${stored[0]!.id} (correlation corr-create) has no audit entry and was kept: Error`,
+    );
+  });
+
+  it("keeps the update, names the Task in an [audit] line, and throws it as stored", async () => {
+    const { tasks, actionLogs, project } = await createStack();
+    const created = await tasks.create({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Task one",
+      correlationId: "corr-create",
+      actorName: "agent-operator",
+    });
+    const logged = failAppends(actionLogs);
+
+    const failure = await tasks
+      .update({
+        tenantId: "tenant-a",
+        taskId: created.id,
+        status: "done",
+        correlationId: "corr-update",
+        actorName: "agent-operator",
+      })
+      .then(() => undefined, (error: unknown) => error);
+
+    const stored = await tasks.get("tenant-a", created.id);
+    expect(stored).toMatchObject({ status: "done" });
+    expect(failure).toBeInstanceOf(TaskSavedWithoutAuditEntryError);
+    expect(failure).toMatchObject({ toolName: "tasks.update", undone: false, task: stored });
+    expect(logged).toHaveBeenCalledWith(
+      `[audit] tasks.update for ${created.id} (correlation corr-update) has no audit entry and was kept: Error`,
+    );
   });
 });

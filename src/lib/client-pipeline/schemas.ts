@@ -12,7 +12,13 @@ const leadScoreSchema = z.preprocess(
 
 export const runClientPipelineInputSchema = z.object({
   leadScore: leadScoreSchema,
-  contactEmail: z.string().trim().email().optional(),
+  // Saved as the Client's contact email: 320 characters is the longest recipient Resend accepts.
+  contactEmail: z
+    .string()
+    .trim()
+    .email()
+    .max(320, "Enter one email address, such as name@example.com.")
+    .optional(),
 });
 
 export type RunClientPipelineBody = z.infer<typeof runClientPipelineInputSchema>;

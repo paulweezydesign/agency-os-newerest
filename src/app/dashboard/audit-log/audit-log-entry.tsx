@@ -49,7 +49,7 @@ const Concerns = ({ entry, clientId }: { entry: AgentActionLog; clientId: string
 export const AuditLogEntry = ({ entry }: { entry: AgentActionLog }) => {
   const when = formatUtc(entry.timestamp);
   const subject = describeAuditSubject(entry);
-  const title = `${describeAuditAction(entry.toolName)}${subject ? `: ${subject}` : ""}`;
+  const title = `${describeAuditAction(entry)}${subject ? `: ${subject}` : ""}`;
   const clientId = auditClientId(entry);
   const concernsRecord = Boolean(clientId || entry.projectId || entry.taskId);
 

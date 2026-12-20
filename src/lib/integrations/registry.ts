@@ -96,7 +96,7 @@ export const INTEGRATIONS = {
   openai: {
     label: "AI model (OpenAI)",
     purpose:
-      "Runs agent chat, draft suggestions and the knowledge base embeddings.",
+      "Runs draft suggestions and the knowledge base's embeddings. Agent chat uses it only when LLM_PROVIDER is openai, the default.",
     required: ["OPENAI_API_KEY"],
     optional: ["AGENCYOS_EMBEDDING_MODEL"],
   },

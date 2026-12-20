@@ -7,6 +7,7 @@ import {
   SEED_TEAMMATE_ROLES,
 } from "@/lib/agents/seed-roster";
 import type { TaskService } from "@/lib/tasks/task-service";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 export const PROJECT_MANAGER_AGENT_NAME = "project-manager";
 
@@ -174,7 +175,7 @@ export const createCreateTaskTool = ({
           status: "error",
           correlationId,
           projectId: input.projectId,
-        });
+        }).catch(logUnwrittenErrorEntry(PROJECT_MANAGER_AGENT_NAME, "createTask", correlationId));
         throw error;
       }
     },
@@ -223,7 +224,7 @@ export const createAssignTaskTool = ({
           status: "error",
           correlationId,
           taskId: input.taskId,
-        });
+        }).catch(logUnwrittenErrorEntry(PROJECT_MANAGER_AGENT_NAME, "assignTask", correlationId));
         throw error;
       }
     },

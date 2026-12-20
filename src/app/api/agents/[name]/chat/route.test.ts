@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { auth } from "@/auth";
-import type { ChatAgent, ChatStreamOutput } from "@/lib/agents/project-manager-chat-api";
+import {
+  FIRST_TEXT_LIMIT_MS,
+  type ChatAgent,
+  type ChatStreamOutput,
+} from "@/lib/agents/project-manager-chat-api";
 import type { AuthSession } from "@/lib/auth/session-context";
 
 // The real agent factories run; everything they would build or read is a double.
@@ -49,7 +53,7 @@ vi.mock("@/mastra/agents/teammates", () => ({
   createSpawnedTeammateAgent: deps.createSpawnedTeammateAgent,
 }));
 
-import { POST } from "./route";
+import { POST, maxDuration } from "./route";
 
 const NOT_CONNECTED =
   "AI model (OpenAI) is not connected. Set OPENAI_API_KEY in the server environment.";
@@ -131,6 +135,14 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   logged.mockRestore();
+  vi.useRealTimers();
+});
+
+it("gives a reply its first minute before Vercel ends the function", () => {
+  // 300 seconds is the Hobby plan's maximum and every plan's default with Fluid compute:
+  // the longest any plan deploys. A shorter limit would cut replies that are still streaming.
+  expect(maxDuration).toBe(300);
+  expect(maxDuration * 1000).toBeGreaterThan(FIRST_TEXT_LIMIT_MS);
 });
 
 describe.each(AGENTS)("%s chat while OpenAI is not connected", (name) => {
@@ -220,6 +232,25 @@ describe("chat once OpenAI is connected", () => {
     );
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe(FAILED);
+  });
+
+  it.each(AGENTS)("answers 502 JSON when %s's model sends no text for a minute", async (name) => {
+    vi.useFakeTimers();
+    current.stream = vi.fn(async (_message, { abortSignal }) => ({
+      textStream: (async function* () {
+        await new Promise((resolve) => abortSignal?.addEventListener("abort", resolve));
+      })(),
+    }));
+    let response: Response | undefined;
+    void post(name).then((answered) => {
+      response = answered;
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(response?.status).toBe(502);
+    expect(await response?.json()).toEqual({ error: FAILED });
+    expect(logged).toHaveBeenCalledWith(`[agents] ${name} chat failed: ChatTimedOut`);
   });
 
   it.each(AGENTS)("answers 502 JSON when %s's reply without streaming fails", async (name) => {

@@ -24,6 +24,8 @@ import {
 import { getTaskService } from "@/lib/tasks/get-task-service";
 import { handleStartDeposit } from "@/lib/stripe/deposits-api";
 import { getDepositService } from "@/lib/stripe/get-deposit-service";
+import { STRIPE_MAX_AMOUNT_CENTS } from "@/lib/stripe/stripe-client";
+import { formatUsd } from "./deposit-display";
 
 export type TaskActionState = {
   error?: string;
@@ -95,6 +97,8 @@ export const createTaskAction = async (
     return {};
   }
 
+  // Saved without its audit entry: the board shows the Task beside the message.
+  if (result.status === 503) revalidatePath(`/dashboard/projects/${projectId}`);
   return refusedState(result.body, "Unable to create task");
 };
 
@@ -102,7 +106,7 @@ export const updateTaskStatusAction = async (
   projectId: string,
   taskId: string,
   status: "todo" | "in_progress" | "done",
-): Promise<void> => {
+): Promise<TaskActionState | undefined> => {
   const session = toAuthSession(await auth());
   if (getApiSessionAccessError(session)) return;
   const service = await getTaskService();
@@ -110,7 +114,7 @@ export const updateTaskStatusAction = async (
     "x-correlation-id": randomUUID(),
   });
 
-  await handleUpdateTask({
+  const result = await handleUpdateTask({
     session,
     service,
     taskId,
@@ -119,6 +123,9 @@ export const updateTaskStatusAction = async (
   });
 
   revalidatePath(`/dashboard/projects/${projectId}`);
+  // A refused move leaves the Task where it was. A move saved without its audit
+  // entry (503) shows on the board beside the message.
+  if (result.status !== 200) return refusedState(result.body, "Unable to move task");
 };
 
 export const recordProjectSpendAction = async (
@@ -151,6 +158,9 @@ export const recordProjectSpendAction = async (
   };
 };
 
+// Every amount the Deposit route refuses: not above 0, a fraction of a cent, or more than Stripe can charge.
+const AMOUNT_REFUSED = `Enter an amount in dollars and cents, from $0.01 to ${formatUsd(STRIPE_MAX_AMOUNT_CENTS / 100)}.`;
+
 /**
  * Asks for a Deposit: opens an `invoice_or_deposit` policy gate for the amount.
  * Nothing goes to Stripe until an operator approves the gate.
@@ -167,7 +177,7 @@ export const requestDepositAction = async (
     session,
     deposits: await getDepositService(),
     projectId,
-    body: { amount: formData.get("amount") },
+    body: { amount: formData.get("amount"), requestKey: formData.get("requestKey") ?? undefined },
   });
 
   if (result.status === 201) {
@@ -179,7 +189,7 @@ export const requestDepositAction = async (
   return {
     error:
       result.status === 400
-        ? "Enter an amount in dollars greater than 0."
+        ? AMOUNT_REFUSED
         : "error" in result.body
           ? result.body.error
           : "Unable to request a Deposit",

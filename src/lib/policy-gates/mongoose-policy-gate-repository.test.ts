@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMongoosePolicyGateRepository } from "./mongoose-policy-gate-repository";
 import { getPolicyGateModel } from "./policy-gate-model";
 import { hasSowSnapshot, SOW_SNAPSHOT_KEY, SOW_SNAPSHOT_VERSION } from "./schemas";
@@ -11,6 +11,7 @@ const enabled =
   !!uri &&
   /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/[^?]*test[^?]*(\?|$)/.test(uri);
 const tenantId = `policy-gate-test-${randomUUID()}`;
+const otherTenantId = `${tenantId}-other`;
 
 const sowRequest = (payload: Record<string, unknown>) => ({
   tenantId,
@@ -26,8 +27,55 @@ describe.skipIf(!enabled)("Mongoose policy gate repository (opt-in)", () => {
     await mongoose.connect(uri!);
   });
   afterAll(async () => {
-    await getPolicyGateModel().deleteMany({ tenantId });
+    await getPolicyGateModel().deleteMany({ tenantId: { $in: [tenantId, otherTenantId] } });
     await mongoose.disconnect();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("stores one gate per request key and tenant, and says which call stored it", async () => {
+    const repository = createMongoosePolicyGateRepository();
+    const requestKey = `form-${randomUUID()}`;
+    const record = { ...sowRequest({ artifactId: "artifact-3" }), requestKey };
+
+    const [one, two] = await Promise.all([repository.createOnce(record), repository.createOnce(record)]);
+    const again = await repository.createOnce(record);
+    const elsewhere = await repository.createOnce({ ...record, tenantId: otherTenantId });
+
+    expect([one.created, two.created].sort()).toEqual([false, true]);
+    expect(again.created).toBe(false);
+    expect(new Set([one.gate.id, two.gate.id, again.gate.id]).size).toBe(1);
+    expect(await getPolicyGateModel().countDocuments({ tenantId, requestKey })).toBe(1);
+    expect(elsewhere.created).toBe(true);
+    expect(elsewhere.gate).toMatchObject({ tenantId: otherTenantId, requestKey });
+    expect(elsewhere.gate.id).not.toBe(one.gate.id);
+  });
+
+  // The service writes a gate's request entry and notice only when this says it stored the gate.
+  it("stores every gate requested without a key, and says it stored it", async () => {
+    const repository = createMongoosePolicyGateRepository();
+    const record = sowRequest({ artifactId: "artifact-4" });
+
+    const one = await repository.createOnce(record);
+    const two = await repository.createOnce(record);
+
+    expect([one.created, two.created]).toEqual([true, true]);
+    expect(one.gate.id).not.toBe(two.gate.id);
+  });
+
+  it("answers the stored gate, not stored by this call, when its keyed write loses a duplicate-key race", async () => {
+    const repository = createMongoosePolicyGateRepository();
+    const record = { ...sowRequest({ artifactId: "artifact-5" }), requestKey: `form-${randomUUID()}` };
+    const stored = await repository.createOnce(record);
+    // MongoDB retries such an upsert itself, so the driver's duplicate-key error is forced here.
+    vi.spyOn(getPolicyGateModel(), "findOneAndUpdate").mockReturnValueOnce({
+      exec: async () => {
+        throw Object.assign(new Error("E11000 duplicate key error"), { code: 11000 });
+      },
+    } as never);
+
+    expect(await repository.createOnce(record)).toEqual({ gate: stored.gate, created: false });
   });
 
   // Approval sends a SOW only when the stored payload still carries the marker

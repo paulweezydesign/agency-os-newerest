@@ -7,6 +7,7 @@ import { openPullRequestFromTask } from "@/lib/github/open-pr-from-task";
 import type { ProjectService } from "@/lib/projects/project-service";
 import type { TaskService } from "@/lib/tasks/task-service";
 import { PROJECT_MANAGER_AGENT_NAME } from "./task-tools";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 export const openPullRequestFromTaskInputSchema = z.object({
   taskId: z.string().min(1, "taskId is required"),
@@ -90,7 +91,7 @@ export const createOpenPullRequestFromTaskTool = ({
           status: "error",
           correlationId,
           taskId: input.taskId,
-        });
+        }).catch(logUnwrittenErrorEntry(PROJECT_MANAGER_AGENT_NAME, "openPullRequestFromTask", correlationId));
         throw error;
       }
     },

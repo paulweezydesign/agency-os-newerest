@@ -26,6 +26,11 @@ export type PolicyGateDecisionRecord = {
 
 export type PolicyGateRepository = {
   create: (input: PolicyGateCreateRecord) => Promise<PolicyGate>;
+  /**
+   * `create`, saying whether it stored the gate: `created` is false when the
+   * tenant already holds a gate under the request key, which is returned.
+   */
+  createOnce: (input: PolicyGateCreateRecord) => Promise<{ gate: PolicyGate; created: boolean }>;
   getByTenantAndId: (
     tenantId: string,
     id: string,
@@ -56,29 +61,32 @@ export type PolicyGateRepository = {
 export const createInMemoryPolicyGateRepository = (): PolicyGateRepository => {
   const gates: PolicyGate[] = [];
 
+  const createOnce: PolicyGateRepository["createOnce"] = async (input) => {
+    const existing = input.requestKey && gates.find((gate) =>
+      gate.tenantId === input.tenantId && gate.requestKey === input.requestKey);
+    if (existing) return { gate: structuredClone(existing), created: false };
+    const gate: PolicyGate = {
+      id: randomUUID(),
+      tenantId: input.tenantId,
+      actionType: input.actionType,
+      status: "pending",
+      payload: input.payload,
+      projectId: input.projectId,
+      requestedBy: input.requestedBy,
+      correlationId: input.correlationId,
+      effectRan: false,
+      dryRun: input.dryRun ?? false,
+      requestKey: input.requestKey,
+      effectStatus: "idle",
+      createdAt: new Date().toISOString(),
+    };
+    gates.push(gate);
+    return { gate: structuredClone(gate), created: true };
+  };
+
   return {
-    create: async (input) => {
-      const existing = input.requestKey && gates.find((gate) =>
-        gate.tenantId === input.tenantId && gate.requestKey === input.requestKey);
-      if (existing) return structuredClone(existing);
-      const gate: PolicyGate = {
-        id: randomUUID(),
-        tenantId: input.tenantId,
-        actionType: input.actionType,
-        status: "pending",
-        payload: input.payload,
-        projectId: input.projectId,
-        requestedBy: input.requestedBy,
-        correlationId: input.correlationId,
-        effectRan: false,
-        dryRun: input.dryRun ?? false,
-        requestKey: input.requestKey,
-        effectStatus: "idle",
-        createdAt: new Date().toISOString(),
-      };
-      gates.push(gate);
-      return structuredClone(gate);
-    },
+    create: async (input) => (await createOnce(input)).gate,
+    createOnce,
     getByTenantAndId: async (tenantId, id) =>
       structuredClone(gates.find((gate) => gate.tenantId === tenantId && gate.id === id) ?? null),
     listByTenant: async (tenantId, limit = 50) =>

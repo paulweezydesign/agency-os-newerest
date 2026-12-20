@@ -133,6 +133,27 @@ describe("audit log page", () => {
     expect(hrefOf(spend, "Project project-1")).toBe("/dashboard/projects/project-1");
   });
 
+  it("names the Stripe webhook's Deposit entries by what happened, with the amount credited", async () => {
+    signIn(operator);
+    const deposit = (toolName: string, output: Record<string, unknown>, status: "success" | "error" = "success") =>
+      append({ agentName: "stripe-webhook", toolName, output, status, projectId: "project-1" });
+    await deposit("deposits.markProcessing", { outcome: "payment_processing" });
+    await deposit("deposits.credit", { outcome: "credited", amount: 1250.5, depositTotal: 1550.5 });
+    await deposit("deposits.credit", { outcome: "already_credited", amount: 1250.5, depositTotal: 1550.5 });
+    await deposit("deposits.markFailed", { outcome: "payment_failed" });
+    await deposit("deposits.markFailed", { outcome: "mismatch" }, "error");
+
+    const html = await render();
+
+    expect(itemOf(html, "Deposit credited: $1,250.50")).toContain("<code>deposits.credit</code>");
+    expect(itemOf(html, "Deposit already credited: $1,250.50")).toContain("<code>deposits.credit</code>");
+    expect(itemOf(html, "Deposit payment processing")).toContain("<code>deposits.markProcessing</code>");
+    expect(itemOf(html, "Deposit payment failed")).toContain("<code>deposits.markFailed</code>");
+    const refused = itemOf(html, "Deposit refused: Checkout Session does not match its request");
+    expect(refused).toContain("<code>deposits.markFailed</code>");
+    expect(refused).toMatch(/<dt[^>]*>Result<\/dt><dd[^>]*>Failed<\/dd>/);
+  });
+
   it("leaves out the records line when an entry names none", async () => {
     signIn(operator);
     await append({ toolName: "rag.query" });

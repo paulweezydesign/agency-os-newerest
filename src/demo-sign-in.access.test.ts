@@ -3,6 +3,7 @@ import { encode } from "next-auth/jwt";
 import { NextRequest } from "next/server";
 import { seedUsers, type SeedUser } from "@/lib/auth/seed-users";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
+import { seedPasswords } from "@/lib/demo/demo-credentials";
 import { middleware } from "@/middleware";
 
 /**
@@ -75,15 +76,17 @@ const hasSessionCookie = (response: Response) =>
 const providerIds = async (handle: Handler) =>
   Object.keys(await (await handle(new Request(`${ORIGIN}/api/auth/providers`))).json());
 
-const submitSeedPassword = async (handle: Handler, user: SeedUser) => {
+const submitPassword = async (handle: Handler, email: string, password: string) => {
   const csrf = await handle(new Request(`${ORIGIN}/api/auth/csrf`));
   const { csrfToken } = (await csrf.json()) as { csrfToken: string };
   return handle(new Request(`${ORIGIN}/api/auth/callback/credentials`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: cookiePairs(csrf).join("; ") },
-    body: new URLSearchParams({ csrfToken, email: user.email, password: user.password }),
+    body: new URLSearchParams({ csrfToken, email, password }),
   }));
 };
+
+const submitSeedPassword = (handle: Handler, user: SeedUser) => submitPassword(handle, user.email, seedPasswords[user.id]);
 
 // What route handlers and Server Actions receive from `toAuthSession(await auth())`,
 // before any role check, so a Client identity counts as much as an operator's.
@@ -139,10 +142,24 @@ describe("password sign-in", () => {
       expect(hasSessionCookie(await submitSeedPassword(handle, user))).toBe(true);
     }
   });
+
+  it("signs a seed account in as itself, with its own password and no other", async () => {
+    const handle = await loadAuth(environment("development", "true"));
+
+    for (const user of seedUsers) {
+      const signedIn = await submitSeedPassword(handle, user);
+      const cookie = cookiePairs(signedIn).find((pair) => pair.startsWith(`${SESSION_COOKIE}=`))!;
+      expect(await sessionUser(handle, cookie)).toEqual({ id: user.id, role: user.role, tenantId: user.tenantId });
+      for (const other of seedUsers.filter((candidate) => candidate !== user)) {
+        expect(hasSessionCookie(await submitPassword(handle, user.email, seedPasswords[other.id]))).toBe(false);
+      }
+      expect(hasSessionCookie(await submitPassword(handle, user.email, `${seedPasswords[user.id]}-wrong`))).toBe(false);
+    }
+  });
 });
 
 const tokenShapes = (user: SeedUser): [string, Record<string, unknown>][] => {
-  const claims = { role: user.role, tenantId: user.tenantId };
+  const claims = { role: user.role, tenantId: user.tenantId, signedInAt: Math.floor(Date.now() / 1000) };
   return [
     ["as local demo sign-in issues it", { authSource: "demo", id: user.id, sub: user.id, email: user.email, name: user.name, ...claims }],
     ["with no auth source", { id: user.id, sub: user.id, ...claims }],

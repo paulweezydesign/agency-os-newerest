@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
-import { updateTaskStatusAction } from "./actions";
+import { useActionState, useEffect, useId, useRef } from "react";
+import { updateTaskStatusAction, type TaskActionState } from "./actions";
 import type { Task } from "@/lib/tasks/schemas";
 
 type TaskBoardProps = {
   projectId: string;
   tasks: Task[];
 };
+
+type Move = Pick<Task, "id" | "status">;
 
 const columns = [
   { status: "todo" as const, label: "To do" },
@@ -17,7 +19,15 @@ const columns = [
 
 export const TaskBoard = ({ projectId, tasks }: TaskBoardProps) => {
   const boardId = useId();
-  const moved = useRef<{ id: string; status: Task["status"] } | null>(null);
+  const moved = useRef<Move | null>(null);
+  // Held by the board, not the Task: a moved Task is drawn again in another column.
+  const [moveState, moveTask] = useActionState(
+    async (_prev: TaskActionState, move: Move): Promise<TaskActionState> => {
+      moved.current = move;
+      return (await updateTaskStatusAction(projectId, move.id, move.status)) ?? {};
+    },
+    {},
+  );
 
   // A moved Task is drawn again in its new column, so its button goes away:
   // focus follows the Task there.
@@ -33,6 +43,11 @@ export const TaskBoard = ({ projectId, tasks }: TaskBoardProps) => {
 
   return (
     <div className="grid gap-4 md:grid-cols-3">
+      {moveState.error ? (
+        <p role="alert" className="text-sm text-red-700 md:col-span-3">
+          {moveState.error}
+        </p>
+      ) : null}
       {columns.map((column) => {
         const columnTasks = tasks.filter(
           (task) => task.status === column.status,
@@ -82,14 +97,7 @@ export const TaskBoard = ({ projectId, tasks }: TaskBoardProps) => {
                         .map((item) => (
                           <form
                             key={item.status}
-                            action={async () => {
-                              moved.current = { id: task.id, status: item.status };
-                              await updateTaskStatusAction(
-                                projectId,
-                                task.id,
-                                item.status,
-                              );
-                            }}
+                            action={() => moveTask({ id: task.id, status: item.status })}
                           >
                             <button
                               className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"

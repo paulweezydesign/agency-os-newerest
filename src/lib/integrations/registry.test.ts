@@ -113,6 +113,12 @@ describe("integration registry", () => {
     expect(JSON.stringify(status)).not.toContain("monday-secret-token");
   });
 
+  it("says agent chat uses the OpenAI key only when LLM_PROVIDER is openai", () => {
+    expect(describeIntegration("openai", {}).purpose).toBe(
+      "Runs draft suggestions and the knowledge base's embeddings. Agent chat uses it only when LLM_PROVIDER is openai, the default.",
+    );
+  });
+
   it("uses each variable name for one purpose only", () => {
     const owners = new Map<string, string>();
     for (const id of INTEGRATION_IDS) {

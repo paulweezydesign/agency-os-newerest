@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-request-repository";
 import {
@@ -52,7 +53,12 @@ const seededRuntime = async () => {
     url: "https://checkout.stripe.com/c/pay/cs_test_synthetic",
     currency: "usd",
   });
-  const runtime = { projects, depositRequests, events: createInMemoryWebhookEventRepository() };
+  const runtime = {
+    projects,
+    depositRequests,
+    events: createInMemoryWebhookEventRepository(),
+    actionLogs: createInMemoryAgentActionLogRepository(),
+  };
   factories.runtime.mockResolvedValue(runtime);
   return {
     request,

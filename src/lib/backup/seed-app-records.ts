@@ -60,8 +60,9 @@ export const seedAppRecords = async (tenantId: string): Promise<SuspendedPipelin
     tenantId, projectId, title: "Draft the sitemap", description: "", status: "in_progress", assignee: "Ada Example",
     mondayItemId: "9000001", linearIssueId: "linear-issue-placeholder",
     mondayLinkClaim: { token: randomUUID(), at: new Date("2026-12-01T10:00:00.000Z"), pending: true },
-    linearAssignee: { name: "Ada Example", userId: "linear-user-placeholder" },
+    linearAssignee: { name: "Ada Example", userId: "linear-user-placeholder", at: new Date("2026-12-01T09:58:00.000Z") },
     statusRevision: 3, mondayStatusRevision: 2, linearStatusRevision: 3, linearSeenAt: new Date("2026-12-01T09:59:00.000Z"),
+    linearStatusSeenAt: new Date("2026-12-01T09:59:30.000Z"), linearAssigneeSeenAt: new Date("2026-12-01T09:58:00.000Z"),
   });
   const taskId = task._id.toString();
   const gate = await getPolicyGateModel().create({

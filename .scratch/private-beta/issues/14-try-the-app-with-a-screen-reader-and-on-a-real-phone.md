@@ -42,3 +42,8 @@ Put the notes under `## Comments` in this file, one line per problem, with the p
 **How to prove it.** This ticket is done when every flow above has a result for each of the four screen reader setups and both phones, and each problem found has its own ticket.
 
 **Not in this ticket.** Anything the automated check already measures (listed above). The client portal (no Client is invited; ticket 12). Zoom to 400 % on desktop and Windows high-contrast mode, which are worth a later pass.
+
+## Comments
+
+- December 19: email (Resend) is now connected on the hosted beta, so in flow 5 Approve is no longer refused: it sends a real email to the test Client's contact address. Give the test Client an address you control and leave it in the pipeline form, as steps 6 to 8 of the ten-minute check in `docs/ship-checklist.md` do. An approved email cannot then be denied, so try Deny on the email flow 6 queues.
+- December 20: some references above have moved. In the ten-minute check, switching the theme is now step 10 and signing out step 11 (flows 1 and 9). Since December 15 a form whose save fails keeps what was typed (ticket 11), and the seven dashboard forms now show the error under the field that is wrong, mark that field and move focus to it, so flow 4 checks that the error is read out there. In flow 3, focus following the Task is now at `src/app/dashboard/projects/[projectId]/task-board.tsx:34-42`, and a move that is refused, or saved without its audit entry, now shows an alert above the board's columns. In flow 6, the form's status message is now at `src/app/dashboard/policy-gates/request-client-email-form.tsx:73`. In flow 8, the chat's `role="log"`, busy while a reply streams, is now in `src/app/dashboard/agents/chat-panel.tsx:377-382`.

@@ -176,9 +176,9 @@ export type PolicyGateRequestResolver = (input: {
   projectId?: string;
 }) => Promise<Record<string, unknown>>;
 
-// Once the outcome is recorded, a lost log entry or notice must not turn it
-// into an error. Only the error's class is logged: a database error message
-// can carry a host or connection string.
+// Once a gate or its outcome is recorded, a lost log entry or notice must not
+// turn it into an error. Only the error's class is logged: a database error
+// message can carry a host or connection string.
 const afterRecorded = async (gateId: string, what: string, write: () => Promise<unknown>) => {
   try {
     await write();
@@ -362,7 +362,7 @@ export const createPolicyGateService = (
       : await resolveRequest({ tenantId, actionType: parsed.actionType,
         payload: parsed.payload, projectId: parsed.projectId });
 
-    const gate = await repository.create({
+    const { gate, created } = await repository.createOnce({
       tenantId,
       actionType: parsed.actionType,
       payload: stored,
@@ -372,14 +372,16 @@ export const createPolicyGateService = (
       dryRun: parsed.dryRun,
       requestKey: parsed.requestKey,
     });
-    if (parsed.requestKey && (gate.actionType !== parsed.actionType ||
+    if (!created && (gate.actionType !== parsed.actionType ||
       Boolean(gate.dryRun) !== Boolean(parsed.dryRun) ||
       gate.projectId !== parsed.projectId || !isDeepStrictEqual(gate.payload, stored))) {
       throw new PolicyGateRequestConflictError();
     }
 
     assertSupportedGate(gate);
-    await actionLogs.append({
+    // Only the request that stored the gate writes its entry and sends its notice.
+    if (!created) return gate;
+    await afterRecorded(gate.id, "the policyGates.request entry", () => actionLogs.append({
       tenantId,
       agentName: requestedBy,
       toolName: "policyGates.request",
@@ -392,7 +394,7 @@ export const createPolicyGateService = (
       status: "success",
       correlationId,
       projectId: parsed.projectId,
-    });
+    }));
 
     if (!gate.dryRun) await notifier?.notifyPolicyGate({
       tenantId,
@@ -488,7 +490,7 @@ export const createPolicyGateService = (
       throw new PolicyGateNotPendingError();
     }
 
-    await actionLogs.append({
+    await afterRecorded(gateId, "the policyGates.deny entry", () => actionLogs.append({
       tenantId,
       agentName: decidedBy,
       toolName: "policyGates.deny",
@@ -497,7 +499,7 @@ export const createPolicyGateService = (
       status: "success",
       correlationId,
       projectId: gate.projectId,
-    });
+    }));
 
     if (!gate.dryRun) await notifier?.notifyPolicyGate({
       tenantId,

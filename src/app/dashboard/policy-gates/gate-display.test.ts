@@ -467,7 +467,10 @@ describe("describeDecisionResult for every answer of handleDecidePolicyGate", ()
     const world = createGateWorld();
     delete world.env.RESEND_API_KEY;
     const gate = await world.request("client_email", email);
-    const invalid = await world.request("client_email", { ...email, to: "Lead <lead@client.test>" });
+    // Stored without the request's check, like a gate queued before requests were checked.
+    const invalid = await world.gates.create({ tenantId: TENANT, actionType: "client_email",
+      payload: { ...email, to: "Lead <lead@client.test>" }, requestedBy: "agent-operator:user-operator",
+      correlationId: "corr-stored" });
 
     const notConnected = await world.decide(gate.id, "approve");
     world.env.RESEND_API_KEY = "test-token";

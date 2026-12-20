@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isLocalDemoAuthEnabled,
   isGitHubOAuthConfigured,
@@ -80,34 +80,59 @@ describe("active session validation", () => {
     adminIds: "42",
     operatorIds: "43",
   };
+  const signedInAt = Math.floor(Date.now() / 1000);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("authorizes an allowed GitHub account without trusting JWT role claims", () => {
     expect(resolveActiveSessionIdentity({
-      authSource: "github", id: "github:42", role: "client", tenantId: "other",
+      authSource: "github", id: "github:42", role: "client", tenantId: "other", signedInAt,
     }, config)).toEqual({ id: "github:42", role: "admin", tenantId: "tenant-default" });
   });
   it("revokes GitHub access after allowlist removal", () => {
-    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:42" }, {
+    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:42", signedInAt }, {
       ...config, adminIds: "",
     })).toBeNull();
   });
   it("denies malformed and unknown session origins", () => {
-    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:0" }, config)).toBeNull();
-    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:bad" }, config)).toBeNull();
-    expect(resolveActiveSessionIdentity({ id: "github:42" }, config)).toBeNull();
+    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:0", signedInAt }, config)).toBeNull();
+    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:bad", signedInAt }, config)).toBeNull();
+    expect(resolveActiveSessionIdentity({ id: "github:42", signedInAt }, config)).toBeNull();
   });
   it("cannot re-enable demo credentials in production", () => {
     expect(resolveActiveSessionIdentity({
-      authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default",
+      authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default", signedInAt,
     }, config)).toBeNull();
   });
   it("accepts a valid demo user only in explicitly opted-in development mode", () => {
     expect(resolveActiveSessionIdentity({
-      authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default",
+      authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default", signedInAt,
     }, { ...config, environment: "development" })).toEqual({
       id: "user-admin", role: "admin", tenantId: "tenant-default",
     });
     expect(resolveActiveSessionIdentity({
-      authSource: "demo", id: "user-admin", role: "admin", tenantId: "different",
+      authSource: "demo", id: "user-admin", role: "admin", tenantId: "different", signedInAt,
+    }, { ...config, environment: "development" })).toBeNull();
+  });
+  it("ends a GitHub or demo session 7 days after sign-in", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-19T09:00:00.000Z") });
+    const start = Date.now() / 1000;
+    const github = { authSource: "github", id: "github:42", signedInAt: start } as const;
+    const demo = { authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default", signedInAt: start } as const;
+    const development = { ...config, environment: "development" };
+
+    vi.setSystemTime((start + 7 * 24 * 60 * 60 - 1) * 1000);
+    expect(resolveActiveSessionIdentity(github, config)?.role).toBe("admin");
+    expect(resolveActiveSessionIdentity(demo, development)?.role).toBe("admin");
+
+    vi.setSystemTime((start + 7 * 24 * 60 * 60) * 1000);
+    expect(resolveActiveSessionIdentity(github, config)).toBeNull();
+    expect(resolveActiveSessionIdentity(demo, development)).toBeNull();
+  });
+  it("ends a session that has no sign-in time, as every session issued before the limit", () => {
+    expect(resolveActiveSessionIdentity({ authSource: "github", id: "github:42" }, config)).toBeNull();
+    expect(resolveActiveSessionIdentity({
+      authSource: "demo", id: "user-admin", role: "admin", tenantId: "tenant-default",
     }, { ...config, environment: "development" })).toBeNull();
   });
 });

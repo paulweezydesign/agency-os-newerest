@@ -32,9 +32,13 @@ const setup = () => {
     createInMemoryPolicyGateRepository(),
     createInMemoryAgentActionLogRepository(),
     effects.run,
+    undefined,
+    undefined,
+    // Production's check when a gate is requested: an email Resend would refuse is not queued.
+    effects.resolveRequest,
   );
   const pipeline = createClientPipelineService({ clients, policyGates });
-  return { clients, resend, policyGates, pipeline };
+  return { clientRepository, clients, resend, policyGates, pipeline };
 };
 
 describe("createClientPipelineService", () => {
@@ -117,5 +121,84 @@ describe("createClientPipelineService", () => {
     expect(result.client.pipelineStage).toBe("disqualified");
     expect(result.pendingEmailGates).toHaveLength(0);
     expect(resend.sendCount()).toBe(0);
+  });
+});
+
+describe("createClientPipelineService and Resend's 320-character recipient limit", () => {
+  const tooLong = `${"a".repeat(309)}@client.test`;
+  const refusedAddress = {
+    name: "ZodError",
+    issues: [expect.objectContaining({
+      path: ["contactEmail"],
+      message: "Enter one email address, such as name@example.com.",
+    })],
+  };
+
+  it.each([MID_LEAD_SCORE, HIGH_LEAD_SCORE])(
+    "refuses a run at score %i for a Client saved with a longer address, before moving it",
+    async (leadScore) => {
+      const { clientRepository, clients, policyGates, pipeline } = setup();
+      // Stored without the Client schemas' check, like a Client saved before the limit.
+      const client = await clientRepository.create({
+        tenantId: "t1",
+        name: "Long",
+        contactEmail: tooLong,
+      });
+
+      await expect(pipeline.run({
+        tenantId: "t1",
+        clientId: client.id,
+        leadScore,
+        requestedBy: "prospector",
+        correlationId: "corr-long",
+      })).rejects.toMatchObject(refusedAddress);
+
+      expect(await clients.get("t1", client.id)).toMatchObject({
+        pipelineStage: "lead",
+        leadScore: 0,
+      });
+      expect(await policyGates.listPending("t1")).toEqual([]);
+    },
+  );
+
+  it("refuses a longer address supplied with a run, and keeps the Client's own", async () => {
+    const { clients, policyGates, pipeline } = setup();
+    const client = await clients.create({
+      tenantId: "t1",
+      name: "Acme",
+      contactEmail: "lead@acme.test",
+    });
+
+    await expect(pipeline.run({
+      tenantId: "t1",
+      clientId: client.id,
+      leadScore: HIGH_LEAD_SCORE,
+      contactEmail: tooLong,
+      requestedBy: "prospector",
+      correlationId: "corr-long",
+    })).rejects.toMatchObject(refusedAddress);
+
+    expect(await clients.get("t1", client.id)).toMatchObject({
+      pipelineStage: "lead",
+      contactEmail: "lead@acme.test",
+    });
+    expect(await policyGates.listPending("t1")).toEqual([]);
+  });
+
+  it("queues the email to an address of exactly 320 characters", async () => {
+    const { clients, pipeline } = setup();
+    const contactEmail = `${"a".repeat(308)}@client.test`;
+    const client = await clients.create({ tenantId: "t1", name: "Acme", contactEmail });
+
+    const result = await pipeline.run({
+      tenantId: "t1",
+      clientId: client.id,
+      leadScore: HIGH_LEAD_SCORE,
+      requestedBy: "prospector",
+      correlationId: "corr-320",
+    });
+
+    expect(result.client.pipelineStage).toBe("onboard");
+    expect(result.pendingEmailGates.map((gate) => gate.payload.to)).toEqual([contactEmail]);
   });
 });

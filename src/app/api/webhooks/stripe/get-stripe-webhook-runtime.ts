@@ -1,3 +1,4 @@
+import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
 import { connectMongo } from "@/lib/db/mongodb";
 import { createMongooseProjectRepository } from "@/lib/projects/mongoose-project-repository";
 import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
@@ -10,5 +11,6 @@ export const getStripeWebhookRuntime = async (): Promise<StripeWebhookRuntime> =
     events: createMongooseWebhookEventRepository(),
     depositRequests: createMongooseDepositRequestRepository(),
     projects: createMongooseProjectRepository(),
+    actionLogs: createMongooseAgentActionLogRepository(),
   };
 };

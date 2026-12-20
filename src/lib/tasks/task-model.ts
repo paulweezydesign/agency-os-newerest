@@ -13,14 +13,19 @@ const trackerLinkClaimSchema = new Schema(
 );
 
 // The Linear user the last push to Linear matched the assignee to. Written
-// with that push's finish or link and read only by the Linear webhook; never
-// part of a Task. Not `required`: `userId` is null when the name matched no
-// single Linear user, and Mongoose's required check refuses null (and an
-// empty string), so the repository checks what it reads instead.
+// with that push's finish or link, forgotten by a Linear report of the
+// assignee, and read only by the Linear webhook and the next push to Linear;
+// never part of a Task. Not `required`: `name` is null for a push of no one
+// and `userId` is null when the name matched no single Linear user, and
+// Mongoose's required check refuses null (and an empty string), so the
+// repository checks what it reads instead.
 const linearAssigneeMatchSchema = new Schema(
   {
     name: { type: String },
     userId: { type: String },
+    // The issue's version in the answer to that push: the match says what
+    // Linear holds only while no later version of the assignee is known.
+    at: { type: Date },
   },
   { _id: false },
 );
@@ -62,6 +67,13 @@ const taskSchema = new Schema(
     // forward) or link, read only by Linear's webhook, and never part of a
     // Task. Absent means unknown.
     linearSeenAt: { type: Date },
+    // Per field, the newest version of the linked issue at which AgencyOS
+    // knows Linear's value of it: from a push's answer that showed the Task's
+    // value, or from a report Linear's webhook applied, held or found the Task
+    // already holding. Only forward, except that a link to a new issue
+    // replaces them. Never part of a Task; absent means unknown.
+    linearStatusSeenAt: { type: Date },
+    linearAssigneeSeenAt: { type: Date },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

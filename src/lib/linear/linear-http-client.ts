@@ -445,6 +445,7 @@ const toLinearIssue = (
     description,
     status,
     assignee: assigneeOf(assignee, requestedAssignee),
+    assigneeId: assignee?.id ?? null,
     ...(updatedAt === undefined ? {} : { updatedAt }),
   };
 };

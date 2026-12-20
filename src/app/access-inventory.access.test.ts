@@ -2,8 +2,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
-import { describe, expect, it } from "vitest";
-import { config } from "@/middleware";
+import { NextRequest } from "next/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { config, middleware } from "@/middleware";
 import { appNextConfig as nextConfig } from "../../next.config";
 
 /**
@@ -228,13 +229,37 @@ describe("Server Actions", () => {
 
 describe("pages", () => {
   const urls = pageFiles.map(urlOf).sort();
+  // The middleware runs for every page to set its Content-Security-Policy, so the page
+  // guard shows in what it does with a signed-out visit: it sends it to sign-in.
+  const sentToSignIn = async (url: string) => {
+    const response = await middleware(new NextRequest(`https://agencyos.example.com${url}`));
+    return response.headers.get("location")?.startsWith("https://agencyos.example.com/signin?") === true;
+  };
+  const guardedPages = async () => {
+    const guarded = await Promise.all(urls.map(sentToSignIn));
+    return urls.filter((_, index) => guarded[index]);
+  };
 
-  it("outside the dashboard and the portal are the four listed as public", () => {
-    expect(urls.filter((url) => !unstable_doesMiddlewareMatch({ config, url }))).toEqual(PUBLIC_PAGES);
+  beforeEach(() => {
+    vi.stubEnv("AUTH_SECRET", "test-only-secret-not-used-in-any-deployment");
   });
 
-  it("under /dashboard and /portal are all behind the page guard", () => {
-    const guarded = urls.filter((url) => unstable_doesMiddlewareMatch({ config, url }));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("all run the middleware", () => {
+    expect(urls.filter((url) => !unstable_doesMiddlewareMatch({ config, url }))).toEqual([]);
+  });
+
+  it("outside the dashboard and the portal are the four listed as public", async () => {
+    const guarded = await guardedPages();
+
+    expect(urls.filter((url) => !guarded.includes(url))).toEqual(PUBLIC_PAGES);
+  });
+
+  it("under /dashboard and /portal are all behind the page guard", async () => {
+    const guarded = await guardedPages();
 
     expect(guarded.length).toBe(urls.length - PUBLIC_PAGES.length);
     expect(guarded.every((url) => url.startsWith("/dashboard") || url.startsWith("/portal"))).toBe(true);

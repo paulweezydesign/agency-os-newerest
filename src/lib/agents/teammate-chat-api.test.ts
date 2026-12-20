@@ -109,6 +109,7 @@ describe("handleTeammateChat", () => {
         resource: "operator:tenant-default:user-operator",
         thread: "agent-chat:tenant-default:user-operator:spawned:copywriter",
       },
+      abortSignal: expect.any(AbortSignal),
     });
   });
 

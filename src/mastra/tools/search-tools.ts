@@ -9,6 +9,7 @@ import {
   ingestDocumentInputSchema,
   queryKnowledgeInputSchema,
 } from "@/lib/rag/schemas";
+import { logUnwrittenErrorEntry } from "./unwritten-error-entry";
 
 export const exaSearchInputSchema = z.object({
   query: z.string().min(1),
@@ -84,7 +85,7 @@ export const createExaSearchTool = (deps: ResearchToolDeps) =>
           },
           status: "error",
           correlationId,
-        });
+        }).catch(logUnwrittenErrorEntry("research", "exaSearch", correlationId));
         throw error;
       }
     },
@@ -124,7 +125,7 @@ export const createIngestDocumentTool = (deps: ResearchToolDeps) =>
           },
           status: "error",
           correlationId,
-        });
+        }).catch(logUnwrittenErrorEntry("research", "ingestDocument", correlationId));
         throw error;
       }
     },
@@ -162,7 +163,7 @@ export const createQueryKnowledgeTool = (deps: ResearchToolDeps) =>
           },
           status: "error",
           correlationId,
-        });
+        }).catch(logUnwrittenErrorEntry("research", "queryKnowledge", correlationId));
         throw error;
       }
     },

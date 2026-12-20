@@ -1,4 +1,8 @@
 import type { AgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  appendWriteEntry,
+  AuditEntryNotWrittenError,
+} from "@/lib/agent-action-logs/write-entry";
 import type { ProjectService } from "@/lib/projects/project-service";
 import type { TaskRepository } from "./task-repository";
 import {
@@ -22,6 +26,28 @@ export class TaskNotFoundError extends Error {
     this.name = "TaskNotFoundError";
   }
 }
+
+/**
+ * A Task write is stored but its audit entry could not be written. The write
+ * is kept, not taken back, and `task` is the Task as stored, so the trackers
+ * can still be sent it.
+ */
+export class TaskSavedWithoutAuditEntryError extends AuditEntryNotWrittenError {
+  constructor(
+    readonly task: Task,
+    unlogged: AuditEntryNotWrittenError,
+  ) {
+    super(unlogged.toolName, unlogged.undone, unlogged.cause);
+    this.name = "TaskSavedWithoutAuditEntryError";
+  }
+}
+
+/** Rethrows a failed entry with the Task as stored. appendWriteEntry throws nothing else. */
+const keptWithoutEntry =
+  (task: Task) =>
+  (unlogged: AuditEntryNotWrittenError): never => {
+    throw new TaskSavedWithoutAuditEntryError(task, unlogged);
+  };
 
 export type TaskService = {
   create: (
@@ -72,17 +98,18 @@ export const createTaskService = (
       assignee: parsed.assignee ?? null,
     });
 
-    await actionLogs.append({
-      tenantId,
-      agentName: actorName,
-      toolName: "tasks.create",
-      input: { projectId, ...parsed },
-      output: created,
-      status: "success",
-      correlationId,
-      projectId,
-      taskId: created.id,
-    });
+    await appendWriteEntry(
+      actionLogs,
+      { actorName, correlationId },
+      {
+        tenantId,
+        toolName: "tasks.create",
+        input: { projectId, ...parsed },
+        output: created,
+        projectId,
+        taskId: created.id,
+      },
+    ).catch(keptWithoutEntry(created));
 
     return created;
   },
@@ -107,17 +134,18 @@ export const createTaskService = (
       throw new TaskNotFoundError();
     }
 
-    await actionLogs.append({
-      tenantId,
-      agentName: actorName,
-      toolName: "tasks.update",
-      input: { taskId, ...parsed },
-      output: updated,
-      status: "success",
-      correlationId,
-      projectId: updated.projectId,
-      taskId: updated.id,
-    });
+    await appendWriteEntry(
+      actionLogs,
+      { actorName, correlationId },
+      {
+        tenantId,
+        toolName: "tasks.update",
+        input: { taskId, ...parsed },
+        output: updated,
+        projectId: updated.projectId,
+        taskId: updated.id,
+      },
+    ).catch(keptWithoutEntry(updated));
 
     return updated;
   },

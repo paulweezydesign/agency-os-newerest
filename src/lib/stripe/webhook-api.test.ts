@@ -1,6 +1,9 @@
 import { createHmac, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { getAgentActionLogModel } from "@/lib/agent-action-logs/agent-action-log-model";
+import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import { createMongooseAgentActionLogRepository } from "@/lib/agent-action-logs/mongoose-agent-action-log-repository";
 import { createMongooseProjectRepository } from "@/lib/projects/mongoose-project-repository";
 import { getProjectModel } from "@/lib/projects/project-model";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
@@ -29,7 +32,8 @@ const setup = async () => {
     now: () => clock,
     claimTimeoutMs: CLAIM_TIMEOUT_MS,
   });
-  const runtime: StripeWebhookRuntime = { events, depositRequests, projects };
+  const actionLogs = createInMemoryAgentActionLogRepository();
+  const runtime: StripeWebhookRuntime = { events, depositRequests, projects, actionLogs };
   const getRuntime = vi.fn(async () => runtime);
 
   const project = await projects.create({
@@ -62,17 +66,22 @@ const setup = async () => {
   };
   const depositTotal = async () =>
     (await projects.getByTenantAndId("tenant-a", project.id))?.depositTotal;
+  // Oldest first, as the webhook appended them.
+  const auditEntries = async (tenantId = "tenant-a") =>
+    (await actionLogs.listPage({ tenantId, limit: 100 })).entries.reverse();
 
   return {
     projects,
     depositRequests,
     events,
+    actionLogs,
     runtime,
     getRuntime,
     project,
     request,
     deliver,
     depositTotal,
+    auditEntries,
     advance: (ms: number) => {
       clock = new Date(clock.getTime() + ms);
     },
@@ -569,6 +578,231 @@ describe("handleStripeWebhook", () => {
       }),
     ).rejects.toBe(failure);
   });
+
+  describe("audit entries", () => {
+    it("records a credited Deposit as the Stripe webhook, under the event's correlation id", async () => {
+      const { deliver, request, project, auditEntries } = await setup();
+      const event = checkoutEventFor(request);
+
+      expect(await deliver(event)).toMatchObject({ status: 200, body: { outcome: "credited" } });
+
+      expect(await auditEntries()).toEqual([
+        {
+          id: expect.any(String),
+          tenantId: "tenant-a",
+          agentName: "stripe-webhook",
+          toolName: "deposits.credit",
+          input: {
+            eventId: event.id,
+            eventType: "checkout.session.completed",
+            sessionId: request.sessionId,
+            gateId: "gate-a",
+          },
+          output: { outcome: "credited", amount: 1250.5, depositTotal: 1250.5 },
+          status: "success",
+          correlationId: `stripe-${event.id}`,
+          projectId: project.id,
+          timestamp: expect.any(String),
+        },
+      ]);
+    });
+
+    it("writes one entry when the same paid event is delivered three times", async () => {
+      const { deliver, request, auditEntries } = await setup();
+      const event = checkoutEventFor(request);
+
+      const outcomes = [];
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const result = await deliver(event);
+        outcomes.push(result.status === 200 ? result.body.outcome : result.status);
+      }
+
+      expect(outcomes).toEqual(["credited", "duplicate", "duplicate"]);
+      expect((await auditEntries()).map(({ toolName, output }) => ({ toolName, output }))).toEqual([
+        {
+          toolName: "deposits.credit",
+          output: { outcome: "credited", amount: 1250.5, depositTotal: 1250.5 },
+        },
+      ]);
+    });
+
+    it("records a delayed payment as deposits.markProcessing and its failure as deposits.markFailed", async () => {
+      const { deliver, request, project, auditEntries } = await setup();
+      const completed = checkoutEventFor(request, { paymentStatus: "unpaid" });
+      const failed = checkoutEventFor(request, {
+        type: "checkout.session.async_payment_failed",
+        paymentStatus: "unpaid",
+      });
+
+      await deliver(completed);
+      await deliver(failed);
+
+      const scope = {
+        tenantId: "tenant-a",
+        projectId: project.id,
+        agentName: "stripe-webhook",
+        status: "success",
+      };
+      expect(await auditEntries()).toEqual([
+        expect.objectContaining({
+          ...scope,
+          toolName: "deposits.markProcessing",
+          input: {
+            eventId: completed.id,
+            eventType: "checkout.session.completed",
+            sessionId: request.sessionId,
+            gateId: "gate-a",
+          },
+          output: { outcome: "payment_processing" },
+          correlationId: `stripe-${completed.id}`,
+        }),
+        expect.objectContaining({
+          ...scope,
+          toolName: "deposits.markFailed",
+          input: {
+            eventId: failed.id,
+            eventType: "checkout.session.async_payment_failed",
+            sessionId: request.sessionId,
+            gateId: "gate-a",
+          },
+          output: { outcome: "payment_failed" },
+          correlationId: `stripe-${failed.id}`,
+        }),
+      ]);
+    });
+
+    it("records a delayed payment Stripe confirms later as a credit of the request's amount", async () => {
+      const { deliver, request, project, projects, auditEntries } = await setup();
+      // An earlier Deposit, so the Project's total is not this request's amount.
+      await projects.creditDepositByTenantAndId("tenant-a", project.id, {
+        sessionId: "cs_test_earlier",
+        amount: 300,
+      });
+      const succeeded = checkoutEventFor(request, {
+        type: "checkout.session.async_payment_succeeded",
+      });
+
+      await deliver(checkoutEventFor(request, { paymentStatus: "unpaid" }));
+      expect(await deliver(succeeded)).toMatchObject({ status: 200, body: { outcome: "credited" } });
+
+      expect(await auditEntries()).toEqual([
+        expect.objectContaining({ toolName: "deposits.markProcessing" }),
+        expect.objectContaining({
+          tenantId: "tenant-a",
+          projectId: project.id,
+          agentName: "stripe-webhook",
+          toolName: "deposits.credit",
+          input: {
+            eventId: succeeded.id,
+            eventType: "checkout.session.async_payment_succeeded",
+            sessionId: request.sessionId,
+            gateId: "gate-a",
+          },
+          output: { outcome: "credited", amount: 1250.5, depositTotal: 1550.5 },
+          status: "success",
+          correlationId: `stripe-${succeeded.id}`,
+        }),
+      ]);
+    });
+
+    it("records a mismatched session as one error entry in the Deposit request's Tenant and Project, not the session's", async () => {
+      const { deliver, request, project, auditEntries } = await setup();
+      const event = checkoutEventFor(request, {
+        tenantId: "tenant-b",
+        projectId: "project-b",
+        gateId: "gate-b",
+      });
+
+      expect(await deliver(event)).toMatchObject({ status: 200, body: { outcome: "mismatch" } });
+
+      expect(await auditEntries("tenant-b")).toEqual([]);
+      expect(await auditEntries()).toEqual([
+        expect.objectContaining({
+          tenantId: "tenant-a",
+          projectId: project.id,
+          agentName: "stripe-webhook",
+          toolName: "deposits.credit",
+          input: {
+            eventId: event.id,
+            eventType: "checkout.session.completed",
+            sessionId: request.sessionId,
+            gateId: "gate-a",
+          },
+          output: { outcome: "mismatch" },
+          status: "error",
+          correlationId: `stripe-${event.id}`,
+        }),
+      ]);
+    });
+
+    it("names what an unpaid or failed event asked for when its session does not match", async () => {
+      const { deliver, request, auditEntries } = await setup();
+
+      for (const type of ["checkout.session.completed", "checkout.session.async_payment_failed"]) {
+        await deliver(checkoutEventFor(request, { type, paymentStatus: "unpaid", amountTotal: 1 }));
+      }
+
+      expect(
+        (await auditEntries()).map(({ toolName, status, output }) => ({ toolName, status, output })),
+      ).toEqual([
+        { toolName: "deposits.markProcessing", status: "error", output: { outcome: "mismatch" } },
+        { toolName: "deposits.markFailed", status: "error", output: { outcome: "mismatch" } },
+      ]);
+    });
+
+    it("writes no entry for a delivery that changes nothing or names no stored Deposit request", async () => {
+      const { deliver, request, actionLogs } = await setup();
+      const paid = checkoutEventFor(request);
+      await deliver(paid);
+      const append = vi.spyOn(actionLogs, "append");
+
+      const outcomes = [];
+      for (const event of [
+        paid,
+        checkoutEventFor(request, { type: "checkout.session.async_payment_failed", paymentStatus: "unpaid" }),
+        checkoutEventFor({ ...request, sessionId: `cs_test_${randomUUID().replace(/-/g, "")}` }),
+        checkoutEventFor(request, { type: "checkout.session.async_payment_succeeded", paymentStatus: "unpaid" }),
+        checkoutEventFor(request, { type: "checkout.session.expired" }),
+      ]) {
+        const result = await deliver(event);
+        outcomes.push(result.status === 200 ? result.body.outcome : result.status);
+      }
+
+      expect(outcomes).toEqual([
+        "duplicate",
+        "already_settled",
+        "unknown_session",
+        "awaiting_payment",
+        "ignored",
+      ]);
+      expect(append).not.toHaveBeenCalled();
+    });
+
+    it("fails a delivery whose entry cannot be written, and the resend writes it without crediting again", async () => {
+      const { deliver, request, actionLogs, events, depositTotal, auditEntries } = await setup();
+      const event = checkoutEventFor(request);
+      const failure = new Error("Synthetic audit log unavailable");
+      vi.spyOn(actionLogs, "append").mockRejectedValueOnce(failure);
+
+      await expect(deliver(event)).rejects.toBe(failure);
+      // The credit stands, and the claim is given up so that Stripe's resend is applied.
+      expect(await depositTotal()).toBe(1250.5);
+      expect(await events.get({ provider: "stripe", eventId: event.id })).toBeNull();
+      expect(await auditEntries()).toEqual([]);
+
+      expect(await deliver(event)).toMatchObject({ status: 200, body: { outcome: "already_credited" } });
+      expect(await deliver(event)).toMatchObject({ status: 200, body: { outcome: "duplicate" } });
+      expect(await depositTotal()).toBe(1250.5);
+      expect(await auditEntries()).toEqual([
+        expect.objectContaining({
+          toolName: "deposits.credit",
+          status: "success",
+          correlationId: `stripe-${event.id}`,
+          output: { outcome: "already_credited", amount: 1250.5, depositTotal: 1250.5 },
+        }),
+      ]);
+    });
+  });
 });
 
 const mongoUri = process.env.MONGODB_TEST_URI;
@@ -587,6 +821,7 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
   afterAll(async () => {
     await getProjectModel().deleteMany({ tenantId: mongoTenantId });
     await getDepositRequestModel().deleteMany({ tenantId: mongoTenantId });
+    await getAgentActionLogModel().deleteMany({ tenantId: mongoTenantId });
     await getWebhookEventModel().deleteMany({
       provider: "stripe",
       eventId: { $regex: `^${eventPrefix}` },
@@ -597,10 +832,12 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
   const mongoSetup = async () => {
     const projects = createMongooseProjectRepository();
     const depositRequests = createMongooseDepositRequestRepository();
+    const actionLogs = createMongooseAgentActionLogRepository();
     const runtime: StripeWebhookRuntime = {
       projects,
       depositRequests,
       events: createMongooseWebhookEventRepository(),
+      actionLogs,
     };
     const project = await projects.create({
       tenantId: mongoTenantId,
@@ -629,11 +866,11 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
     const newEventId = () => `${eventPrefix}${randomUUID().replace(/-/g, "")}`;
     const depositTotal = async () =>
       (await projects.getByTenantAndId(mongoTenantId, project.id))?.depositTotal;
-    return { request, deliver, newEventId, depositTotal, depositRequests };
+    return { request, deliver, newEventId, depositTotal, depositRequests, actionLogs };
   };
 
   it("credits the Project once when the same paid event is delivered three times", async () => {
-    const { request, deliver, newEventId, depositTotal } = await mongoSetup();
+    const { request, deliver, newEventId, depositTotal, actionLogs } = await mongoSetup();
     const event = checkoutEventFor(request, { eventId: newEventId() });
 
     const outcomes = [];
@@ -644,6 +881,40 @@ describe.skipIf(!mongoEnabled)("handleStripeWebhook with MongoDB (opt-in)", () =
 
     expect(outcomes).toEqual(["credited", "duplicate", "duplicate"]);
     expect(await depositTotal()).toBe(1250.5);
+    expect(await actionLogs.listByCorrelationId(mongoTenantId, `stripe-${event.id}`)).toEqual([
+      expect.objectContaining({
+        agentName: "stripe-webhook",
+        toolName: "deposits.credit",
+        status: "success",
+        projectId: request.projectId,
+        input: {
+          eventId: event.id,
+          eventType: "checkout.session.completed",
+          sessionId: request.sessionId,
+          gateId: request.gateId,
+        },
+        output: { outcome: "credited", amount: 1250.5, depositTotal: 1250.5 },
+      }),
+    ]);
+  });
+
+  it("writes the entry on the resend after it could not be written, without crediting again", async () => {
+    const { request, deliver, newEventId, depositTotal, actionLogs } = await mongoSetup();
+    const event = checkoutEventFor(request, { eventId: newEventId() });
+    const failure = new Error("Synthetic audit log unavailable");
+    vi.spyOn(actionLogs, "append").mockRejectedValueOnce(failure);
+
+    await expect(deliver(event)).rejects.toBe(failure);
+    expect(await deliver(event)).toMatchObject({ status: 200, body: { outcome: "already_credited" } });
+
+    expect(await depositTotal()).toBe(1250.5);
+    expect(await actionLogs.listByCorrelationId(mongoTenantId, `stripe-${event.id}`)).toEqual([
+      expect.objectContaining({
+        toolName: "deposits.credit",
+        status: "success",
+        output: { outcome: "already_credited", amount: 1250.5, depositTotal: 1250.5 },
+      }),
+    ]);
   });
 
   it("credits the Project once when deliveries of two events for one session race", async () => {

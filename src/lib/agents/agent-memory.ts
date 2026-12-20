@@ -18,7 +18,7 @@ import { toModelConfig } from "@/lib/llm/model";
  * raw message.
  */
 
-/** OpenAI is the one model provider the beta has a key for; Mastra tested OM with this model. */
+/** Mastra tested OM with this model, and an OpenAI model runs with either LLM_PROVIDER (openai or gateway). */
 export const AGENT_MEMORY_DEFAULT_MODEL = "openai/gpt-5-mini";
 
 /**

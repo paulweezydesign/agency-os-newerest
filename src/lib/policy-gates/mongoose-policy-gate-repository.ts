@@ -1,7 +1,4 @@
-import type {
-  PolicyGateCreateRecord,
-  PolicyGateRepository,
-} from "./policy-gate-repository";
+import type { PolicyGateRepository } from "./policy-gate-repository";
 import { ensureModelIndexes } from "@/lib/db/ensure-model-indexes";
 import { getPolicyGateModel } from "./policy-gate-model";
 import { policyGateEffectReferenceSchema, type PolicyGate } from "./schemas";
@@ -50,34 +47,39 @@ const toPolicyGate = (doc: {
   decidedAt: doc.decidedAt?.toISOString(),
 });
 
-export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
-  create: async (input: PolicyGateCreateRecord) => {
-    const model = getPolicyGateModel();
-    if (input.requestKey) {
-      // Only retryable, keyed writes rely on this uniqueness guarantee.
-      await ensureModelIndexes(model);
-      try {
-        const doc = await model.findOneAndUpdate(
-          { tenantId: input.tenantId, requestKey: input.requestKey },
-          { $setOnInsert: { ...input, status: "pending", effectRan: false, effectStatus: "idle" } },
-          { upsert: true, returnDocument: "after", runValidators: true },
-        ).exec();
-        return toPolicyGate(doc);
-      } catch (error) {
-        if ((error as { code?: number }).code !== 11000) throw error;
-        const doc = await model.findOne({ tenantId: input.tenantId, requestKey: input.requestKey }).exec();
-        if (!doc) throw error;
-        return toPolicyGate(doc);
-      }
+const createOnce: PolicyGateRepository["createOnce"] = async (input) => {
+  const model = getPolicyGateModel();
+  if (input.requestKey) {
+    // Only retryable, keyed writes rely on this uniqueness guarantee.
+    await ensureModelIndexes(model);
+    try {
+      const result = await model.findOneAndUpdate(
+        { tenantId: input.tenantId, requestKey: input.requestKey },
+        { $setOnInsert: { ...input, status: "pending", effectRan: false, effectStatus: "idle" } },
+        { upsert: true, returnDocument: "after", runValidators: true, includeResultMetadata: true },
+      ).exec();
+      // `updatedExisting` is true when the key matched a stored gate, though $setOnInsert changed nothing:
+      // https://www.mongodb.com/docs/manual/reference/command/findAndModify/
+      return { gate: toPolicyGate(result.value!), created: !result.lastErrorObject?.updatedExisting };
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const doc = await model.findOne({ tenantId: input.tenantId, requestKey: input.requestKey }).exec();
+      if (!doc) throw error;
+      return { gate: toPolicyGate(doc), created: false };
     }
-    const doc = await model.create({
-      ...input,
-      status: "pending",
-      effectRan: false,
-      effectStatus: "idle",
-    });
-    return toPolicyGate(doc);
-  },
+  }
+  const doc = await model.create({
+    ...input,
+    status: "pending",
+    effectRan: false,
+    effectStatus: "idle",
+  });
+  return { gate: toPolicyGate(doc), created: true };
+};
+
+export const createMongoosePolicyGateRepository = (): PolicyGateRepository => ({
+  create: async (input) => (await createOnce(input)).gate,
+  createOnce,
   getByTenantAndId: async (tenantId, id) => {
     const model = getPolicyGateModel();
     if (!id.match(/^[a-f\d]{24}$/i)) {

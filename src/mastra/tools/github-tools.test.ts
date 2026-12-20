@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestContext } from "@mastra/core/request-context";
-import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
+import {
+  createInMemoryAgentActionLogRepository,
+  type AgentActionLogRepository,
+} from "@/lib/agent-action-logs/agent-action-log-repository";
 import { createInMemoryClientRepository } from "@/lib/clients/client-repository";
 import { createClientService } from "@/lib/clients/client-service";
 import { createInMemoryGitHubClient } from "@/lib/github/github-client.fake";
+import { GithubRepoNotBoundError } from "@/lib/github/open-pr-from-task";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService } from "@/lib/projects/project-service";
@@ -136,5 +140,50 @@ describe("openPullRequestFromTask tool", () => {
     );
     expect(logs).toHaveLength(1);
     expect(logs[0]?.status).toBe("error");
+  });
+});
+
+describe("openPullRequestFromTask tool when the audit log cannot be written", () => {
+  /**
+   * From here on every append fails as a database write does: a round trip
+   * later, so a tool has to wait for it, and with a host in its message.
+   */
+  const failAppends = (actionLogs: AgentActionLogRepository) => {
+    vi.spyOn(actionLogs, "append").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      throw Object.assign(new Error("connection to db.example.test:27017 closed"), { name: "MongoNetworkError" });
+    });
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("fails with its own error, not the error entry's", async () => {
+    const { taskService, projectService, github, actionLogs, task } =
+      await createDeps(false);
+    const logged = failAppends(actionLogs);
+    const tool = createOpenPullRequestFromTaskTool({
+      taskService,
+      projectService,
+      github,
+      actionLogs,
+    });
+
+    const failure = await tool
+      .execute!({ taskId: task.id }, withContext("tenant-default", "corr-down-pr"))
+      .then(() => undefined, (error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(GithubRepoNotBoundError);
+    expect(failure).toHaveProperty(
+      "message",
+      'Project "Website redesign" is not bound to a GitHub repo. Bind owner/name first.',
+    );
+    expect(logged.mock.calls).toEqual([
+      [
+        "[agents] project-manager openPullRequestFromTask failed and its error entry was not written (correlation corr-down-pr): MongoNetworkError",
+      ],
+    ]);
   });
 });

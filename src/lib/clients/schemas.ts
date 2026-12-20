@@ -9,19 +9,27 @@ export const pipelineStageSchema = z.enum([
   "disqualified",
 ]);
 
+// A Client's contact email is capped at 320 characters, the longest recipient
+// Resend accepts, because the client pipeline emails it.
 export const createClientInputSchema = z.object({
   name: z.string().trim().min(1, "Enter the client's name."),
   contactEmail: z
     .string()
     .trim()
     .email("Enter one email address, such as name@example.com.")
+    .max(320, "Enter one email address, such as name@example.com.")
     .optional(),
 });
 
 export const updateClientPipelineInputSchema = z.object({
   pipelineStage: pipelineStageSchema,
   leadScore: z.number().int().min(0).max(100),
-  contactEmail: z.string().trim().email().optional(),
+  contactEmail: z
+    .string()
+    .trim()
+    .email()
+    .max(320, "Enter one email address, such as name@example.com.")
+    .optional(),
 });
 
 export const clientSchema = z.object({

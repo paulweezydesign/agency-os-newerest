@@ -14,8 +14,9 @@ import { assertLocalContext } from "../workflow-demo/config.mjs";
 import { bounded, cleanupRuntime, ownedProcessGroup } from "../workflow-demo/lifecycle.mjs";
 import { afterRestartChecks, refusedSessionChecks, signedInChecks, signedOutChecks } from "./checks.mjs";
 import {
-  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, githubToken, parseProdCheckArgs, parseRouteTable, parseSeedAdmin,
-  prodEnvironment, routeTableProblems, unexpectedLogLines, validateProdCheckMongo,
+  LISTED_ACCOUNT, UNLISTED_ACCOUNT, checkDatabase, demoToken, filesContaining, filesUnder, githubToken, parseProdCheckArgs,
+  parseRouteTable, parseSeedAdmin, parseSeedPasswords, prodEnvironment, routeTableProblems, tracedAppFiles, unexpectedLogLines,
+  validateProdCheckMongo,
 } from "./config.mjs";
 
 const execute = promisify(execFile);
@@ -106,10 +107,19 @@ async function run(options) {
     if (build.code || build.signal) throw new Error("The production build failed; see build.log");
     const routes = parseRouteTable(buildOutput);
     const problems = routeTableProblems(routes);
-    check("every API route, dashboard page and portal page is rendered per request", problems.length === 0,
+    check("every route is rendered per request", problems.length === 0,
       problems.length ? problems.join("; ") : `${routes.filter(route => route.kind === "dynamic").length} of ${routes.length} routes`);
 
-    const seedAdmin = parseSeedAdmin(await readFile(path.join(workspace, "src/lib/auth/seed-users.ts"), "utf8"));
+    // Only `next dev` loads the demo passwords, so no file a deployment carries may contain one.
+    const credentialsSource = await readFile(path.join(workspace, "src/lib/demo/demo-credentials.ts"), "utf8");
+    const built = path.join(workspace, ".next");
+    const deployed = [...new Set([...await filesUnder(built, ["server", "static"]), ...await tracedAppFiles(built)])];
+    const withPassword = (await filesContaining(deployed, Object.values(parseSeedPasswords(credentialsSource))))
+      .map(file => path.relative(workspace, file)).sort();
+    check("no seed password is in .next/server, .next/static or the app files the traces deploy", withPassword.length === 0,
+      `${withPassword.length} of ${deployed.length} files${withPassword.length ? `, such as ${withPassword.slice(0, 3).join(", ")}` : ""}`);
+
+    const seedAdmin = parseSeedAdmin(await readFile(path.join(workspace, "src/lib/auth/seed-users.ts"), "utf8"), credentialsSource);
     const cookies = {
       listed: await sessionCookie(githubToken(LISTED_ACCOUNT), secret),
       unlisted: await sessionCookie(githubToken(UNLISTED_ACCOUNT), secret),

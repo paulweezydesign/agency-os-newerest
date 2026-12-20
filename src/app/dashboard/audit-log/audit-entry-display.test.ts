@@ -22,9 +22,9 @@ const log = (overrides: Partial<AgentActionLog>): AgentActionLog => ({
 
 describe("audit entry display", () => {
   it("names known actions in plain words and passes others through", () => {
-    expect(describeAuditAction("clients.create")).toBe("Client created");
-    expect(describeAuditAction("projects.create")).toBe("Project created");
-    expect(describeAuditAction("github.openPr")).toBe("github.openPr");
+    expect(describeAuditAction(log({ toolName: "clients.create" }))).toBe("Client created");
+    expect(describeAuditAction(log({ toolName: "projects.create" }))).toBe("Project created");
+    expect(describeAuditAction(log({ toolName: "github.openPr" }))).toBe("github.openPr");
   });
 
   it("finds a name or title in the output", () => {
@@ -35,9 +35,36 @@ describe("audit entry display", () => {
   });
 
   it("names the spend, GitHub and client pipeline writes too", () => {
-    expect(describeAuditAction("projects.recordSpend")).toBe("Spend recorded");
-    expect(describeAuditAction("projects.bindGithubRepo")).toBe("GitHub repo bound");
-    expect(describeAuditAction("clientPipeline.run")).toBe("Client pipeline run");
+    expect(describeAuditAction(log({ toolName: "projects.recordSpend" }))).toBe("Spend recorded");
+    expect(describeAuditAction(log({ toolName: "projects.bindGithubRepo" }))).toBe("GitHub repo bound");
+    expect(describeAuditAction(log({ toolName: "clientPipeline.run" }))).toBe("Client pipeline run");
+  });
+
+  it("names the Stripe webhook's Deposit entries by what happened, with the amount credited", () => {
+    const deposit = (toolName: string, output: unknown) => log({ agentName: "stripe-webhook", toolName, output });
+    const credited = deposit("deposits.credit", { outcome: "credited", amount: 1250.5, depositTotal: 1550.5 });
+    const again = deposit("deposits.credit", { outcome: "already_credited", amount: 1250.5, depositTotal: 1550.5 });
+
+    expect([describeAuditAction(credited), describeAuditSubject(credited)]).toEqual(["Deposit credited", "$1,250.50"]);
+    expect([describeAuditAction(again), describeAuditSubject(again)]).toEqual(["Deposit already credited", "$1,250.50"]);
+    expect(describeAuditAction(deposit("deposits.markProcessing", { outcome: "payment_processing" }))).toBe(
+      "Deposit payment processing",
+    );
+    expect(describeAuditAction(deposit("deposits.markFailed", { outcome: "payment_failed" }))).toBe(
+      "Deposit payment failed",
+    );
+    // A session that does not match its request is filed under what its event asked for.
+    for (const toolName of ["deposits.credit", "deposits.markProcessing", "deposits.markFailed"]) {
+      const refused = deposit(toolName, { outcome: "mismatch" });
+      expect(describeAuditAction(refused)).toBe("Deposit refused: Checkout Session does not match its request");
+      expect(describeAuditSubject(refused)).toBeNull();
+    }
+  });
+
+  it("reads an outcome or an amount only on a Deposit entry", () => {
+    expect(describeAuditAction(log({ toolName: "tasks.update", output: { outcome: "mismatch" } }))).toBe("Task updated");
+    expect(describeAuditSubject(log({ toolName: "projects.recordSpend", output: { amount: 250 } }))).toBeNull();
+    expect(describeAuditSubject(log({ toolName: "deposits.credit", output: { amount: "250" } }))).toBeNull();
   });
 
   it("finds the Client in the entry, or in the output of an older Client creation entry", () => {

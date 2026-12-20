@@ -7,6 +7,7 @@ import { toAuthSession } from "@/lib/auth/to-auth-session";
 import { getClientService } from "@/lib/clients/get-client-service";
 import { getDesignReviewService } from "@/lib/design-reviews/get-design-review-service";
 import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
+import { createMongooseSentSowReader } from "@/lib/project-artifacts/sent-sows";
 import { handleGetPortalProject } from "@/lib/portal/portal-api";
 import { getProjectService } from "@/lib/projects/get-project-service";
 import { createMongooseDepositRequestRepository } from "@/lib/stripe/deposit-request-mongoose-repository";
@@ -33,6 +34,7 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
     clients: await getClientService(),
     projects: await getProjectService(),
     artifacts: await getArtifactService(),
+    sentSows: createMongooseSentSowReader(),
     projectId,
   });
 
@@ -68,7 +70,7 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
         </p>
       </div>
 
-      <dl className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-3">
+      <dl className="grid gap-4 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-2">
         <div>
           <dt className="text-xs uppercase tracking-wide text-slate-500">
             Timeline
@@ -83,10 +85,6 @@ const PortalProjectPage = async ({ params }: PortalProjectPageProps) => {
             Budget
           </dt>
           <dd className="mt-1 font-medium">{project.budget}</dd>
-        </div>
-        <div>
-          <dt className="text-xs uppercase tracking-wide text-slate-500">Spend</dt>
-          <dd className="mt-1 font-medium">{project.spend}</dd>
         </div>
       </dl>
 

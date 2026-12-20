@@ -1,3 +1,5 @@
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
 import { assertLocalContext } from "../workflow-demo/config.mjs";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -90,16 +92,16 @@ export function parseRouteTable(buildOutput) {
   return [...buildOutput.matchAll(/^[┌├└]\s+([○●ƒ])\s+(\/\S*)/gm)].map(([, symbol, route]) => ({ route, kind: KINDS[symbol] }));
 }
 
-/** A route that reads the session or the database must be rendered per request, never at build time. */
-export const mustBeDynamic = route => /^\/(api|dashboard|portal)(\/|$)/.test(route);
-
 /**
- * What is wrong with the route table, as sentences. Empty when it is sound.
+ * What is wrong with the route table, as sentences. Empty when it is sound. Every route is
+ * rendered per request: a page needs the nonce of its request, which the Content-Security-Policy
+ * of src/middleware.ts asks of every script, and a route that reads the session or the database
+ * must not show everyone the same answer.
  * @param {{ route: string, kind: string }[]} routes
  */
 export function routeTableProblems(routes) {
-  const problems = routes.filter(({ route, kind }) => mustBeDynamic(route) && kind !== "dynamic")
-    .map(({ route }) => `${route} is built once at build time, so it would show the same answer to everyone`);
+  const problems = routes.filter(({ kind }) => kind !== "dynamic")
+    .map(({ route }) => `${route} is built once at build time, not for each request`);
   for (const needed of ["/api/health", "/dashboard", "/signin"]) {
     if (!routes.some(({ route }) => route === needed)) problems.push(`${needed} is missing from the build`);
   }
@@ -120,22 +122,85 @@ export function unexpectedLogLines(log) {
     .filter(line => /error|exception|unhandled|warn/i.test(line) && !CONTINUATION.test(line) && !EXPECTED_ERRORS.some(expected => expected.test(line)));
 }
 
+/** The sign-in time src/auth.ts writes into a session token: now, in seconds. */
+const signedInNow = () => Math.floor(Date.now() / 1000);
+
 /**
  * The session token Auth.js stores after a GitHub sign-in (src/auth.ts, the jwt callback).
  * @param {string} accountId
  */
 export const githubToken = accountId => ({
   sub: `github:${accountId}`, name: "Production check", email: "prod-check@example.test",
-  id: `github:${accountId}`, role: "admin", tenantId: "tenant-default", authSource: "github",
+  id: `github:${accountId}`, role: "admin", tenantId: "tenant-default", authSource: "github", signedInAt: signedInNow(),
 });
 
 /** A session token shaped as local demo sign-in issues it, for a seed account. */
-export const demoToken = ({ id, email, role, tenantId }) => ({ sub: id, email, id, role, tenantId, authSource: "demo" });
+export const demoToken = ({ id, email, role, tenantId }) =>
+  ({ sub: id, email, id, role, tenantId, authSource: "demo", signedInAt: signedInNow() });
 
-/** Reads the development-only admin account out of src/lib/auth/seed-users.ts. */
-export function parseSeedAdmin(source) {
-  const match = source.match(/id:\s*"([^"]+)",\s*email:\s*"([^"]+)",\s*password:\s*"([^"]+)",\s*role:\s*"admin"/);
+/** Reads the local demo passwords, by seed user id, out of src/lib/demo/demo-credentials.ts. */
+export function parseSeedPasswords(source) {
+  const entries = source.match(/export const seedPasswords\b[^=]*=\s*\{([^}]*)\}/)?.[1] ?? "";
+  const passwords = Object.fromEntries([...entries.matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map(([, id, password]) => [id, password]));
+  if (!Object.keys(passwords).length) throw new Error("Could not read the seed passwords from src/lib/demo/demo-credentials.ts");
+  return passwords;
+}
+
+/**
+ * Reads the development-only admin account out of src/lib/auth/seed-users.ts,
+ * and its password out of src/lib/demo/demo-credentials.ts.
+ */
+export function parseSeedAdmin(source, credentialsSource) {
+  const match = source.match(/id:\s*"([^"]+)",\s*email:\s*"([^"]+)",\s*role:\s*"admin"/);
   const tenantId = source.match(/DEFAULT_TENANT_ID\s*=\s*"([^"]+)"/)?.[1];
   if (!match || !tenantId) throw new Error("Could not read the seed admin from src/lib/auth/seed-users.ts");
-  return { id: match[1], email: match[2], password: match[3], role: "admin", tenantId };
+  const password = parseSeedPasswords(credentialsSource)[match[1]];
+  if (!password) throw new Error("src/lib/demo/demo-credentials.ts has no password for the seed admin");
+  return { id: match[1], email: match[2], password, role: "admin", tenantId };
+}
+
+/**
+ * Every file under the given folders of `root`, as absolute paths.
+ * @param {string} root
+ * @param {string[]} folders
+ */
+export async function filesUnder(root, folders) {
+  const files = [];
+  for (const folder of folders) {
+    for (const entry of await readdir(path.join(root, folder), { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) files.push(path.join(entry.parentPath, entry.name));
+    }
+  }
+  return files;
+}
+
+/**
+ * The app's own files that the build's traces add to its server functions:
+ * each file a `.nft.json` in the build lists, outside node_modules. A
+ * deployment copies them next to the build output, whether the bundle uses them or not.
+ * @param {string} nextDir the build's .next folder
+ */
+export async function tracedAppFiles(nextDir) {
+  const traced = new Set();
+  for (const trace of (await filesUnder(nextDir, ["."])).filter(file => file.endsWith(".nft.json"))) {
+    for (const file of JSON.parse(await readFile(trace, "utf8")).files) {
+      const absolute = path.resolve(path.dirname(trace), file);
+      if (!absolute.split(path.sep).includes("node_modules") && (await stat(absolute)).isFile()) traced.add(absolute);
+    }
+  }
+  return [...traced];
+}
+
+/**
+ * The files, of those given, that contain any of the strings.
+ * @param {string[]} files
+ * @param {string[]} strings
+ */
+export async function filesContaining(files, strings) {
+  const found = [];
+  for (const file of files) {
+    const bytes = await readFile(file);
+    if (strings.some(text => bytes.includes(text))) found.push(file);
+  }
+  return found;
 }

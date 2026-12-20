@@ -44,7 +44,7 @@ needs no app and no database. The smoke test is the browser test of the
 
 ## Result
 
-From the last full run, December 15, 13:58 to 14:04 UTC, on the merge of
+From the full run of December 15, 13:58 to 14:04 UTC, on the merge of
 `main` into the branch, before it was committed as `293094f` and merged to
 `main` in pull request #48, Chromium 158.0.8127.88.
 
@@ -97,6 +97,32 @@ A request that did not go through now shows "The save did not go through.
 Check your connection and try again." in the form's usual error element,
 instead of the error page. The check does not reach that message: it needs a
 dropped connection.
+
+### December 19
+
+Whole runs made for ticket 03, which gave every page a Content-Security-Policy,
+opened all 63 states (252 page checks) with no console error, and the smoke
+test passed 43 checks of 43. The runs found one problem, which the code
+without that ticket's change showed too: at 320 px the Project Manager page
+was 342 px wide, because its chat header kept the agent's name and both its
+buttons, What I know and New chat, on one line (WCAG 1.4.10, Reflow). Commit
+`cbf36be` lets the header and its buttons wrap. The five Project Manager states
+were then checked again and showed no problem, in both themes, at 1280, 390
+and 320 px.
+
+A whole run at `09c5622`, the last code commit of the December 19 work
+(December 20, 00:18 to 00:23 UTC, Chromium 158.0.8127.88), then opened all 63
+states (252 page checks) and found no problem, and the smoke test passed 43
+checks of 43.
+
+### December 20
+
+A whole run at `a39e65e`, the last code commit of the December 19 and 20 work
+(18:30 to 18:35 UTC, Chromium 158.0.8127.88, a clean checkout), opened all 63
+states (252 page checks) and found no problem. Its self-test passed, and the
+smoke test passed 43 checks of 43. The code commits after `09c5622` add a
+`max` to the Request deposit form's amount field and change what happens when
+an audit entry cannot be written.
 
 ### Checked by hand
 
@@ -238,6 +264,12 @@ additions showed them:
   other visit created (`src/lib/portal/ensure-seed-client.ts`). This path
   exists only in local development.
 
+In the agent chat header (commit `cbf36be`, December 19):
+
+- The chat header and its What I know and New chat buttons wrap, so on a
+  narrow screen the buttons move under the agent's name and the Project
+  Manager page no longer scrolls sideways at 320 px.
+
 ## Exceptions
 
 None. No WCAG A or AA problem is left open in the states the check reaches.
@@ -255,6 +287,8 @@ None. No WCAG A or AA problem is left open in the states the check reaches.
   - a Deposit request (paid, processing, failed or expired) on the Project page
     and in the portal: it is stored only when a Deposit gate is approved with
     Stripe connected;
+  - a SOW under Delivery artifacts in the portal: the portal shows a SOW only
+    once its send was approved and Resend accepted the email;
   - a connected service and its Test connection button on the connections page;
   - an approval that succeeds or fails at Resend or Stripe;
   - a real agent reply, a reply while it streams, and AI draft suggestions:
@@ -268,11 +302,17 @@ None. No WCAG A or AA problem is left open in the states the check reaches.
     error pages were checked by hand (see "The error pages" above). The audit
     message uses the same error element as the form's other errors, which the
     check covers;
+  - the alert above the Task board's columns, shown when a move is refused or
+    is saved without its audit entry: it needs a failing database or a Task
+    that is no longer there;
   - "The save did not go through", which needs a request that is dropped;
   - the browser's own validation bubbles on required fields;
   - `DryRunWorkflowForm`, which no page renders.
 - **Development server only.** The check runs `next dev`, not a production
-  build.
+  build. The development server's Content-Security-Policy also allows eval
+  and inline styles, so a violation that only the production policy raises
+  does not show here
+  ([Response headers](private-beta-auth.md#response-headers)).
 
 ## Repeating the check
 
