@@ -309,6 +309,7 @@ describe("Task actions when the audit entry cannot be written", () => {
     mocks.tasks = tasks;
     const draft = await tasks.create({ tenantId: TENANT, projectId: project.id, title: "Draft",
       correlationId: "corr-task", actorName: "agent-operator" });
+    expect((await updateTaskStatusAction(project.id, draft.id, "in_progress"))?.error).toBeUndefined();
     vi.spyOn(actionLogs, "append").mockRejectedValue(new Error("log store down"));
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.mocked(revalidatePath).mockClear();
@@ -316,11 +317,12 @@ describe("Task actions when the audit entry cannot be written", () => {
     form.set("title", "Wireframe");
 
     const created = await createTaskAction(project.id, {}, form);
-    await updateTaskStatusAction(project.id, draft.id, "done");
+    const moved = await updateTaskStatusAction(project.id, draft.id, "done");
 
     expect(created).toEqual({
       error: "The change was saved, but the audit log could not be written. Tell an administrator before repeating it.",
     });
+    expect(moved).toEqual(created);
     expect(vi.mocked(revalidatePath).mock.calls).toEqual([
       [`/dashboard/projects/${project.id}`],
       [`/dashboard/projects/${project.id}`],
@@ -329,5 +331,18 @@ describe("Task actions when the audit entry cannot be written", () => {
       ["Draft", "done"],
       ["Wireframe", "todo"],
     ]);
+  });
+
+  it("says why a move was refused, such as a Task that is no longer there", async () => {
+    signIn(operator);
+    const clients = createClientService(createInMemoryClientRepository());
+    const projects = createProjectService(createInMemoryProjectRepository(), clients, createInMemoryBudgetAlertRepository());
+    const client = await clients.create({ tenantId: TENANT, name: "Acme" });
+    const project = await projects.create({ tenantId: TENANT, clientId: client.id, name: "Website",
+      budget: 10000, timelineStart: "2026-09-01", timelineEnd: "2026-12-01" });
+    mocks.tasks = createTaskService(createInMemoryTaskRepository(), projects, createInMemoryAgentActionLogRepository());
+
+    expect(await updateTaskStatusAction(project.id, "task-gone", "done")).toEqual({ error: "Not found" });
+    expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith(`/dashboard/projects/${project.id}`);
   });
 });

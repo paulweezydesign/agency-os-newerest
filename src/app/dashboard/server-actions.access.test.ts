@@ -134,7 +134,7 @@ describe.each(actions)("$name", (action) => {
     const result = await action.run();
 
     expectNothingDone();
-    // updateTaskStatusAction reports nothing to its caller either way.
+    // updateTaskStatusAction answers a refused caller with nothing.
     if (action.name === "updateTaskStatusAction") expect(result).toBeUndefined();
     else expect(result).toEqual({ error: refusal });
   });

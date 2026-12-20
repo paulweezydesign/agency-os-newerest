@@ -104,7 +104,7 @@ export const updateTaskStatusAction = async (
   projectId: string,
   taskId: string,
   status: "todo" | "in_progress" | "done",
-): Promise<void> => {
+): Promise<TaskActionState | undefined> => {
   const session = toAuthSession(await auth());
   if (getApiSessionAccessError(session)) return;
   const service = await getTaskService();
@@ -112,7 +112,7 @@ export const updateTaskStatusAction = async (
     "x-correlation-id": randomUUID(),
   });
 
-  await handleUpdateTask({
+  const result = await handleUpdateTask({
     session,
     service,
     taskId,
@@ -121,6 +121,9 @@ export const updateTaskStatusAction = async (
   });
 
   revalidatePath(`/dashboard/projects/${projectId}`);
+  // A refused move leaves the Task where it was. A move saved without its audit
+  // entry (503) shows on the board beside the message.
+  if (result.status !== 200) return refusedState(result.body, "Unable to move task");
 };
 
 export const recordProjectSpendAction = async (
