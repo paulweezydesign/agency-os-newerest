@@ -128,7 +128,7 @@ The tool restores only into an empty database. So getting data back means: resto
    ```
 
    It must end with `Restored and verified: … collections, … documents, … indexes besides _id.` Anything else means it failed, and the target may hold part of the data. Drop that database and start again with a new name.
-6. Give the app's database user `readWrite` on the new database ([The app's database user](#the-apps-database-user)). Change the database name in `MONGODB_URI` in Vercel's environment settings and redeploy: a changed variable applies only to new deployments.
+6. Give the app's database user `readWrite` on the new database ([The app's database user](#the-app’s-database-user)). Change the database name in `MONGODB_URI` in Vercel's environment settings and redeploy: a changed variable applies only to new deployments.
 7. Run the [health check](runbooks.md#health-check), sign in, and open Clients and Projects you know.
 8. Everything written after the backup was taken is missing. Compare with the outside services as in [After an incident](runbooks.md#after-an-incident): Deposits against Stripe, gates with an unknown outcome, tracker items.
 9. Resume the project. Keep the old database until you are sure. Then delete it and remove the app user's access to it.
@@ -269,7 +269,7 @@ What part 1 does not cover:
 
 - the hosted cluster's own settings: Atlas's role names and how it applies a role you choose, a role on every cluster in the project, network access rules, TLS and `mongodb+srv://` connection strings;
 - the Next.js server and its pages: the suite calls the app's code and the health route handler in a test process;
-- a narrower custom role ([above](#the-role-readwrite-on-the-apps-own-database)).
+- a narrower custom role ([above](#the-role-readwrite-on-the-app’s-own-database)).
 
 Run it again after a change to how the app uses the database.
 
