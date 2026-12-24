@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { advanceRun, bestAttempt, RUN_STEPS, runStatusLabel } from "@/lib/research";
+import { advanceRun, bestAttempt, filterResearchRuns, RUN_STEPS, runStatusLabel } from "@/lib/research";
 import { runs } from "@/data/sample-data";
 
 describe("research runs", () => {
@@ -19,5 +19,16 @@ describe("research runs", () => {
 
   it("finds the best scoring attempt", () => {
     expect(bestAttempt(runs[2]).score).toBe(0.94);
+  });
+
+  it("pins waiting runs and keeps failed runs out of the Stopped filter", () => {
+    const waiting = { ...runs[1], id: "waiting-later", status: "waiting" as const };
+    const failed = { ...runs[3], id: "failed-run", status: "failed" as const };
+    const all = filterResearchRuns([runs[1], waiting, runs[2], runs[3], failed], "All");
+
+    expect(all.map((run) => run.id)).toEqual([waiting.id, runs[1].id, runs[2].id, runs[3].id, failed.id]);
+    expect(filterResearchRuns(all, "Active").map((run) => run.id)).toEqual([waiting.id, runs[1].id]);
+    expect(filterResearchRuns(all, "Passed").map((run) => run.id)).toEqual([runs[2].id]);
+    expect(filterResearchRuns(all, "Stopped").map((run) => run.id)).toEqual([runs[3].id]);
   });
 });
