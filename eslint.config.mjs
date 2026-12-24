@@ -9,7 +9,7 @@ const compat = new FlatCompat({
 /** @type {import("eslint").Linter.Config[]} */
 const eslintConfig = [
   {
-    ignores: [".next/**", "node_modules/**", "src/app/.well-known/workflow/**", ".swc/**"],
+    ignores: [".next/**", "node_modules/**", "src/app/.well-known/workflow/**", ".swc/**", "apps/**"],
   },
   ...compat.extends("next/core-web-vitals"),
 ];
