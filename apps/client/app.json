@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "RAG Starter",
+    "slug": "rag-starter",
+    "version": "0.1.0",
+    "scheme": "ragstarter",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.paulweezydesign.ragstarter"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar"
+    ]
+  }
+}
