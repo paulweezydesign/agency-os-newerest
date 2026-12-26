@@ -21,6 +21,12 @@ export const downloadDocument = async ({ content, fileName, mimeType, fileUri }:
     return;
   }
 
+  // Extracted text is not a replacement for the bytes of a binary original.
+  if (!fileUri?.startsWith("file://") && !mimeType.startsWith("text/")) {
+    fileName = `${fileName}.txt`;
+    mimeType = "text/plain";
+  }
+
   // An original that is already a local file is shared as-is.
   const shareable = fileUri?.startsWith("file://") ? fileUri : await writeCacheFile(fileName, content);
   if (await Sharing.isAvailableAsync()) {
