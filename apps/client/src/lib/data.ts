@@ -237,7 +237,13 @@ export const rollback = async (kind: VersionedKind, id: string, versionId: strin
   const index = records.findIndex((r) => r.id === id);
   if (index < 0) throw new Error("Record not found");
   await wait();
-  records[index] = { ...records[index], ...rollbackVersion(records[index], versionId) };
+  const restored = rollbackVersion(records[index], versionId);
+  if (kind === "dataset") {
+    Object.assign(restored, { items: JSON.parse(restored.versions[0].content) });
+  } else if (kind === "workflow") {
+    Object.assign(restored, JSON.parse(restored.versions[0].content));
+  }
+  records[index] = restored;
 };
 
 // Library

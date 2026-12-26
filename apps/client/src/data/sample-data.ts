@@ -359,6 +359,14 @@ export const workflows: WorkflowConfig[] = [
   },
 ];
 
+// Structured records keep restorable snapshots in their version contents.
+workflows.forEach((workflow) => {
+  workflow.versions = workflow.versions.map((entry) => ({
+    ...entry,
+    content: JSON.stringify({ ...workflow, passMark: entry.number === 1 ? 0.85 : workflow.passMark, versions: undefined }, null, 2),
+  }));
+});
+
 export const datasets: Dataset[] = [
   {
     id: "ds-1",
@@ -397,6 +405,13 @@ export const datasets: Dataset[] = [
     versions: history("Answers thumbed down in chat.", "First version"),
   },
 ];
+
+datasets.forEach((dataset) => {
+  dataset.versions = dataset.versions.map((entry) => ({
+    ...entry,
+    content: JSON.stringify(dataset.id === "ds-1" && entry.number === 1 ? dataset.items.slice(0, 2) : dataset.items),
+  }));
+});
 
 export const experiments: Experiment[] = [
   {
