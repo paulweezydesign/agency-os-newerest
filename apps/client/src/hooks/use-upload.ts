@@ -28,7 +28,7 @@ export const useUpload = (onComplete?: () => void) => {
       if (!supported.length) return;
       supported.forEach((entry) => update(entry.id, "uploading"));
       try {
-        await uploadDocuments(supported.map((entry) => ({ name: entry.file.name, type: fileTypeOf(entry.file.name) })));
+        await uploadDocuments(supported.map((entry) => ({ name: entry.file.name, type: fileTypeOf(entry.file.name), uri: entry.file.uri, mimeType: entry.file.mimeType })));
         supported.forEach((entry) => update(entry.id, "ingesting"));
         onComplete?.();
         supported.forEach((entry) => update(entry.id, "done"));

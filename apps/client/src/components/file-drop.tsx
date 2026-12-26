@@ -6,12 +6,15 @@ import type { PickedFile } from "@/utils/file-type";
 
 type FileDropProps = {
   onFiles: (files: PickedFile[]) => void;
+  multiple?: boolean;
+  label?: string;
+  disabled?: boolean;
 };
 
 /** Android: opens the system document picker. */
-export const FileDrop = ({ onFiles }: FileDropProps) => {
+export const FileDrop = ({ onFiles, multiple = true, label = "Choose files", disabled = false }: FileDropProps) => {
   const pick = async () => {
-    const result = await getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
+    const result = await getDocumentAsync({ multiple, copyToCacheDirectory: true });
     if (result.canceled) return;
     onFiles(
       result.assets.map(({ uri, name, mimeType, size }) => ({ uri, name, mimeType, size })),
@@ -19,8 +22,8 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
   };
 
   return (
-    <Pressable onPress={pick} style={styles.button} accessibilityRole="button">
-      <Text style={styles.text}>Choose files</Text>
+    <Pressable onPress={pick} style={[styles.button, disabled && styles.disabled]} accessibilityRole="button" disabled={disabled}>
+      <Text style={styles.text}>{label}</Text>
     </Pressable>
   );
 };
@@ -28,4 +31,5 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
 const styles = StyleSheet.create({
   button: { padding: 16, borderRadius: 8, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border, alignItems: "center" },
   text: { color: colors.text },
+  disabled: { opacity: 0.5 },
 });

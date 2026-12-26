@@ -242,23 +242,31 @@ export const rollback = async (kind: VersionedKind, id: string, versionId: strin
 
 // Library
 
+const advanceIngestion = (doc: LibraryDocument) => {
+  if (doc.ingestionStep < 5 && !doc.ingestionFailed) {
+    doc.ingestionStep += 1;
+    if (doc.ingestionStep === 5 && !doc.summary) doc.summary = `Summary generated for ${doc.title}.`;
+  }
+};
+
 export const listDocuments = async (): Promise<LibraryDocument[]> => {
-  db.documents.forEach((doc) => {
-    if (doc.ingestionStep < 5 && !doc.ingestionFailed) {
-      doc.ingestionStep += 1;
-      if (doc.ingestionStep === 5 && !doc.summary) doc.summary = "Scanned brief for the Northline rebrand, extracted with OCR.";
-    }
-  });
+  db.documents.forEach(advanceIngestion);
   await wait();
   return clone(db.documents);
 };
 
 export const getDocument = async (docId: string): Promise<LibraryDocument | null> => {
+  const doc = db.documents.find((d) => d.id === docId);
+  if (doc) advanceIngestion(doc);
   await wait();
-  return clone(db.documents.find((d) => d.id === docId) ?? null);
+  return clone(doc ?? null);
 };
 
-export const uploadDocuments = async (files: { name: string; type: string }[]): Promise<void> => {
+type DocumentFile = { name: string; type: string; uri?: string; mimeType?: string };
+
+const versionFile = (file: DocumentFile) => ({ fileName: file.name, fileUri: file.uri, mimeType: file.mimeType });
+
+export const uploadDocuments = async (files: DocumentFile[]): Promise<void> => {
   await wait();
   files.forEach((file) => {
     db.documents.unshift({
@@ -275,10 +283,26 @@ export const uploadDocuments = async (files: { name: string; type: string }[]): 
       updatedAt: new Date().toISOString().slice(0, 10),
       ingestionStep: 1,
       ingestionFailed: file.type === "unknown",
-      versions: appendVersion([], "", "First version"),
+      versions: appendVersion([], "", "First version", "pwdesignhtx", undefined, versionFile(file)),
       snippet: "",
     });
   });
+};
+
+/** Adds an uploaded file as a new head version, retaining every earlier version. */
+export const uploadDocumentVersion = async (docId: string, file: DocumentFile): Promise<LibraryDocument> => {
+  const doc = db.documents.find((d) => d.id === docId);
+  if (!doc) throw new Error("Document not found");
+  if (file.type === "unknown") throw new Error("Choose a PDF, DOCX, Markdown, HTML, text or image file.");
+  await wait();
+  doc.type = file.type;
+  doc.updatedAt = new Date().toISOString().slice(0, 10);
+  doc.versions = appendVersion(doc.versions, "", "Uploaded new version", "pwdesignhtx", undefined, versionFile(file));
+  doc.summary = "";
+  doc.suggestedTags = [];
+  doc.ingestionStep = 1;
+  doc.ingestionFailed = false;
+  return clone(doc);
 };
 
 export const saveDocument = async (
@@ -289,9 +313,37 @@ export const saveDocument = async (
   const doc = db.documents.find((d) => d.id === docId);
   if (!doc) throw new Error("Document not found");
   await wait();
+  const latest = doc.versions[0];
   Object.assign(doc, fields);
   doc.updatedAt = new Date().toISOString().slice(0, 10);
-  doc.versions = appendVersion(doc.versions, doc.summary, changeNote);
+  doc.versions = appendVersion(
+    doc.versions,
+    latest?.content ?? doc.summary,
+    changeNote,
+    "pwdesignhtx",
+    undefined,
+    { fileName: latest?.fileName, fileUri: latest?.fileUri, mimeType: latest?.mimeType },
+  );
+};
+
+export type DocumentDownload = { content: string; fileName: string; mimeType: string; fileUri?: string };
+
+/** The agent server will replace this lookup with a short-lived signed URL. */
+export const getDocumentDownload = async (docId: string): Promise<DocumentDownload> => {
+  const doc = db.documents.find((d) => d.id === docId);
+  if (!doc) throw new Error("Document not found");
+  await wait();
+  const latest = doc.versions[0];
+  const extensions: Record<string, string> = { pdf: "pdf", docx: "docx", markdown: "md", html: "html", text: "txt", image: "png" };
+  const mimeTypes: Record<string, string> = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", markdown: "text/markdown", html: "text/html", text: "text/plain", image: "image/png" };
+  const extension = extensions[doc.type] ?? "txt";
+  const fileName = latest?.fileName ?? (doc.title.toLowerCase().endsWith(`.${extension}`) ? doc.title : `${doc.title}.${extension}`);
+  return {
+    content: latest?.content || doc.summary || doc.title,
+    fileName,
+    mimeType: latest?.mimeType ?? mimeTypes[doc.type] ?? "text/plain",
+    fileUri: latest?.fileUri,
+  };
 };
 
 export const setDocumentStatus = async (docId: string, status: "Active" | "Archived"): Promise<void> => {

@@ -12,6 +12,7 @@ export const appendVersion = (
   changeNote: string,
   author = "pwdesignhtx",
   effectiveDate = new Date().toISOString().slice(0, 10),
+  file: Pick<DocVersion, "fileName" | "fileUri" | "mimeType"> = {},
 ): DocVersion[] => [
   {
     id: `v-${nextVersionNumber(versions)}-${effectiveDate}`,
@@ -21,6 +22,7 @@ export const appendVersion = (
     changeNote: changeNote || "Updated",
     diffSummary: changeNote || "Updated",
     content,
+    ...file,
   },
   ...versions,
 ];

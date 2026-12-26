@@ -73,6 +73,9 @@ export type DocVersion = {
   changeNote: string;
   diffSummary: string;
   content: string;
+  fileName?: string;
+  fileUri?: string;
+  mimeType?: string;
 };
 
 export type LibraryDocument = {

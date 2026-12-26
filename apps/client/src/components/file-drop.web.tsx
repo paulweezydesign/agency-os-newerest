@@ -6,6 +6,9 @@ import type { PickedFile } from "@/utils/file-type";
 
 type FileDropProps = {
   onFiles: (files: PickedFile[]) => void;
+  multiple?: boolean;
+  label?: string;
+  disabled?: boolean;
 };
 
 const toPickedFiles = (list: FileList | null): PickedFile[] =>
@@ -18,12 +21,13 @@ const toPickedFiles = (list: FileList | null): PickedFile[] =>
   }));
 
 /** Web: drag and drop, or click to open the file dialog. */
-export const FileDrop = ({ onFiles }: FileDropProps) => {
+export const FileDrop = ({ onFiles, multiple = true, label, disabled = false }: FileDropProps) => {
   const [dragging, setDragging] = useState(false);
 
   const handleDrop = (event: DragEvent<HTMLLabelElement>) => {
     event.preventDefault();
     setDragging(false);
+    if (disabled) return;
     onFiles(toPickedFiles(event.dataTransfer.files));
   };
 
@@ -31,6 +35,7 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
     <label
       onDragOver={(event) => {
         event.preventDefault();
+        if (disabled) return;
         setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
@@ -46,12 +51,13 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
         background: dragging ? colors.accentSoft : "transparent",
       }}
     >
-      Drop files here or click to choose
+      {label ?? `Drop ${multiple ? "files" : "a file"} here or click to choose`}
       <input
         type="file"
-        multiple
+        multiple={multiple}
+        disabled={disabled}
         hidden
-        onChange={(event) => onFiles(toPickedFiles(event.target.files))}
+        onChange={(event) => { if (!disabled) onFiles(toPickedFiles(event.target.files)); }}
       />
     </label>
   );
