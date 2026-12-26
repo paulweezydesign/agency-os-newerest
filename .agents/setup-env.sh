@@ -21,14 +21,14 @@ grep -qxF "$NEXT_TELEMETRY_EXPORT" "$HOME/.bashrc" || echo "$NEXT_TELEMETRY_EXPO
 # Install MongoDB 8.0 (mongodb-org-server) if mongod is missing.
 if ! command -v mongod >/dev/null 2>&1; then
   CODENAME="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-noble}" || echo "noble")"
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get update
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl gnupg
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl gnupg
   curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc \
     | $SUDO gpg --batch --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
   echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu ${CODENAME}/mongodb-org/8.0 multiverse" \
     | $SUDO tee /etc/apt/sources.list.d/mongodb-org-8.0.list >/dev/null
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get update
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y mongodb-org-server
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y mongodb-org-server
 fi
 
 # Configure MongoDB as single-member replica set rs0 and ensure it is running.
