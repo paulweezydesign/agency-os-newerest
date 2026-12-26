@@ -38,7 +38,7 @@ export const downloadDocument = async ({ content, fileName, mimeType, fileUri }:
 
 /** The extracted text is written out as the document's file when no original is at hand. */
 const writeCacheFile = async (fileName: string, content: string): Promise<string> => {
-  const file = new File(Paths.cache, fileName);
+  const file = new File(Paths.cache, fileName.replace(/[\\/]/g, "_"));
   await file.write(content);
   return file.uri;
 };
