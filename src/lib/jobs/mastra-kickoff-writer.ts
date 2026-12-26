@@ -3,6 +3,13 @@ import type { MastraModelConfig } from "@mastra/core/llm";
 import { z } from "zod";
 import { SEED_TEAMMATE_ROLES } from "@/lib/agents/seed-roster";
 import { getModel } from "@/lib/llm/model";
+import {
+  MAX_BRIEF_ITEM_LENGTH,
+  MAX_BRIEF_ITEMS_PER_SECTION,
+  renderStructuredBrief,
+  structuredBriefSchema,
+  type StructuredBrief,
+} from "@/lib/project-artifacts/schemas";
 import { withoutMastraLogger } from "@/mastra/agents/without-mastra-logger";
 import type { KickoffDocument, KickoffWriter } from "./kickoff-writer";
 import { MAX_PLANNED_TASKS } from "./schemas";
@@ -12,6 +19,23 @@ import { MAX_PLANNED_TASKS } from "./schemas";
 const documentShape = z.strictObject({
   title: z.string().describe("A short title. At most 160 characters."),
   body: z.string().describe("Plain-text body with short headed sections. At most 12000 characters."),
+});
+
+const briefItemsShape = z.array(
+  z.string().describe("One specific, concise item. At most 600 characters."),
+);
+
+const briefSectionShape = (description: string) =>
+  briefItemsShape.describe(description + " Use at most 25 items.");
+
+const briefShape = z.strictObject({
+  title: z.string().describe("A short title. At most 160 characters."),
+  objectives: briefSectionShape("The outcomes this project should achieve."),
+  deliverables: briefSectionShape("The concrete work or artifacts to deliver."),
+  constraints: briefSectionShape("Known scope, budget, timing, technical, or business limits."),
+  assumptions: briefSectionShape("Assumptions that need to hold true; do not invent facts."),
+  risks: briefSectionShape("Uncertainties or problems that could affect delivery."),
+  unansweredQuestions: briefSectionShape("Questions for missing or conflicting information."),
 });
 
 const taskPlanShape = z.strictObject({
@@ -44,7 +68,7 @@ const techLead = (model: MastraModelConfig) =>
       name: "Tech Lead",
       model,
       tools: {},
-      instructions: `You are the agency's Tech Lead. From the operator's short job description, write the internal project brief: goal, audience, scope, what's out of scope, technical approach, risks and open questions. ${SHARED_RULES}`,
+      instructions: `You are the agency's Tech Lead. From the operator's client request, notes, or uploaded brief, write the internal project brief as objectives, deliverables, constraints, assumptions, risks, and unanswered questions. Put unknown or conflicting information in unansweredQuestions instead of inventing it. ${SHARED_RULES}`,
     }),
   );
 
@@ -78,6 +102,43 @@ const generateDocument = async (agent: Agent, prompt: string): Promise<KickoffDo
   return { title: result.object.title.slice(0, 160), body: result.object.body.slice(0, 12000) };
 };
 
+const normalizeBriefItems = (items: string[]) =>
+  items
+    .map((item) => item.trim().slice(0, MAX_BRIEF_ITEM_LENGTH))
+    .filter((item) => item.length > 0)
+    .slice(0, MAX_BRIEF_ITEMS_PER_SECTION);
+
+export const normalizeStructuredBrief = (brief: StructuredBrief): StructuredBrief =>
+  structuredBriefSchema.parse({
+    objectives: normalizeBriefItems(brief.objectives),
+    deliverables: normalizeBriefItems(brief.deliverables),
+    constraints: normalizeBriefItems(brief.constraints),
+    assumptions: normalizeBriefItems(brief.assumptions),
+    risks: normalizeBriefItems(brief.risks),
+    unansweredQuestions: normalizeBriefItems(brief.unansweredQuestions),
+  });
+
+export const normalizeBriefTitle = (title: string): string =>
+  title.trim().slice(0, 160) || "Project brief";
+
+const generateBrief = async (agent: Agent, prompt: string): Promise<KickoffDocument> => {
+  const result = await agent.generate(prompt, {
+    maxSteps: 1,
+    toolChoice: "none",
+    modelSettings: { maxOutputTokens: 4000 },
+    structuredOutput: { schema: briefShape, errorStrategy: "strict" },
+  });
+  if (result.error || result.tripwire || result.finishReason !== "stop") {
+    throw new Error(agent.name + " did not finish the structured brief");
+  }
+  const structuredBrief = normalizeStructuredBrief(result.object);
+  return {
+    title: normalizeBriefTitle(result.object.title),
+    body: renderStructuredBrief(structuredBrief),
+    structuredBrief,
+  };
+};
+
 /** The kickoff's model calls, on the models getModel picks for each agent. */
 export const createMastraKickoffWriter = (models?: {
   techLead?: MastraModelConfig;
@@ -88,7 +149,7 @@ export const createMastraKickoffWriter = (models?: {
 
   return {
     writeBrief: ({ projectName, description, clientNotes }) =>
-      generateDocument(
+      generateBrief(
         techLead(techLeadModel()),
         `Write the project brief for the Project "${projectName}".\n\n${tag("job", description)}${notesSection(clientNotes)}`,
       ),

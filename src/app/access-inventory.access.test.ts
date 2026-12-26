@@ -97,6 +97,8 @@ const ACTION_FILES: Record<string, { actions: Record<string, Access>; test: stri
       requestDepositAction: "operator",
       bindGithubRepoAction: "operator",
       createArtifactAction: "operator",
+      generateStructuredBriefAction: "operator",
+      updateStructuredBriefAction: "operator",
       sendSowAction: "operator",
     },
     test: ACTIONS_TEST,

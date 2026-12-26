@@ -2,20 +2,30 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { ZodError } from "zod";
 import { auth } from "@/auth";
 import { getApiSessionAccessError } from "@/lib/auth/api-session-access";
+import { resolveOperatorApiAccess } from "@/lib/auth/operator-api-access";
 import { toAuthSession } from "@/lib/auth/to-auth-session";
 import {
   handleCreateArtifact,
   handleSendSow,
+  handleUpdateBrief,
 } from "@/lib/project-artifacts/artifacts-api";
-import { fieldErrorSummary, refusedState, type FieldErrors } from "@/lib/forms/field-errors";
+import {
+  fieldErrorSummary,
+  invalidRequestBody,
+  refusedState,
+  type FieldErrors,
+} from "@/lib/forms/field-errors";
+import { getBriefIntakeService } from "@/lib/project-artifacts/get-brief-intake-service";
 import { getArtifactService } from "@/lib/project-artifacts/get-artifact-service";
-import type { ArtifactKind } from "@/lib/project-artifacts/schemas";
+import { briefLines, type ArtifactKind } from "@/lib/project-artifacts/schemas";
 import {
   handleBindGithubRepo,
   handleRecordProjectSpend,
 } from "@/lib/projects/projects-api";
+import { ProjectNotFoundError } from "@/lib/projects/project-service";
 import { getProjectService } from "@/lib/projects/get-project-service";
 import {
   handleCreateTask,
@@ -60,6 +70,10 @@ export type ArtifactActionState = {
   error?: string;
   /** What is wrong with each refused field, shown next to it. */
   fieldErrors?: FieldErrors;
+};
+
+export type StructuredBriefActionState = ArtifactActionState & {
+  success?: string;
 };
 
 export type SowSendActionState = {
@@ -271,6 +285,79 @@ export const createArtifactAction = async (
   }
 
   return refusedState(result.body, "Unable to create artifact");
+};
+
+export const generateStructuredBriefAction = async (
+  projectId: string,
+  _prev: StructuredBriefActionState,
+  formData: FormData,
+): Promise<StructuredBriefActionState> => {
+  const session = toAuthSession(await auth());
+  const access = resolveOperatorApiAccess(session);
+  if (access.status === "unauthenticated") return { error: "Unauthorized" };
+  if (access.status === "forbidden") return { error: "Forbidden" };
+
+  try {
+    const service = await getBriefIntakeService();
+    await service.generate({
+      tenantId: access.context.tenantId,
+      projectId,
+      source: String(formData.get("source") ?? ""),
+      correlationId: randomUUID(),
+      actorName: access.context.role,
+    });
+    revalidatePath("/dashboard/projects/" + projectId);
+    return { success: "Structured brief generated. Review and edit it below." };
+  } catch (error) {
+    if (error instanceof ZodError && error.issues.some(issue => issue.path[0] === "source")) {
+      return refusedState(invalidRequestBody(error), "Unable to generate structured brief");
+    }
+    if (error instanceof ProjectNotFoundError) return { error: "Project not found" };
+    console.error(
+      "[project-artifacts] structured brief generation failed: " +
+        (error instanceof Error ? error.name : "unknown error"),
+    );
+    return {
+      error: "The brief could not be generated. Your source text is still here. Try again.",
+    };
+  }
+};
+
+export const updateStructuredBriefAction = async (
+  projectId: string,
+  artifactId: string,
+  _prev: StructuredBriefActionState,
+  formData: FormData,
+): Promise<StructuredBriefActionState> => {
+  const session = toAuthSession(await auth());
+  const accessError = getApiSessionAccessError(session);
+  if (accessError) return { error: accessError.body.error };
+  const service = await getArtifactService();
+  const result = await handleUpdateBrief({
+    session,
+    service,
+    projectId,
+    body: {
+      artifactId,
+      title: String(formData.get("title") ?? ""),
+      structuredBrief: {
+        objectives: briefLines(formData.get("objectives")),
+        deliverables: briefLines(formData.get("deliverables")),
+        constraints: briefLines(formData.get("constraints")),
+        assumptions: briefLines(formData.get("assumptions")),
+        risks: briefLines(formData.get("risks")),
+        unansweredQuestions: briefLines(formData.get("unansweredQuestions")),
+      },
+    },
+    headers: new Headers({ "x-correlation-id": randomUUID() }),
+  });
+
+  if (result.status === 200) {
+    revalidatePath("/dashboard/projects/" + projectId);
+    return { success: "Brief saved." };
+  }
+
+  return refusedState(result.body, "Unable to save structured brief");
 };
 
 export const sendSowAction = async (

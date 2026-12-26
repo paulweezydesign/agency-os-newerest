@@ -146,6 +146,33 @@ describe("kickoff service", () => {
     );
   });
 
+  it("persists the writer's structured brief sections", async () => {
+    const structuredBrief = {
+      objectives: ["Online booking"],
+      deliverables: ["Five-page site"],
+      constraints: ["Existing domain"],
+      assumptions: ["Copy supplied"],
+      risks: ["Calendar access"],
+      unansweredQuestions: ["Launch date?"],
+    };
+    const ctx = await setup({
+      writer: {
+        writeBrief: vi.fn(async () => ({
+          title: "Clinic website brief",
+          body: "Non-canonical body",
+          structuredBrief,
+        })),
+      },
+    });
+    const { job } = await startJob(ctx);
+    await ctx.service.draftBrief(TENANT, job.id);
+
+    const [brief] = await ctx.artifacts.listByProject(TENANT, ctx.project.id);
+    expect(brief).toMatchObject({ kind: "brief", structuredBrief });
+    expect(brief?.body).toContain("Objectives\n- Online booking");
+    expect(brief?.body).toContain("Unanswered questions\n- Launch date?");
+  });
+
   it("records a brief and SOW whose audit entries cannot be written, and goes on", async () => {
     const ctx = await setup();
     const append = ctx.actionLogs.append.bind(ctx.actionLogs);

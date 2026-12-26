@@ -10,9 +10,12 @@ import {
 import type { ArtifactRepository } from "./artifact-repository";
 import {
   createArtifactInputSchema,
+  renderStructuredBrief,
   sendSowInputSchema,
+  updateStructuredBriefInputSchema,
   type ArtifactKind,
   type ProjectArtifact,
+  type StructuredBrief,
 } from "./schemas";
 import { requestSowSendGate } from "./send-sow";
 
@@ -36,6 +39,16 @@ export type ArtifactService = {
     projectId: string;
     title: string;
     body: string;
+    structuredBrief?: StructuredBrief;
+    correlationId: string;
+    actorName: string;
+  }) => Promise<ProjectArtifact>;
+  updateProjectBrief: (input: {
+    tenantId: string;
+    projectId: string;
+    artifactId: string;
+    title: string;
+    structuredBrief: StructuredBrief;
     correlationId: string;
     actorName: string;
   }) => Promise<ProjectArtifact>;
@@ -81,12 +94,14 @@ const createArtifactOfKind =
     projectId: string;
     title: string;
     body: string;
+    structuredBrief?: StructuredBrief;
     correlationId: string;
     actorName: string;
   }) => {
     const parsed = createArtifactInputSchema.parse({
       title: input.title,
       body: input.body,
+      structuredBrief: input.structuredBrief,
     });
     const project = await projects.get(input.tenantId, input.projectId);
 
@@ -100,7 +115,12 @@ const createArtifactOfKind =
         projectId: input.projectId,
         kind,
         title: parsed.title,
-        body: parsed.body,
+        body: kind === "brief" && parsed.structuredBrief
+          ? renderStructuredBrief(parsed.structuredBrief)
+          : parsed.body,
+        ...(kind === "brief" && parsed.structuredBrief
+          ? { structuredBrief: parsed.structuredBrief }
+          : {}),
       });
 
       // The artifact is stored, so a lost entry must not answer an error: a
@@ -158,6 +178,79 @@ export const createArtifactService = (
     "brief",
     "createProjectBrief",
   ),
+  updateProjectBrief: async (input) => {
+    const parsed = updateStructuredBriefInputSchema.parse({
+      artifactId: input.artifactId,
+      title: input.title,
+      structuredBrief: input.structuredBrief,
+    });
+    const project = await projects.get(input.tenantId, input.projectId);
+    if (!project) throw new ProjectNotFoundError();
+
+    const existing = await repository.getByTenantAndId(
+      input.tenantId,
+      parsed.artifactId,
+    );
+    if (!existing || existing.projectId !== input.projectId) {
+      throw new ArtifactNotFoundError();
+    }
+    if (existing.kind !== "brief") {
+      throw new ArtifactKindError("Only project briefs can be edited");
+    }
+
+    try {
+      const artifact = await repository.updateBriefByTenantAndId({
+        tenantId: input.tenantId,
+        projectId: input.projectId,
+        artifactId: parsed.artifactId,
+        title: parsed.title,
+        body: renderStructuredBrief(parsed.structuredBrief),
+        structuredBrief: parsed.structuredBrief,
+      });
+      if (!artifact) throw new ArtifactNotFoundError();
+
+      await actionLogs.append({
+        tenantId: input.tenantId,
+        agentName: input.actorName,
+        toolName: "updateProjectBrief",
+        input: {
+          projectId: input.projectId,
+          artifactId: artifact.id,
+          title: parsed.title,
+          kind: "brief",
+        },
+        output: { artifact },
+        status: "success",
+        correlationId: input.correlationId,
+        projectId: input.projectId,
+      }).catch((error: unknown) => {
+        console.error(
+          "[project-artifacts] artifact " + artifact.id + " is stored, but the updateProjectBrief entry failed: " +
+            (error instanceof Error ? error.name : "unknown error"),
+        );
+      });
+
+      return artifact;
+    } catch (error) {
+      await actionLogs.append({
+        tenantId: input.tenantId,
+        agentName: input.actorName,
+        toolName: "updateProjectBrief",
+        input: {
+          projectId: input.projectId,
+          artifactId: parsed.artifactId,
+          kind: "brief",
+        },
+        output: {
+          error: error instanceof Error ? error.message : "Unknown error",
+        },
+        status: "error",
+        correlationId: input.correlationId,
+        projectId: input.projectId,
+      });
+      throw error;
+    }
+  },
   generateSOW: createArtifactOfKind(
     repository,
     projects,
