@@ -190,13 +190,13 @@ A Server Action is a public POST endpoint. Anyone who has its ID can call it wit
 | `clients/[clientId]/actions.ts` | `createProjectAction` | Operator | `actions.ts:25` | `src/lib/projects/projects-api.ts:78` | `projects-api.ts:86` |
 | `policy-gates/actions.ts` | `requestClientEmailGateAction` | Operator | `actions.ts:35` | `src/lib/policy-gates/policy-gates-api.ts:108` | `policy-gates-api.ts:117` |
 | `policy-gates/actions.ts` | `decidePolicyGateAction` | Operator | `actions.ts:75` | `policy-gates-api.ts:152` | `policy-gates-api.ts:165`, `:169`, `:176` |
-| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:74` | `src/lib/tasks/tasks-api.ts:71` | `tasks-api.ts:79` |
-| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:109` | `tasks-api.ts:133` | `tasks-api.ts:141` |
-| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:135` | `src/lib/projects/projects-api.ts:158` | `projects-api.ts:166` |
-| `projects/[projectId]/actions.ts` | `requestDepositAction` | Operator | `actions.ts:169` | `src/lib/stripe/deposits-api.ts:42` | `deposits-api.ts:59` |
-| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:201` | `projects-api.ts:225` | `projects-api.ts:233` |
-| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:248` | `src/lib/project-artifacts/artifacts-api.ts:98` | `artifacts-api.ts:108` |
-| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:276` | `artifacts-api.ts:156` | `artifacts-api.ts:164` |
+| `projects/[projectId]/actions.ts` | `createTaskAction` | Operator | `actions.ts:76` | `src/lib/tasks/tasks-api.ts:71` | `tasks-api.ts:79` |
+| `projects/[projectId]/actions.ts` | `updateTaskStatusAction` | Operator | `actions.ts:111` | `tasks-api.ts:133` | `tasks-api.ts:141` |
+| `projects/[projectId]/actions.ts` | `recordProjectSpendAction` | Operator | `actions.ts:137` | `src/lib/projects/projects-api.ts:158` | `projects-api.ts:166` |
+| `projects/[projectId]/actions.ts` | `requestDepositAction` | Operator | `actions.ts:174` | `src/lib/stripe/deposits-api.ts:42` | `deposits-api.ts:59` |
+| `projects/[projectId]/actions.ts` | `bindGithubRepoAction` | Operator | `actions.ts:206` | `projects-api.ts:225` | `projects-api.ts:233` |
+| `projects/[projectId]/actions.ts` | `createArtifactAction` | Operator | `actions.ts:253` | `src/lib/project-artifacts/artifacts-api.ts:98` | `artifacts-api.ts:108` |
+| `projects/[projectId]/actions.ts` | `sendSowAction` | Operator | `actions.ts:281` | `artifacts-api.ts:156` | `artifacts-api.ts:164` |
 
 Three more actions are written inside pages. Each only calls Auth.js:
 
