@@ -5,7 +5,8 @@
     "version": "0.1.0",
     "scheme": "ragstarter",
     "orientation": "default",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
     "android": {
       "package": "com.paulweezydesign.ragstarter"
     },

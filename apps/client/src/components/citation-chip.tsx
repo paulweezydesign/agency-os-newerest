@@ -1,5 +1,7 @@
 import { Pressable, StyleSheet, Text } from "react-native";
 
+import { colors } from "@/lib/theme";
+
 type CitationChipProps = {
   index: number;
   title: string;
@@ -13,6 +15,6 @@ export const CitationChip = ({ index, title, onPress }: CitationChipProps) => (
 );
 
 const styles = StyleSheet.create({
-  chip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: "#ececec", alignSelf: "flex-start" },
-  text: { fontSize: 12 },
+  chip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignSelf: "flex-start" },
+  text: { fontSize: 12, color: colors.text },
 });

@@ -1,16 +1,25 @@
-import { useState } from "react";
+import { useCallback } from "react";
 
-export type Version = {
-  id: string;
-  number: number;
-  effectiveDate: string;
-  author: string;
-  changeNote?: string;
-};
+import { listVersions, rollback, type VersionedKind } from "@/lib/data";
+import { useScreenData } from "@/hooks/use-screen-data";
+import type { VersionedItem } from "@/types";
 
-/** Version history for one versioned item. Loading lands in the Curation phase. */
-export const useVersions = (itemId: string) => {
-  const [versions, setVersions] = useState<Version[]>([]);
+export type { DocVersion as Version } from "@/types";
 
-  return { itemId, versions, setVersions };
+/** Version history for one versioned item. */
+export const useVersions = (kind: VersionedKind, itemId: string) => {
+  const { data, loading, error, reload } = useScreenData<VersionedItem | null>(
+    () => listVersions(kind, itemId),
+    [kind, itemId],
+  );
+
+  const rollbackTo = useCallback(
+    async (versionId: string) => {
+      await rollback(kind, itemId, versionId);
+      reload();
+    },
+    [kind, itemId, reload],
+  );
+
+  return { itemId, item: data, versions: data?.versions ?? [], loading, error, reload, rollbackTo };
 };

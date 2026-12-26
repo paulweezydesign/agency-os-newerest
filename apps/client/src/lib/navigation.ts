@@ -27,4 +27,6 @@ export const DETAIL_ROUTES = [
   "research/[runId]",
   "library/[docId]",
   "evals/experiments/[id]",
+  "evals/experiments/compare",
+  "history/[kind]/[id]",
 ] as const;
