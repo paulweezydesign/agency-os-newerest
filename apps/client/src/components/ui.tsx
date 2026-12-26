@@ -45,7 +45,7 @@ export const Button = ({ label, onPress, variant = "secondary", disabled, compac
     <Text
       style={[
         styles.buttonText,
-        variant === "primary" && { color: "#fff" },
+        variant === "primary" && { color: colors.onAccent },
         variant === "danger" && { color: colors.danger },
         variant === "ghost" && { color: colors.accent },
       ]}

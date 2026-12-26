@@ -1,5 +1,7 @@
 import { useState, type DragEvent } from "react";
 
+import { colors } from "@/lib/theme";
+
 import type { PickedFile } from "@/utils/file-type";
 
 type FileDropProps = {
@@ -37,10 +39,11 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
         display: "block",
         padding: 24,
         borderRadius: 8,
-        border: "1px dashed #999",
+        border: `1px dashed ${colors.border}`,
+      color: colors.text,
         textAlign: "center",
         cursor: "pointer",
-        background: dragging ? "#f0f6ff" : "transparent",
+        background: dragging ? colors.accentSoft : "transparent",
       }}
     >
       Drop files here or click to choose

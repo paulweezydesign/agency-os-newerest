@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
+import { colors } from "@/lib/theme";
+
 type MessageBubbleProps = {
   role: "user" | "assistant";
   text: string;
@@ -10,13 +12,14 @@ type MessageBubbleProps = {
 
 export const MessageBubble = ({ role, text, footer }: MessageBubbleProps) => (
   <View style={[styles.bubble, role === "user" ? styles.user : styles.assistant]}>
-    <Text>{text}</Text>
+    <Text style={styles.text}>{text}</Text>
     {footer}
   </View>
 );
 
 const styles = StyleSheet.create({
-  bubble: { padding: 12, borderRadius: 12, maxWidth: "85%", gap: 8 },
-  user: { alignSelf: "flex-end", backgroundColor: "#e8f0fe" },
-  assistant: { alignSelf: "flex-start", backgroundColor: "#f3f3f3" },
+  bubble: { padding: 12, borderRadius: 12, maxWidth: "85%", gap: 8, borderWidth: 1, borderColor: colors.border },
+  user: { alignSelf: "flex-end", backgroundColor: colors.accentSoft, borderColor: colors.accent },
+  assistant: { alignSelf: "flex-start", backgroundColor: colors.surface },
+  text: { color: colors.text, fontSize: 15, lineHeight: 22 },
 });

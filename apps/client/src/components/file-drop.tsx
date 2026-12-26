@@ -1,6 +1,7 @@
 import { getDocumentAsync } from "expo-document-picker";
 import { Pressable, StyleSheet, Text } from "react-native";
 
+import { colors } from "@/lib/theme";
 import type { PickedFile } from "@/utils/file-type";
 
 type FileDropProps = {
@@ -19,11 +20,12 @@ export const FileDrop = ({ onFiles }: FileDropProps) => {
 
   return (
     <Pressable onPress={pick} style={styles.button} accessibilityRole="button">
-      <Text>Choose files</Text>
+      <Text style={styles.text}>Choose files</Text>
     </Pressable>
   );
 };
 
 const styles = StyleSheet.create({
-  button: { padding: 16, borderRadius: 8, borderWidth: 1, borderStyle: "dashed", alignItems: "center" },
+  button: { padding: 16, borderRadius: 8, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border, alignItems: "center" },
+  text: { color: colors.text },
 });
