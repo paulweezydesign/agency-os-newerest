@@ -12,6 +12,7 @@ import {
 import {
   createArtifactInputSchema,
   sendSowInputSchema,
+  updateStructuredBriefInputSchema,
   type ProjectArtifact,
 } from "./schemas";
 
@@ -109,6 +110,9 @@ export const handleCreateArtifact = async ({
       projectId,
       title: parsed.title,
       body: parsed.body,
+      ...(kind === "brief" && parsed.structuredBrief
+        ? { structuredBrief: parsed.structuredBrief }
+        : {}),
       correlationId,
       actorName,
     };
@@ -135,6 +139,65 @@ export const handleCreateArtifact = async ({
     }
     if (error instanceof ZodError) {
       return { status: 400, body: invalidRequestBody(error) };
+    }
+    throw error;
+  }
+};
+
+export const handleUpdateBrief = async ({
+  session,
+  service,
+  projectId,
+  body,
+  headers,
+}: {
+  session: AuthSession;
+  service: ArtifactService;
+  projectId: string;
+  body: unknown;
+  headers?: Headers;
+}): Promise<ApiResult<ProjectArtifact>> => {
+  const access = requireOperator(session);
+  if (!access.ok) {
+    return access.result;
+  }
+
+  try {
+    const parsed = updateStructuredBriefInputSchema.parse(body);
+    const artifact = await service.updateProjectBrief({
+      tenantId: access.context.tenantId,
+      projectId,
+      artifactId: parsed.artifactId,
+      title: parsed.title,
+      structuredBrief: parsed.structuredBrief,
+      correlationId: readCorrelationId(headers),
+      actorName: access.context.role,
+    });
+    return { status: 200, body: artifact };
+  } catch (error) {
+    if (error instanceof ProjectNotFoundError) {
+      return { status: 404, body: { error: "Project not found" } };
+    }
+    if (error instanceof ArtifactNotFoundError) {
+      return { status: 404, body: { error: "Artifact not found" } };
+    }
+    if (error instanceof ArtifactKindError) {
+      return { status: 400, body: { error: error.message } };
+    }
+    if (error instanceof ZodError) {
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of error.issues) {
+        const field = issue.path[0] === "structuredBrief" ? issue.path[1] : issue.path[0];
+        if (typeof field === "string" && !(field in fieldErrors)) {
+          fieldErrors[field] = issue.message;
+        }
+      }
+      return {
+        status: 400,
+        body: Object.keys(fieldErrors).length > 0
+          ? { error: "Invalid request", fieldErrors }
+          : { error: "Invalid request" },
+      };
     }
     throw error;
   }

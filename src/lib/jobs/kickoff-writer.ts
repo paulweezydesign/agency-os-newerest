@@ -1,6 +1,11 @@
+import type { StructuredBrief } from "@/lib/project-artifacts/schemas";
 import type { PlannedTask } from "./schemas";
 
-export type KickoffDocument = { title: string; body: string };
+export type KickoffDocument = {
+  title: string;
+  body: string;
+  structuredBrief?: StructuredBrief;
+};
 
 /**
  * The model calls the kickoff makes. Each one only returns text; the kickoff

@@ -1,5 +1,17 @@
 import mongoose, { Schema, type InferSchemaType, type Model } from "mongoose";
 
+const structuredBriefSchema = new Schema(
+  {
+    objectives: { type: [String], default: undefined },
+    deliverables: { type: [String], default: undefined },
+    constraints: { type: [String], default: undefined },
+    assumptions: { type: [String], default: undefined },
+    risks: { type: [String], default: undefined },
+    unansweredQuestions: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
 const projectArtifactSchema = new Schema(
   {
     tenantId: { type: String, required: true, index: true },
@@ -11,6 +23,11 @@ const projectArtifactSchema = new Schema(
     },
     title: { type: String, required: true },
     body: { type: String, required: true },
+    structuredBrief: {
+      type: structuredBriefSchema,
+      required: false,
+      default: undefined,
+    },
   },
   {
     timestamps: { createdAt: true, updatedAt: true },

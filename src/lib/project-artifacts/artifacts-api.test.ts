@@ -12,7 +12,18 @@ import {
   handleCreateArtifact,
   handleListArtifacts,
   handleSendSow,
+  handleUpdateBrief,
 } from "./artifacts-api";
+import type { StructuredBrief } from "./schemas";
+
+const structuredBrief: StructuredBrief = {
+  objectives: ["Launch"],
+  deliverables: ["Website"],
+  constraints: ["Existing domain"],
+  assumptions: ["Copy supplied"],
+  risks: ["Access pending"],
+  unansweredQuestions: ["Launch date?"],
+};
 
 const operatorSession: AuthSession = {
   user: {
@@ -96,6 +107,72 @@ describe("artifacts-api", () => {
       body: { gateId: "gate-api", status: "pending" },
     });
     expect(policyRequest).toHaveBeenCalled();
+  });
+
+  it("creates and edits a structured brief for an operator", async () => {
+    const { service, project } = await setup();
+    const created = await handleCreateArtifact({
+      session: operatorSession,
+      service,
+      projectId: project.id,
+      kind: "brief",
+      body: { title: "Brief", body: "Initial", structuredBrief },
+    });
+    expect(created.status).toBe(201);
+    if (created.status !== 201) return;
+
+    const updated = await handleUpdateBrief({
+      session: operatorSession,
+      service,
+      projectId: project.id,
+      body: {
+        artifactId: created.body.id,
+        title: "Reviewed brief",
+        structuredBrief: { ...structuredBrief, objectives: ["Launch", "Increase inquiries"] },
+      },
+    });
+    expect(updated.status).toBe(200);
+    if (updated.status !== 200) return;
+    expect(updated.body).toMatchObject({
+      title: "Reviewed brief",
+      structuredBrief: { ...structuredBrief, objectives: ["Launch", "Increase inquiries"] },
+    });
+  });
+
+  it("refuses a Client and maps section validation to the editor field", async () => {
+    const { service, project } = await setup();
+    const created = await handleCreateArtifact({
+      session: operatorSession,
+      service,
+      projectId: project.id,
+      kind: "brief",
+      body: { title: "Brief", body: "Initial", structuredBrief },
+    });
+    expect(created.status).toBe(201);
+    if (created.status !== 201) return;
+
+    const clientResult = await handleUpdateBrief({
+      session: { user: { id: "client-1", role: "client", tenantId: "tenant-default" } },
+      service,
+      projectId: project.id,
+      body: { artifactId: created.body.id, title: "Changed", structuredBrief },
+    });
+    expect(clientResult.status).toBe(403);
+
+    const invalid = await handleUpdateBrief({
+      session: operatorSession,
+      service,
+      projectId: project.id,
+      body: {
+        artifactId: created.body.id,
+        title: "Brief",
+        structuredBrief: { ...structuredBrief, objectives: [""] },
+      },
+    });
+    expect(invalid).toMatchObject({
+      status: 400,
+      body: { fieldErrors: { objectives: "Remove empty brief items." } },
+    });
   });
 
   it("rejects unauthenticated list", async () => {

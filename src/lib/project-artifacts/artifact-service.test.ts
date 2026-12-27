@@ -12,6 +12,16 @@ import { createInMemoryDepositRequestRepository } from "@/lib/stripe/deposit-req
 import { createInMemoryArtifactRepository } from "./artifact-repository";
 import { createArtifactService } from "./artifact-service";
 import { handleSendSow } from "./artifacts-api";
+import { renderStructuredBrief, type StructuredBrief } from "./schemas";
+
+const structuredBrief: StructuredBrief = {
+  objectives: ["Launch the new site"],
+  deliverables: ["Website"],
+  constraints: ["Keep the current domain"],
+  assumptions: ["Copy is supplied"],
+  risks: ["Integration access is pending"],
+  unansweredQuestions: ["Who gives final approval?"],
+};
 
 const setup = async () => {
   const clients = createClientService(createInMemoryClientRepository());
@@ -52,7 +62,7 @@ const setup = async () => {
     timelineEnd: "2026-12-01",
   });
 
-  return { artifacts, actionLogs, policyRequest, project, repository };
+  return { artifacts, actionLogs, policyRequest, project, repository, client, clients, projects };
 };
 
 describe("createArtifactService", () => {
@@ -231,6 +241,140 @@ describe("creating an artifact when the audit log fails", () => {
         output: { error: "Artifact store unavailable" } }),
     ]);
     expect(logged).not.toHaveBeenCalled();
+  });
+});
+
+describe("structured project briefs", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("persists six sections and saves an edited, synchronized brief", async () => {
+    const { artifacts, project, actionLogs } = await setup();
+    const created = await artifacts.createProjectBrief({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Initial brief",
+      body: "Out of sync body",
+      structuredBrief,
+      correlationId: "corr-structured-create",
+      actorName: "agent-operator",
+    });
+    expect(created.body).toBe(renderStructuredBrief(structuredBrief));
+
+    const editedBrief = {
+      ...structuredBrief,
+      objectives: ["Launch the new site", "Increase qualified inquiries"],
+    };
+    const updated = await artifacts.updateProjectBrief({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      artifactId: created.id,
+      title: "Reviewed brief",
+      structuredBrief: editedBrief,
+      correlationId: "corr-structured-update",
+      actorName: "agent-operator",
+    });
+
+    expect(updated).toMatchObject({
+      title: "Reviewed brief",
+      structuredBrief: editedBrief,
+      body: renderStructuredBrief(editedBrief),
+    });
+    expect(await artifacts.listByProject("tenant-a", project.id)).toEqual([updated]);
+    expect(await actionLogs.listByCorrelationId("tenant-a", "corr-structured-update")).toEqual([
+      expect.objectContaining({ toolName: "updateProjectBrief", status: "success", agentName: "agent-operator" }),
+    ]);
+  });
+
+  it("refuses another project, another tenant, and a non-brief artifact", async () => {
+    const { artifacts, project, projects, client } = await setup();
+    const brief = await artifacts.createProjectBrief({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Brief",
+      body: "Initial",
+      structuredBrief,
+      correlationId: "corr-refusal-setup",
+      actorName: "agent-operator",
+    });
+    const otherProject = await projects.create({
+      tenantId: "tenant-a",
+      clientId: client.id,
+      name: "Other website",
+      budget: 1000,
+      timelineStart: "2026-09-01",
+      timelineEnd: "2026-12-01",
+    });
+    const input = {
+      title: "Changed",
+      structuredBrief,
+      correlationId: "corr-refused-update",
+      actorName: "agent-operator",
+    };
+
+    await expect(artifacts.updateProjectBrief({
+      ...input,
+      tenantId: "tenant-a",
+      projectId: otherProject.id,
+      artifactId: brief.id,
+    })).rejects.toMatchObject({ name: "ArtifactNotFoundError" });
+    await expect(artifacts.updateProjectBrief({
+      ...input,
+      tenantId: "tenant-other",
+      projectId: project.id,
+      artifactId: brief.id,
+    })).rejects.toMatchObject({ name: "ProjectNotFoundError" });
+
+    const sow = await artifacts.generateSOW({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "SOW",
+      body: "Scope",
+      correlationId: "corr-sow-refusal",
+      actorName: "agent-operator",
+    });
+    await expect(artifacts.updateProjectBrief({
+      ...input,
+      tenantId: "tenant-a",
+      projectId: project.id,
+      artifactId: sow.id,
+    })).rejects.toMatchObject({ name: "ArtifactKindError" });
+  });
+
+  it("answers the stored edit when its success audit entry fails", async () => {
+    const { artifacts, project, actionLogs } = await setup();
+    const brief = await artifacts.createProjectBrief({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      title: "Brief",
+      body: "Initial",
+      structuredBrief,
+      correlationId: "corr-audit-setup",
+      actorName: "agent-operator",
+    });
+    const append = actionLogs.append.bind(actionLogs);
+    vi.spyOn(actionLogs, "append").mockImplementation(async entry => {
+      if (entry.status !== "success") return append(entry);
+      throw Object.assign(new Error("log unavailable"), { name: "MongoNetworkError" });
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const updated = await artifacts.updateProjectBrief({
+      tenantId: "tenant-a",
+      projectId: project.id,
+      artifactId: brief.id,
+      title: "Saved despite audit failure",
+      structuredBrief,
+      correlationId: "corr-audit-failure",
+      actorName: "agent-operator",
+    });
+
+    expect(updated.title).toBe("Saved despite audit failure");
+    expect(await artifacts.listByProject("tenant-a", project.id)).toEqual([updated]);
+    expect(logged.mock.calls.flat().join(" ")).toBe(
+      "[project-artifacts] artifact " + brief.id + " is stored, but the updateProjectBrief entry failed: MongoNetworkError",
+    );
   });
 });
 

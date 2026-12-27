@@ -1,4 +1,5 @@
 import { revalidatePath } from "next/cache";
+import { ZodError } from "zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auth } from "@/auth";
 import { createInMemoryAgentActionLogRepository } from "@/lib/agent-action-logs/agent-action-log-repository";
@@ -10,6 +11,7 @@ import { createInMemoryPolicyGateRepository } from "@/lib/policy-gates/policy-ga
 import { createPolicyGateService } from "@/lib/policy-gates/policy-gate-service";
 import { createInMemoryArtifactRepository } from "@/lib/project-artifacts/artifact-repository";
 import { createArtifactService, type ArtifactService } from "@/lib/project-artifacts/artifact-service";
+import type { BriefIntakeService } from "@/lib/project-artifacts/brief-intake-service";
 import { createInMemoryBudgetAlertRepository } from "@/lib/projects/budget-alert-repository";
 import { createInMemoryProjectRepository } from "@/lib/projects/project-repository";
 import { createProjectService, type ProjectService } from "@/lib/projects/project-service";
@@ -20,6 +22,7 @@ import { createTaskService, type TaskService } from "@/lib/tasks/task-service";
 
 const mocks = vi.hoisted(() => ({
   service: undefined as ArtifactService | undefined,
+  intake: undefined as BriefIntakeService | undefined,
   projects: undefined as ProjectService | undefined,
   deposits: undefined as DepositService | undefined,
   tasks: undefined as TaskService | undefined,
@@ -29,6 +32,9 @@ vi.mock("@/auth", () => ({ auth: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({
   getArtifactService: async () => mocks.service!,
+}));
+vi.mock("@/lib/project-artifacts/get-brief-intake-service", () => ({
+  getBriefIntakeService: async () => mocks.intake!,
 }));
 vi.mock("@/lib/projects/get-project-service", () => ({
   getProjectService: async () => mocks.projects!,
@@ -44,9 +50,11 @@ import {
   bindGithubRepoAction,
   createArtifactAction,
   createTaskAction,
+  generateStructuredBriefAction,
   recordProjectSpendAction,
   requestDepositAction,
   sendSowAction,
+  updateStructuredBriefAction,
   updateTaskStatusAction,
 } from "./actions";
 
@@ -347,6 +355,119 @@ describe("Task actions when the audit entry cannot be written", () => {
 
     expect(await updateTaskStatusAction(project.id, "task-gone", "done")).toEqual({ error: "Not found" });
     expect(vi.mocked(revalidatePath)).toHaveBeenCalledWith(`/dashboard/projects/${project.id}`);
+  });
+});
+
+describe("structured brief actions", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("generates from the submitted source within the session tenant", async () => {
+    signIn(operator);
+    const generate = vi.fn(async () => ({
+      id: "brief-generated",
+      tenantId: TENANT,
+      projectId: "project-1",
+      kind: "brief" as const,
+      title: "Generated brief",
+      body: "Objectives",
+      createdAt: new Date().toISOString(),
+    }));
+    mocks.intake = { generate };
+    const data = new FormData();
+    data.set("source", "Build a five-page website");
+
+    const result = await generateStructuredBriefAction("project-1", {}, data);
+
+    expect(result).toEqual({ success: "Structured brief generated. Review and edit it below." });
+    expect(generate).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      projectId: "project-1",
+      source: "Build a five-page website",
+      correlationId: expect.any(String),
+      actorName: "agent-operator",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/dashboard/projects/project-1");
+  });
+
+  it("keeps provider details out of a generation failure", async () => {
+    signIn(operator);
+    mocks.intake = {
+      generate: vi.fn(async () => { throw new Error("provider-secret"); }),
+    };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const data = new FormData();
+    data.set("source", "Build a website");
+
+    const result = await generateStructuredBriefAction("project-1", {}, data);
+
+    expect(result.error).toBe("The brief could not be generated. Your source text is still here. Try again.");
+    expect(JSON.stringify(result)).not.toContain("provider-secret");
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("provider-secret");
+  });
+
+  it("treats generated-output validation as a generation failure", async () => {
+    signIn(operator);
+    mocks.intake = {
+      generate: vi.fn(async () => {
+        throw new ZodError([{ code: "custom", path: ["title"], message: "Enter a title.", input: "" }]);
+      }),
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const data = new FormData();
+    data.set("source", "Build a website");
+
+    const result = await generateStructuredBriefAction("project-1", {}, data);
+
+    expect(result.error).toBe("The brief could not be generated. Your source text is still here. Try again.");
+    expect(result.fieldErrors).toBeUndefined();
+  });
+
+  it("saves edited sections and the derived body", async () => {
+    signIn(operator);
+    const { project } = await createWorld();
+    const structuredBrief = {
+      objectives: ["Launch"],
+      deliverables: ["Website"],
+      constraints: ["Existing domain"],
+      assumptions: ["Copy supplied"],
+      risks: ["Access pending"],
+      unansweredQuestions: ["Launch date?"],
+    };
+    const brief = await mocks.service!.createProjectBrief({
+      tenantId: TENANT,
+      projectId: project.id,
+      title: "Brief",
+      body: "Initial",
+      structuredBrief,
+      correlationId: "corr-editor-setup",
+      actorName: "agent-operator",
+    });
+    const data = new FormData();
+    data.set("title", "Reviewed brief");
+    data.set("objectives", "Launch\nIncrease inquiries");
+    data.set("deliverables", "Website\nBooking form");
+    data.set("constraints", "Existing domain");
+    data.set("assumptions", "Copy supplied");
+    data.set("risks", "Access pending");
+    data.set("unansweredQuestions", "Who approves?");
+
+    const result = await updateStructuredBriefAction(project.id, brief.id, {}, data);
+
+    expect(result).toEqual({ success: "Brief saved." });
+    const [stored] = await mocks.service!.listByProject(TENANT, project.id);
+    expect(stored).toMatchObject({
+      title: "Reviewed brief",
+      structuredBrief: {
+        ...structuredBrief,
+        objectives: ["Launch", "Increase inquiries"],
+        deliverables: ["Website", "Booking form"],
+        unansweredQuestions: ["Who approves?"],
+      },
+    });
+    expect(stored?.body).toContain("Objectives\n- Launch\n- Increase inquiries");
   });
 });
 

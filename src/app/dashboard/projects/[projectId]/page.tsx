@@ -28,6 +28,8 @@ import { JobKickoff } from "./job-kickoff";
 import { RecordSpendForm } from "./record-spend-form";
 import { RequestDepositForm } from "./request-deposit-form";
 import { SendSowButton } from "./send-sow-button";
+import { StructuredBriefEditor } from "./structured-brief-editor";
+import { StructuredIntakeForm } from "./structured-intake-form";
 import { TaskBoard } from "./task-board";
 
 export const dynamic = "force-dynamic";
@@ -195,11 +197,16 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
           Delivery artifacts
         </h2>
         <p className="mt-2 text-sm text-slate-600">
-          Brief, SOW, and MVP scaffold for this project. Sending a SOW to the
-          Client opens a pending policy gate; approving it on the policy gates
-          page emails the SOW to the Client&apos;s contact email through Resend.
+          Generate an editable project brief from intake, or create a brief,
+          SOW, or MVP scaffold manually. Sending a SOW to the Client opens a
+          pending policy gate; approving it on the policy gates page emails
+          the SOW to the Client&apos;s contact email through Resend.
         </p>
         <div className="mt-4">
+          <StructuredIntakeForm projectId={projectId} />
+        </div>
+        <div className="mt-6 border-t border-slate-200 pt-5">
+          <h3 className="mb-3 font-medium text-slate-900">Manual artifact</h3>
           <CreateArtifactForm projectId={projectId} />
         </div>
         {artifacts.length === 0 ? (
@@ -212,16 +219,29 @@ const ProjectDetailPage = async ({ params }: ProjectDetailPageProps) => {
                 className="rounded-md border border-slate-200 px-4 py-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="text-xs uppercase tracking-wide text-slate-500">
                       {artifact.kind}
                     </p>
-                    <p className="mt-1 font-medium text-slate-900 wrap-anywhere">
-                      {artifact.title}
-                    </p>
-                    <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700 wrap-anywhere">
-                      {artifact.body}
-                    </p>
+                    {artifact.kind === "brief" && artifact.structuredBrief ? (
+                      <div className="mt-3">
+                        <StructuredBriefEditor
+                          projectId={projectId}
+                          artifactId={artifact.id}
+                          title={artifact.title}
+                          brief={artifact.structuredBrief}
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="mt-1 font-medium text-slate-900 wrap-anywhere">
+                          {artifact.title}
+                        </p>
+                        <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700 wrap-anywhere">
+                          {artifact.body}
+                        </p>
+                      </div>
+                    )}
                     <p className="mt-2 text-xs text-slate-500">
                       {new Date(artifact.createdAt).toLocaleString()}
                     </p>

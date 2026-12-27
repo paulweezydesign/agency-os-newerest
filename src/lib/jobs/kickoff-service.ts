@@ -246,6 +246,7 @@ export const createKickoffService = (deps: KickoffServiceDeps) => {
         projectId: job.projectId,
         title: brief.title,
         body: brief.body,
+        structuredBrief: brief.structuredBrief,
         correlationId: jobCorrelationId(job.id),
         actorName: "tech-lead",
       });

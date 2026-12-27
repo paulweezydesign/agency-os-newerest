@@ -234,7 +234,19 @@ export const STATES = [
       ]) tasks.push(await world.post(`/api/projects/${id}/tasks`, { title, description, assignee }));
       await world.patch(`/api/tasks/${tasks[1].id}`, { status: "in_progress" });
       await world.patch(`/api/tasks/${tasks[2].id}`, { status: "done" });
-      await world.post(`/api/projects/${id}/artifacts`, { kind: "brief", title: "Project brief", body: "Rebuild the marketing site.\nLaunch before the spring campaign." });
+      await world.post(`/api/projects/${id}/artifacts`, {
+          kind: "brief",
+          title: "Project brief",
+          body: "Rebuild the marketing site.\nLaunch before the spring campaign.",
+          structuredBrief: {
+            objectives: ["Rebuild the marketing site"],
+            deliverables: ["Responsive website", "Booking inquiry form"],
+            constraints: ["Launch before the spring campaign"],
+            assumptions: ["The Client supplies final copy"],
+            risks: ["Brand assets are not yet available"],
+            unansweredQuestions: ["Who approves the final design?"],
+          },
+        });
       world.data.sow = await world.post(`/api/projects/${id}/artifacts`, { kind: "sow", title: "Statement of work", body: "Five pages, one round of revisions, launch support." });
       await createReview(world, id, "Home page design");
       await world.post(`/api/projects/${id}/github`, { githubRepo: "example-org/website" });
@@ -244,8 +256,34 @@ export const STATES = [
     ready: text("Build the home page"),
   },
   {
-    name: "project-form-errors", as: "operator", path: world => `/dashboard/projects/${world.data.project.id}`,
+    name: "project-structured-intake-upload", as: "operator", path: world => "/dashboard/projects/" + world.data.project.id,
     act: async page => {
+      const form = formWith(page, "Generate structured brief");
+      await form.locator('input[type="file"]').setInputFiles({
+        name: "client-brief.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Client request\n\nRebuild the site with a booking inquiry form."),
+      });
+      await page.waitForFunction(() =>
+        document.querySelector('textarea[name="source"]')?.value.includes("Rebuild the site with a booking inquiry form."));
+    },
+    ready: page => page.locator('textarea[name="source"]'),
+  },
+  {
+    name: "project-structured-brief", as: "operator", path: world => "/dashboard/projects/" + world.data.project.id,
+    act: async page => {
+      const form = formWith(page, "Save structured brief");
+      await form.locator('input[name="title"]').fill("Reviewed project brief");
+      await form.locator('textarea[name="objectives"]').fill("Rebuild the marketing site\nIncrease qualified inquiries");
+      await form.locator('textarea[name="unansweredQuestions"]').fill("Who approves the final design?\nWhat is the exact launch date?");
+      await form.getByRole("button", { name: "Save structured brief" }).click();
+    },
+    ready: text("Brief saved."),
+  },
+  {
+    name: "project-form-errors", as: "operator", path: world => "/dashboard/projects/" + world.data.project.id,
+    act: async page => {
+      await submitInvalid(formWith(page, "Generate structured brief"));
       await submitInvalid(formWith(page, "Add spend"));
       await submitInvalid(formWith(page, "Create artifact"));
       await submitInvalid(formWith(page, "Create design review"));

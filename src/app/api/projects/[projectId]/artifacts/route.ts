@@ -6,7 +6,7 @@ import {
   handleCreateArtifact,
   handleListArtifacts,
 } from "@/lib/project-artifacts/artifacts-api";
-import type { ArtifactKind } from "@/lib/project-artifacts/schemas";
+import type { ArtifactKind, StructuredBrief } from "@/lib/project-artifacts/schemas";
 
 type RouteContext = {
   params: Promise<{ projectId: string }>;
@@ -40,6 +40,7 @@ export const POST = async (request: Request, context: RouteContext) => {
     kind?: ArtifactKind;
     title?: string;
     body?: string;
+    structuredBrief?: StructuredBrief;
   };
   const kind = body.kind;
   if (kind !== "brief" && kind !== "sow" && kind !== "mvp_scaffold") {
@@ -51,7 +52,7 @@ export const POST = async (request: Request, context: RouteContext) => {
     service,
     projectId,
     kind,
-    body: { title: body.title, body: body.body },
+    body: { title: body.title, body: body.body, structuredBrief: body.structuredBrief },
     headers: request.headers,
   });
   return Response.json(result.body, { status: result.status });

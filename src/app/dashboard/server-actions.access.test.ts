@@ -28,6 +28,7 @@ const storage = vi.hoisted(() => {
     getTaskService: vi.fn(async () => service).mockName("getTaskService"),
     getPolicyGateService: vi.fn(async () => service).mockName("getPolicyGateService"),
     getArtifactService: vi.fn(async () => service).mockName("getArtifactService"),
+    getBriefIntakeService: vi.fn(async () => service).mockName("getBriefIntakeService"),
     getDepositService: vi.fn(async () => service).mockName("getDepositService"),
   };
   return { operation, service, append, getters };
@@ -44,6 +45,7 @@ vi.mock("@/lib/agent-action-logs/get-agent-action-log-repository", () => ({
   getAgentActionLogRepository: async () => ({ append: storage.append }),
 }));
 vi.mock("@/lib/project-artifacts/get-artifact-service", () => ({ getArtifactService: storage.getters.getArtifactService }));
+vi.mock("@/lib/project-artifacts/get-brief-intake-service", () => ({ getBriefIntakeService: storage.getters.getBriefIntakeService }));
 vi.mock("@/lib/stripe/get-deposit-service", () => ({ getDepositService: storage.getters.getDepositService }));
 
 import { createClientAction } from "./clients/actions";
@@ -53,9 +55,11 @@ import {
   bindGithubRepoAction,
   createArtifactAction,
   createTaskAction,
+  generateStructuredBriefAction,
   recordProjectSpendAction,
   requestDepositAction,
   sendSowAction,
+  updateStructuredBriefAction,
   updateTaskStatusAction,
 } from "./projects/[projectId]/actions";
 
@@ -79,6 +83,13 @@ const form = () => {
     amount: "10",
     githubRepo: "synthetic-owner/synthetic-repo",
     kind: "brief",
+    source: "Synthetic client request",
+    objectives: "Synthetic objective",
+    deliverables: "Synthetic deliverable",
+    constraints: "Synthetic constraint",
+    assumptions: "Synthetic assumption",
+    risks: "Synthetic risk",
+    unansweredQuestions: "Synthetic question",
   };
   for (const [name, value] of Object.entries(fields)) data.set(name, value);
   return data;
@@ -100,6 +111,8 @@ const actions: Action[] = [
   { name: "requestDepositAction", writes: "requestDeposit", run: () => requestDepositAction("project-synthetic", {}, form()) },
   { name: "bindGithubRepoAction", writes: "bindGithubRepo", audited: true, run: () => bindGithubRepoAction("project-synthetic", {}, form()) },
   { name: "createArtifactAction", writes: "createProjectBrief", run: () => createArtifactAction("project-synthetic", {}, form()) },
+  { name: "generateStructuredBriefAction", writes: "generate", audited: true, run: () => generateStructuredBriefAction("project-synthetic", {}, form()) },
+  { name: "updateStructuredBriefAction", writes: "updateProjectBrief", audited: true, run: () => updateStructuredBriefAction("project-synthetic", "artifact-synthetic", {}, form()) },
   { name: "sendSowAction", writes: "sendSowToClient", run: () => sendSowAction("project-synthetic", "artifact-synthetic") },
 ];
 
