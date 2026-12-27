@@ -7,35 +7,35 @@ import {
   saveDocument,
   uploadDocuments,
   uploadDocumentVersion,
-} from "@/lib/data";
+} from "./store.js";
 
-const createDocument = async (name: string) => {
-  await uploadDocuments([{ name, type: "markdown", uri: `file:///${name}`, mimeType: "text/markdown" }]);
-  const documents = await listDocuments();
+const createDocument = (name: string) => {
+  uploadDocuments([{ name, type: "markdown", uri: `file:///${name}`, mimeType: "text/markdown" }]);
+  const documents = listDocuments();
   const document = documents.find((item) => item.versions[0]?.fileName === name);
   if (!document) throw new Error("Uploaded document missing");
   return document;
 };
 
 describe("Library documents", () => {
-  it("advances ingestion when only the document detail is read", async () => {
-    const uploaded = await createDocument("standalone-ingestion.md");
-    const firstRead = await getDocument(uploaded.id);
+  it("advances ingestion when only the document detail is read", () => {
+    const uploaded = createDocument("standalone-ingestion.md");
+    const firstRead = getDocument(uploaded.id);
 
     expect(firstRead?.ingestionStep).toBe(uploaded.ingestionStep + 1);
 
     let current = firstRead;
-    while (current && current.ingestionStep < 5) current = await getDocument(uploaded.id);
+    while (current && current.ingestionStep < 5) current = getDocument(uploaded.id);
 
     expect(current?.ingestionStep).toBe(5);
     expect(current?.summary).toContain(uploaded.title);
   });
 
-  it("uploads a new version without replacing earlier history", async () => {
-    const uploaded = await createDocument("version-upload.md");
+  it("uploads a new version without replacing earlier history", () => {
+    const uploaded = createDocument("version-upload.md");
     const originalVersion = uploaded.versions[0];
 
-    const updated = await uploadDocumentVersion(uploaded.id, {
+    const updated = uploadDocumentVersion(uploaded.id, {
       name: "version-upload-v2.md",
       type: "markdown",
       uri: "file:///version-upload-v2.md",
@@ -49,30 +49,36 @@ describe("Library documents", () => {
     expect(updated.ingestionStep).toBe(1);
   });
 
-  it("keeps the uploaded file on a metadata-save version and download", async () => {
-    const uploaded = await createDocument("metadata-save.md");
+  it("keeps the uploaded file on a metadata-save version and download", () => {
+    const uploaded = createDocument("metadata-save.md");
     const original = uploaded.versions[0];
 
-    await saveDocument(uploaded.id, {
-      title: "Renamed document",
-      tags: ["approved"],
-      collection: uploaded.collection,
-      client: uploaded.client,
-      project: uploaded.project,
-    }, "Updated metadata");
+    saveDocument(
+      uploaded.id,
+      {
+        title: "Renamed document",
+        tags: ["approved"],
+        collection: uploaded.collection,
+        client: uploaded.client,
+        project: uploaded.project,
+      },
+      "Updated metadata",
+    );
 
-    const updated = await getDocument(uploaded.id);
+    const updated = getDocument(uploaded.id);
     expect(updated?.title).toBe("Renamed document");
     expect(updated?.versions[0]?.fileUri).toBe(original.fileUri);
     expect(updated?.versions.map((version) => version.id)).toContain(original.id);
 
-    const download = await getDocumentDownload(uploaded.id);
+    const download = getDocumentDownload(uploaded.id);
     expect(download).toMatchObject({ fileName: "metadata-save.md", fileUri: original.fileUri, mimeType: "text/markdown" });
   });
 
-  it("rejects unsupported new-version files", async () => {
-    const uploaded = await createDocument("supported.md");
+  it("rejects unsupported new-version files", () => {
+    const uploaded = createDocument("supported.md");
 
-    await expect(uploadDocumentVersion(uploaded.id, { name: "unsupported.exe", type: "unknown" })).rejects.toThrow("Choose a PDF");
+    expect(() =>
+      uploadDocumentVersion(uploaded.id, { name: "unsupported.exe", type: "unknown" }),
+    ).toThrow("Choose a PDF");
   });
 });

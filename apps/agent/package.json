@@ -1,0 +1,21 @@
+{
+  "name": "rag-starter-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "mastra dev",
+    "start": "mastra dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^4.0.144",
+    "@mastra/core": "^1.91.0",
+    "@mastra/memory": "^1.45.0",
+    "@mastra/mongodb": "^1.29.0"
+  }
+}

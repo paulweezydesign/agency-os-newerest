@@ -1,89 +1,90 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { commitReply, prepareReply, setFeedback } from "@/lib/data";
+import { commitExchange, commitFailedMessage, setFeedback } from "@/lib/data";
+import { mastraClient } from "@/lib/mastra-client";
 import type { ChatMessage } from "@/types";
 
 export type { ChatMessage } from "@/types";
 
 /**
- * Chat state for one thread. Replies stream in token by token; the transport will be
- * expo/fetch against the agent server, and this hook keeps that shape.
+ * Chat state for one thread. The reply streams token by token from the Mastra
+ * chat agent over the agent server, and the exchange is committed once the
+ * stream finishes. A failed send keeps the user's message so it can be retried.
  */
 export const useChatStream = (threadId: string, initialMessages: ChatMessage[] = []) => {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pending = useRef<{ threadId: string; reply: ChatMessage } | null>(null);
+  const abort = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setMessages(initialMessages);
   }, [initialMessages]);
-
-  const stopTimer = useCallback(() => {
-    if (timer.current) clearInterval(timer.current);
-    timer.current = null;
-  }, []);
-
-  useEffect(() => stopTimer, [stopTimer]);
-
-  const streamReply = useCallback(
-    (targetThreadId: string, reply: ChatMessage) => {
-      const words = reply.text.split(" ");
-      let shown = 0;
-      setStreaming(true);
-      setMessages((current) => [...current, { ...reply, text: "", citations: [], scores: [] }]);
-      timer.current = setInterval(() => {
-        shown += 4;
-        const done = shown >= words.length;
-        const text = words.slice(0, shown).join(" ");
-        setMessages((current) =>
-          current.map((m) =>
-            m.id === reply.id ? { ...reply, text, citations: done ? reply.citations : [], scores: done ? reply.scores : [] } : m,
-          ),
-        );
-        if (done) {
-          stopTimer();
-          setStreaming(false);
-          void commitReply(targetThreadId, reply);
-          pending.current = null;
-        }
-      }, 60);
-    },
-    [stopTimer],
-  );
 
   const send = useCallback(
     async (text: string) => {
       if (!text.trim() || streaming) return;
       setError(null);
       setNotice(null);
-      const optimistic: ChatMessage = { id: `local-${Date.now()}`, role: "user", text, citations: [], scores: [], feedback: null };
-      setMessages((current) => [...current, optimistic]);
+      const localId = `local-${Date.now()}`;
+      setMessages((current) => [
+        ...current,
+        { id: localId, role: "user", text, citations: [], scores: [], feedback: null },
+      ]);
+      setStreaming(true);
+      const assistantId = `assistant-${Date.now()}`;
+      const controller = new AbortController();
+      abort.current = controller;
+      let assistant = "";
+      const reply = (): ChatMessage => ({
+        id: assistantId,
+        role: "assistant",
+        text: assistant,
+        citations: [],
+        scores: [],
+        feedback: null,
+      });
       try {
-        const reply = await prepareReply(threadId, text);
-        pending.current = { threadId, reply };
-        streamReply(threadId, reply);
-      } catch {
-        setError("The reply could not be sent. Your message is still here.");
-        setMessages((current) => current.map((m) => (m.id === optimistic.id ? { ...m, failed: true } : m)));
+        const response = await mastraClient.getAgent("chatAgent").stream([{ role: "user", content: text }], {
+          abortSignal: controller.signal,
+        });
+        await response.processDataStream({
+          onChunk: (chunk) => {
+            // Text arrives as typed chunks carrying a text field (for example
+            // text-delta); anything else is ignored.
+            const text = typeof chunk === "object" && chunk !== null && "text" in chunk ? String(chunk.text ?? "") : "";
+            if (!text) return;
+            assistant += text;
+            setMessages((current) => {
+              const exists = current.some((message) => message.id === assistantId);
+              return exists ? current.map((message) => (message.id === assistantId ? reply() : message)) : [...current, reply()];
+            });
+          },
+        });
+        await commitExchange(threadId, text, assistant);
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        const detail = cause instanceof Error && cause.message ? cause.message : "the agent server did not answer";
+        setError(`The chat agent could not answer: ${detail}`);
+        void commitFailedMessage(threadId, text);
+      } finally {
+        abort.current = null;
+        setStreaming(false);
       }
     },
-    [streaming, threadId, streamReply],
+    [streaming, threadId],
   );
 
   const stop = useCallback(() => {
-    stopTimer();
+    abort.current?.abort();
+    abort.current = null;
     setStreaming(false);
-    const partial = pending.current;
-    pending.current = null;
-    setMessages((current) => current.filter((m) => m.id !== partial?.reply.id));
-  }, [stopTimer]);
+  }, []);
 
   const retry = useCallback(
     (text: string) => {
-      setMessages((current) => current.filter((m) => !m.failed));
+      setMessages((current) => current.filter((message) => !message.failed && message.text !== text));
       void send(text);
     },
     [send],
@@ -91,7 +92,7 @@ export const useChatStream = (threadId: string, initialMessages: ChatMessage[] =
 
   const feedback = useCallback(
     async (messageId: string, value: "up" | "down") => {
-      setMessages((current) => current.map((m) => (m.id === messageId ? { ...m, feedback: value } : m)));
+      setMessages((current) => current.map((message) => (message.id === messageId ? { ...message, feedback: value } : message)));
       await setFeedback(threadId, messageId, value);
       if (value === "down") setNotice("Saved to the chat feedback dataset.");
     },
