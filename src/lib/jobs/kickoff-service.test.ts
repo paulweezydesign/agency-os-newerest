@@ -51,9 +51,33 @@ const setup = async (
     writeBrief: vi.fn(async () => ({ title: "Clinic website brief", body: "Goal: online booking." })),
     writeSow: vi.fn(async () => ({ title: "Clinic website SOW", body: "Deliverables: five pages and booking." })),
     planTasks: vi.fn(async () => [
-      { title: "Design the homepage", description: "Hero, services, booking call to action.", assignee: "design" },
-      { title: "Build the booking form", description: "Form posts to the clinic's calendar.", assignee: "frontend" },
-      { title: "Test booking on mobile", description: "Every page on a small screen.", assignee: "qa" },
+      {
+        id: "design-homepage",
+        phase: "Design",
+        title: "Design the homepage",
+        description: "Hero, services, booking call to action.",
+        dependsOn: [],
+        acceptanceCriteria: ["The homepage includes the clinic services and a booking call to action."],
+        assignee: "design",
+      },
+      {
+        id: "build-booking",
+        phase: "Build",
+        title: "Build the booking form",
+        description: "Form posts to the clinic's calendar.",
+        dependsOn: ["design-homepage"],
+        acceptanceCriteria: ["A valid booking request reaches the clinic calendar."],
+        assignee: "frontend",
+      },
+      {
+        id: "test-mobile-booking",
+        phase: "Quality assurance",
+        title: "Test booking on mobile",
+        description: "Every page on a small screen.",
+        dependsOn: ["build-booking"],
+        acceptanceCriteria: ["Booking can be completed at a phone viewport without horizontal overflow."],
+        assignee: "qa",
+      },
     ]),
     ...overrides.writer,
   };
@@ -320,7 +344,19 @@ describe("kickoff service", () => {
       "Test booking on mobile",
     ]);
     expect(tasks.find((task) => task.title === "Design the homepage")!.assignee).toBe("design");
-    expect(done).toMatchObject({ state: "completed", taskIds: expect.arrayContaining(tasks.map((task) => task.id)) });
+    expect(done).toMatchObject({
+      state: "completed",
+      taskIds: expect.arrayContaining(tasks.map((task) => task.id)),
+      plannedTasks: [
+        expect.objectContaining({ id: "design-homepage", phase: "Design", dependsOn: [] }),
+        expect.objectContaining({ id: "build-booking", phase: "Build", dependsOn: ["design-homepage"] }),
+        expect.objectContaining({
+          id: "test-mobile-booking",
+          dependsOn: ["build-booking"],
+          acceptanceCriteria: ["Booking can be completed at a phone viewport without horizontal overflow."],
+        }),
+      ],
+    });
     expect(ctx.writer.planTasks).toHaveBeenCalledTimes(1);
   });
 
@@ -365,17 +401,43 @@ describe("kickoff service", () => {
 });
 
 describe("normalizePlannedTasks", () => {
-  it("drops repeated titles and unknown assignees and keeps at most 12", () => {
+  const task = (id: string, title: string, overrides = {}) => ({
+    id,
+    phase: "Delivery",
+    title,
+    description: "",
+    dependsOn: [],
+    acceptanceCriteria: ["The requested outcome is demonstrable."],
+    assignee: null,
+    ...overrides,
+  });
+
+  it("drops repeated ids or titles and unknown assignees and keeps at most 12", () => {
     const planned = normalizePlannedTasks([
-      { title: "Write copy", description: "", assignee: "nurture" },
-      { title: "write   COPY", description: "dup", assignee: null },
-      { title: "Ship it", description: "", assignee: "ceo" },
-      { title: "", description: "", assignee: null },
-      ...Array.from({ length: 20 }, (_, index) => ({ title: `Task ${index}`, description: "", assignee: null })),
+      task("write-copy", "Write copy", { assignee: "nurture" }),
+      task("copy-duplicate", "write   COPY"),
+      task("write-copy", "A duplicate id"),
+      task("ship", "Ship it", { assignee: "ceo" }),
+      task("invalid", ""),
+      ...Array.from({ length: 20 }, (_, index) => task(`task-${index}`, `Task ${index}`)),
     ]);
 
     expect(planned).toHaveLength(12);
-    expect(planned[0]).toEqual({ title: "Write copy", description: "", assignee: "nurture" });
-    expect(planned[1]).toEqual({ title: "Ship it", description: "", assignee: null });
+    expect(planned[0]).toMatchObject({ id: "write-copy", title: "Write copy", assignee: "nurture" });
+    expect(planned[1]).toMatchObject({ id: "ship", title: "Ship it", assignee: null });
+  });
+
+  it("drops self, duplicate and unknown references and excludes dependency cycles", () => {
+    const planned = normalizePlannedTasks([
+      task("design", "Design", { dependsOn: ["design", "missing", "design"] }),
+      task("build", "Build", { dependsOn: ["design", "design", "qa"] }),
+      task("qa", "Test", { dependsOn: ["build"] }),
+      task("independent", "Write documentation"),
+    ]);
+
+    expect(planned).toEqual([
+      expect.objectContaining({ id: "design", dependsOn: [] }),
+      expect.objectContaining({ id: "independent", dependsOn: [] }),
+    ]);
   });
 });

@@ -18,6 +18,7 @@ export const jobStateSchema = z.enum([
 export const jobDecisionSchema = z.enum(["approve", "deny"]);
 
 export const JOB_DESCRIPTION_MAX_LENGTH = 4000;
+export const MAX_PLANNED_TASKS = 12;
 
 export const startJobInputSchema = z.object({
   description: z
@@ -33,14 +34,25 @@ export const decideJobInputSchema = z.object({
   decision: jobDecisionSchema,
 });
 
+/** Stable within a saved plan and used only by its dependency references. */
+export const plannedTaskIdSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  .min(1)
+  .max(80);
+
 /** One Task the Project Manager planned from the approved SOW. */
 export const plannedTaskSchema = z.object({
+  id: plannedTaskIdSchema,
+  phase: z.string().trim().min(1).max(120),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000),
+  dependsOn: z.array(plannedTaskIdSchema).max(MAX_PLANNED_TASKS),
+  acceptanceCriteria: z.array(z.string().trim().min(1).max(1000)).max(12),
   assignee: z.string().trim().min(1).nullable(),
 });
-
-export const MAX_PLANNED_TASKS = 12;
 
 export const jobSchema = z.object({
   id: z.string().min(1),

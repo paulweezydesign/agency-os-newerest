@@ -18,9 +18,15 @@ const toJob = (doc: JobDocument): Job =>
     briefArtifactId: doc.briefArtifactId ?? null,
     sowArtifactId: doc.sowArtifactId ?? null,
     plannedTasks: doc.plannedTasks
-      ? doc.plannedTasks.map((task) => ({
+      ? doc.plannedTasks.map((task, index) => ({
+          // Jobs saved before structured plans keep a stable derived id and
+          // their original description as the only known completion detail.
+          id: task.id ?? `task-${index + 1}`,
+          phase: task.phase ?? "Delivery",
           title: task.title,
           description: task.description ?? "",
+          dependsOn: [...(task.dependsOn ?? [])],
+          acceptanceCriteria: [...(task.acceptanceCriteria ?? (task.description ? [task.description] : []))],
           assignee: task.assignee ?? null,
         }))
       : null,

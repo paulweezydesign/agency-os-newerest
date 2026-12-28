@@ -42,8 +42,12 @@ const taskPlanShape = z.strictObject({
   tasks: z
     .array(
       z.strictObject({
+        id: z.string().describe("A unique lowercase kebab-case identifier such as design-homepage."),
+        phase: z.string().describe("The delivery phase this Task belongs to. At most 120 characters."),
         title: z.string().describe("A short, specific Task title starting with a verb. At most 120 characters."),
         description: z.string().describe("What done looks like, in one to three sentences."),
+        dependsOn: z.array(z.string()).describe("Ids of Tasks that must finish first. Reference only earlier Tasks, or use an empty array."),
+        acceptanceCriteria: z.array(z.string()).describe("One to four specific, testable conditions that prove the Task is complete."),
         assignee: z
           .string()
           .nullable()
@@ -160,7 +164,7 @@ export const createMastraKickoffWriter = (models?: {
       ),
     planTasks: async ({ projectName, sow }) => {
       const result = await projectManager(projectManagerModel()).generate(
-        `Break the approved SOW for the Project "${projectName}" into Tasks for the team.\n\n${tag("sow", `${sow.title}\n\n${sow.body}`)}`,
+        `Break the approved SOW for the Project "${projectName}" into dependency-aware delivery phases and Tasks. Each Task needs a unique id, testable acceptance criteria, and dependencies that reference only earlier Task ids.\n\n${tag("sow", `${sow.title}\n\n${sow.body}`)}`,
         {
           maxSteps: 1,
           toolChoice: "none",
@@ -172,8 +176,12 @@ export const createMastraKickoffWriter = (models?: {
         throw new Error("Project Manager did not finish the Task plan");
       }
       return result.object.tasks.map((task) => ({
+        id: task.id.trim().toLowerCase().slice(0, 80),
+        phase: task.phase.trim().slice(0, 120),
         title: task.title.trim().slice(0, 200),
         description: task.description.trim().slice(0, 2000),
+        dependsOn: task.dependsOn.map((id) => id.trim().toLowerCase().slice(0, 80)),
+        acceptanceCriteria: task.acceptanceCriteria.map((criterion) => criterion.trim().slice(0, 1000)),
         assignee: task.assignee,
       }));
     },

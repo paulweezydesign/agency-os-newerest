@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Model } from "mongoose";
+import type { PlannedTask } from "./schemas";
 
 const decisionSchema = new Schema(
   {
@@ -11,8 +12,12 @@ const decisionSchema = new Schema(
 
 const plannedTaskSchema = new Schema(
   {
+    id: { type: String, required: true },
+    phase: { type: String, required: true },
     title: { type: String, required: true },
     description: { type: String, default: "" },
+    dependsOn: { type: [String], default: [] },
+    acceptanceCriteria: { type: [String], default: [] },
     assignee: { type: String, default: null },
   },
   { _id: false },
@@ -69,7 +74,7 @@ export type JobDocument = {
   runId: string | null;
   briefArtifactId: string | null;
   sowArtifactId: string | null;
-  plannedTasks?: { title: string; description: string; assignee: string | null }[] | null;
+  plannedTasks?: Array<Partial<PlannedTask> & Pick<PlannedTask, "title">> | null;
   taskIds: string[];
   decision: { decision: string; decidedBy: string; decidedAt: Date } | null;
   error: string | null;
