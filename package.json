@@ -2,6 +2,10 @@
   "name": "agencyos",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22.12.0",
+    "npm": ">=10.0.0"
+  },
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "npm run lint && npm run typecheck && npm test && next build",
@@ -19,7 +23,14 @@
     "ui:smoke": "node scripts/ui-check/smoke/run.mjs",
     "prod:check": "node scripts/prod-check/run.mjs",
     "backup": "node scripts/backup/run.mjs",
-    "check:db-roles": "node scripts/db-role-check/run.mjs"
+    "check:db-roles": "node scripts/db-role-check/run.mjs",
+    "check:lockfiles": "node scripts/lockfile-check/run.mjs",
+    "db:up": "docker compose up --wait mongo",
+    "db:down": "docker compose stop mongo",
+    "db:check": "node scripts/db-check/run.mjs",
+    "worker:build": "node scripts/worker/build.mjs",
+    "worker:smoke": "node scripts/worker/smoke.mjs",
+    "dev:worker": "npm run worker:build && node --env-file-if-exists=.env.local --enable-source-maps dist/worker/main.mjs"
   },
   "dependencies": {
     "@ai-sdk/gateway": "^3.0.255",
@@ -43,6 +54,7 @@
   },
   "devDependencies": {
     "@ai-sdk/provider": "2.0.3",
+    "esbuild": "0.28.2",
     "@eslint/eslintrc": "^3.3.6",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^26.2.0",

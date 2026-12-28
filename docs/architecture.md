@@ -4,7 +4,7 @@ title: "Architecture"
 
 ## Shape
 
-AgencyOS is a **Next.js 15 App Router monolith** hosting Auth.js, MongoDB/Mongoose, and Mastra-ready agent seams in one deployable unit. See ADR-0002.
+AgencyOS is a **Next.js 15 App Router monolith** hosting Auth.js, MongoDB/Mongoose, and Mastra-ready agent seams in one deployable unit. See ADR-0002. Beside it a **worker process** (`src/worker`) runs queued jobs from a MongoDB-backed queue: it deploys on its own and shares only the contracts in `src/contracts`, the queue in `src/lib/worker-queue`, and MongoDB with the app. See ADR-0012 and [The worker](worker.md).
 
 ## Auth + portal
 
@@ -60,6 +60,8 @@ A service stays disconnected until its server environment variables are set (ADR
 | `integrations` | Service registry, `integrationRequest`, connection tests for the Connections page, scripted fetch for tests |
 | `webhooks` | Raw-body reader with a size cap and the event ledger that applies each verified webhook once |
 | `agent-runs` | Bounded fictional Task → brief run through OpenAI; off by default, needs a MongoDB replica set (ADR-0008) |
+| `worker-queue` + `src/worker` | The MongoDB-backed job queue and the separately deployed worker that claims jobs with leases and retries (ADR-0012) |
+| `src/contracts` | The Zod contracts the control plane and the worker share, so a queued job cannot drift from the code that runs it |
 | `operator-pilot` | Opt-in, no-send lead pilot for one operator, with optional AI draft suggestions (ADR-0009) |
 | `demo` | Test-only scenarios (`npm run test:scenarios`) and the local workflow demo's tests |
 
@@ -76,4 +78,4 @@ A service stays disconnected until its server environment variables are set (ADR
 
 ## ADRs
 
-See `docs/adr/` (Mongo SoR, Mastra-in-monolith, tracker sync, agent PR not merge, defer e-sign / Stripe deposits, Figma deep-link, external API retries, bounded synthetic agent execution, operator-requested draft suggestions, real integrations with no stand-ins, agent evals in a sandbox).
+See `docs/adr/` (Mongo SoR, Mastra-in-monolith, tracker sync, agent PR not merge, defer e-sign / Stripe deposits, Figma deep-link, external API retries, bounded synthetic agent execution, operator-requested draft suggestions, real integrations with no stand-ins, agent evals in a sandbox, the separately deployed worker).

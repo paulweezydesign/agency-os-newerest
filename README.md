@@ -11,10 +11,13 @@ A private, single-tenant beta. The operator side sits behind allowlisted GitHub 
 ```bash
 cp .env.example .env.local
 # In .env.local: replace AUTH_SECRET, and set AGENCYOS_ENABLE_DEMO_AUTH=true
-# to use the seed accounts below. Start MongoDB locally, then:
+# to use the seed accounts below. Then:
 npm ci
+npm run db:up
 npm run dev
 ```
+
+The full local setup — the transaction-capable MongoDB, the worker process, and how the MongoDB test suites run — is in [Local development](docs/local-development.md).
 
 Seed sign-in accounts, offered only when `npm run dev` runs with `AGENCYOS_ENABLE_DEMO_AUTH=true`:
 
@@ -27,6 +30,11 @@ Without that setting the sign-in page offers GitHub only, and it needs the OAuth
 ## Scripts
 
 - `npm run dev` — Next.js dev server
+- `npm run dev:worker` — the worker process beside it ([The worker](docs/worker.md))
+- `npm run db:up` / `db:down` / `db:check` — local MongoDB as a single-member replica set (Docker), and the check that it accepts a transaction
+- `npm run worker:build` — bundle the worker for its own deployment
+- `npm run worker:smoke` — run the built worker against a local MongoDB and finish one queued job
+- `npm run check:lockfiles` — fail if a second package manager or a missing lockfile appears
 - `npm run test` — Vitest unit/smoke tests
 - `npm run typecheck` — TypeScript
 - `npm run lint` — ESLint
@@ -47,7 +55,7 @@ One more release check starts a database of its own, with access control on, so 
 
 ## Checks
 
-- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22) and `build-node24` (the production build on Node 24). CI uses MongoDB 7.0.50, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts.
+- **CircleCI** (`.circleci/config.yml`) — on every push: `verify` (lockfile check, lint, typecheck, and the full test suite against a MongoDB 7.0 replica set), `build` (the production build on Node 22), `build-node24` (the production build on Node 24), `client` (apps/client's own lockfile-pinned install, typecheck and tests) and `worker` (the worker bundle, then a smoke test that runs it as its own process against MongoDB). CI uses MongoDB 7.0.50, not 8.0, because MongoDB 8.0 cannot start on the Linux kernel of CircleCI's hosts.
 - **CodeQL** on GitHub Actions (`.github/workflows/codeql.yml`) — code scanning of the JavaScript and TypeScript code and of the workflow files, on pull requests and pushes to `main` and once a week. Alerts appear under the repository's Security tab, in Code scanning. It is the only workflow left on GitHub Actions, which is still locked for an account-level reason.
 
 ## Docs
@@ -55,6 +63,8 @@ One more release check starts a database of its own, with access control on, so 
 - `CONTEXT.md` — domain glossary
 - `docs/plan.md` — living implementation board
 - `docs/architecture.md` — architecture notes
+- `docs/local-development.md` — local setup: the database, both processes, the test suites
+- `docs/worker.md` — the worker: job kinds, leases, retries, deploying it
 - `docs/integrations.md` — connecting outside services: variables, scopes, webhooks, connection tests
 - `docs/real-integrations-status.md` — the real-services work: what is done, what is left, what waits on the owner
 - `docs/ship-checklist.md` — the private beta: where each release gate stands, the owner's steps in order, and the check to run on the hosted site
