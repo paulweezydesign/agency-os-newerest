@@ -95,18 +95,39 @@ const sameTitle = (a: string, b: string) =>
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "Unknown error";
 
-/** Keeps the first MAX_PLANNED_TASKS valid Tasks with distinct titles; drops unknown assignees. */
+/**
+ * Keeps a bounded plan with unique ids/titles and known acyclic dependencies.
+ * Unknown owners become unassigned; dependencies on a discarded Task disappear.
+ */
 export const normalizePlannedTasks = (tasks: readonly unknown[]): PlannedTask[] => {
   const kept: PlannedTask[] = [];
   for (const candidate of tasks) {
     const parsed = plannedTaskSchema.safeParse(candidate);
     if (!parsed.success) continue;
-    if (kept.some((task) => sameTitle(task.title, parsed.data.title))) continue;
+    if (kept.some((task) => task.id === parsed.data.id || sameTitle(task.title, parsed.data.title))) continue;
     const assignee = parsed.data.assignee && isSeedTeammateRole(parsed.data.assignee) ? parsed.data.assignee : null;
     kept.push({ ...parsed.data, assignee });
     if (kept.length === MAX_PLANNED_TASKS) break;
   }
-  return kept;
+
+  const knownIds = new Set(kept.map((task) => task.id));
+  const plan = kept.map((task) => ({
+    ...task,
+    dependsOn: [...new Set(task.dependsOn)].filter((id) => id !== task.id && knownIds.has(id)),
+  }));
+  const byId = new Map(plan.map((task) => [task.id, task]));
+  const finished = new Set<string>();
+  const visiting = new Set<string>();
+  const isAcyclic = (id: string): boolean => {
+    if (finished.has(id)) return true;
+    if (visiting.has(id)) return false;
+    visiting.add(id);
+    const valid = byId.get(id)?.dependsOn.every(isAcyclic) ?? true;
+    visiting.delete(id);
+    if (valid) finished.add(id);
+    return valid;
+  };
+  return plan.filter((task) => isAcyclic(task.id));
 };
 
 export const createKickoffService = (deps: KickoffServiceDeps) => {

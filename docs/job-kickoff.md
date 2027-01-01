@@ -9,7 +9,7 @@ An operator types one description of the work on a Project page and presses **St
 
    Both drafts start from the [Client notes](agent-memory.md#shared-client-notes) of the operator who started the Job, for the Project's Client only: preferences, decisions, contacts and constraints that operator told any agent in chat. The Client is matched by name, ignoring case, spacing and punctuation, never by a near name. Where the job description and a note disagree, the drafts follow the description and list the difference as an open question. With memory off, no notes for that Client, or notes that can't be read (the log gets `[jobs] client notes unavailable: <error class>`), the drafts start from the description alone.
 3. The Job waits for an operator to press **Approve SOW** or **Deny** on the Job's card. Waiting costs nothing and survives redeploys.
-4. On approval, the Project Manager plans up to 12 Tasks from the SOW and creates them on the Project, assigned to seed teammates where it names one.
+4. On approval, the Project Manager plans up to 12 Tasks from the SOW and creates them on the Project, assigned to seed teammates where it names one. The saved plan groups Tasks into phases and gives each a stable id, dependency ids, and acceptance criteria. Invalid or duplicate plan entries are discarded, dependencies must reference other Tasks in the saved plan, and cyclic Tasks are excluded before anything is created.
 
 A **Job** is one kickoff run for a Project (see [CONTEXT.md](https://github.com/paulweezydesign/agency-os-newerest/blob/main/CONTEXT.md)). Its record in MongoDB (`jobs` collection) is what the dashboard reads; the workflow only decides the order.
 
