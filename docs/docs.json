@@ -19,9 +19,11 @@
         "group": "Get started",
         "pages": [
           "index",
+          "local-development",
           "runbooks",
           "local-workflow-demo",
           "architecture",
+          "worker",
           "workflows"
         ]
       },
@@ -83,7 +85,9 @@
           "adr/0007-external-api-retries",
           "adr/0008-bounded-synthetic-agent-execution",
           "adr/0009-operator-requested-draft-suggestions",
-          "adr/0010-real-integrations-no-stand-ins"
+          "adr/0010-real-integrations-no-stand-ins",
+          "adr/0011-agent-eval-sandbox",
+          "adr/0012-separate-worker-and-shared-contracts"
         ]
       }
     ]

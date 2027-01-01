@@ -1,0 +1,67 @@
+# Local MongoDB for development and the opt-in MongoDB tests.
+#
+# A single-member replica set, because the app relies on transactions
+# (agent runs, the job kickoff, Mastra's storage) and a standalone mongod
+# refuses them. See docs/local-development.md.
+#
+#   npm run db:up      start it and wait until it is a writable primary
+#   npm run db:check   prove MONGODB_URI accepts a transaction
+#   npm run db:down    stop it (the data volume is kept)
+#
+# The worker service is opt-in: `docker compose --profile worker up --build`
+# runs the worker image exactly as it deploys, against this database.
+name: agencyos
+
+services:
+  mongo:
+    # 8.0.40 exactly, so a new clone starts the database this repository was
+    # tested against. (CI uses MongoDB 7.0 instead; see .circleci/config.yml.)
+    image: mongo:8.0.40
+    # 250MB of WiredTiger cache is plenty for one developer's database and
+    # leaves room for the dev server, the worker and the test suite on small
+    # machines. mongod's default would take up to half the host's RAM.
+    command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017", "--wiredTigerCacheSizeGB=0.25"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    # The MongoDB test suites hold many connections open at once; the default
+    # container file limit is too low for that and mongod aborts on errno 24.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # Initiates the replica set on first start, then reports healthy only
+      # once this member is a writable primary. The member's host is
+      # 127.0.0.1, so clients connect with directConnection=true.
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - >-
+          try { rs.status() } catch (e) {
+          rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] }) }
+          if (!db.hello().isWritablePrimary) quit(1)
+      interval: 2s
+      timeout: 10s
+      retries: 60
+      start_period: 5s
+
+  worker:
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: worker.Dockerfile
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/agencyos?directConnection=true
+      AGENCYOS_WORKER_HEALTH_PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  mongo-data:

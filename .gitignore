@@ -18,6 +18,9 @@
 # production
 /build
 
+# the worker bundle (npm run worker:build)
+/dist
+
 # misc
 .DS_Store
 *.pem
