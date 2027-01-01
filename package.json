@@ -27,7 +27,7 @@
     "check:lockfiles": "node scripts/lockfile-check/run.mjs",
     "db:up": "docker compose up --wait mongo",
     "db:down": "docker compose stop mongo",
-    "db:check": "node scripts/db-check/run.mjs",
+    "db:check": "node --env-file-if-exists=.env.local scripts/db-check/run.mjs",
     "worker:build": "node scripts/worker/build.mjs",
     "worker:smoke": "node scripts/worker/smoke.mjs",
     "dev:worker": "npm run worker:build && node --env-file-if-exists=.env.local --enable-source-maps dist/worker/main.mjs"
