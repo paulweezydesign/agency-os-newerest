@@ -12,7 +12,7 @@ import type {
   Thread,
   DocVersion,
   WorkflowConfig,
-} from "@/types";
+} from "./types.js";
 
 const version = (
   number: number,

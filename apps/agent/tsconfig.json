@@ -1,0 +1,12 @@
+{
+  "extends": "../client/tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "paths": {},
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts"]
+}

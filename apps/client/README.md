@@ -8,9 +8,9 @@ This package is independent of the AgencyOS app at the repository root: install 
 
 All 14 screens are implemented: dashboard, chat, research list and run, library and document detail, Knowledge, prompts, skills, workflows, eval datasets, experiment and comparison, settings, and a shared version history screen at `/history/[kind]/[id]`.
 
-The agent server does not exist in this repository yet, so `src/lib/data.ts` serves the plan's domain model from an in-memory store with realistic records (`src/data/sample-data.ts`). Screens call that module only — never the sample data directly — so swapping in `mastraClient` calls later means changing one file. Saves, dated versions, rollbacks, uploads, research steps, chat streaming and experiment comparison all work against that store for the current session.
+Every screen reads and writes through `src/lib/data.ts`, which calls the Mastra agent server in `apps/agent` — `EXPO_PUBLIC_AGENT_URL` (localhost:4111 in development). The server serves the domain routes at its root and the chat agent under `/api`; run `npm run dev` inside `apps/agent` first. Chat replies stream from the real Mastra chat agent, so set `OPENAI_API_KEY` on the server to use them.
 
-Shared UI lives in `src/components` (screen layout, primitives, split view, data table, record cards), hooks in `src/hooks` (screen data, chat streaming, uploads, versions), and pure logic with colocated tests in `src/lib`.
+Shared UI lives in `src/components` (screen layout, primitives, split view, data table, record cards), hooks in `src/hooks` (screen data, chat streaming, uploads, versions), and pure logic with colocated tests in `src/lib`. The server's store and routes live in `apps/agent`, with its own tests.
 
 ```sh
 cd apps/client
