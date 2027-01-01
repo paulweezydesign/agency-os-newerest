@@ -66,8 +66,8 @@ commands:
           command: npm ci << parameters.flags >>
       - save_cache:
           key: npm-v1-{{ arch }}-{{ checksum "package-lock.json" }}
-        paths:
-          - ~/.npm
+          paths:
+            - ~/.npm
 
 jobs:
   verify:
@@ -102,8 +102,8 @@ jobs:
       - run:
           name: Test, including the MongoDB suites
           command: npm test
-        environment:
-          MONGODB_TEST_URI: mongodb://127.0.0.1:27017/agencyos_ci_test?directConnection=true
+          environment:
+            MONGODB_TEST_URI: mongodb://127.0.0.1:27017/agencyos_ci_test?directConnection=true
 
   build:
     # The build runs without a database, as it does in verify.yml (which stops
@@ -116,9 +116,9 @@ jobs:
       - run:
           name: npm run build
           command: npm run build
-        environment:
-          AUTH_SECRET: ci-non-production-secret
-          MONGODB_URI: mongodb://127.0.0.1:27017/agencyos_ci
+          environment:
+            AUTH_SECRET: ci-non-production-secret
+            MONGODB_URI: mongodb://127.0.0.1:27017/agencyos_ci
 
   client:
     # The Expo client in apps/client has its own committed package-lock.json;
@@ -136,8 +136,8 @@ jobs:
           command: npm ci --prefix apps/client --no-audit --no-fund
       - save_cache:
           key: npm-client-v1-{{ arch }}-{{ checksum "apps/client/package-lock.json" }}
-        paths:
-          - ~/.npm
+          paths:
+            - ~/.npm
       - run:
           name: npm run typecheck (apps/client)
           command: npm run typecheck --prefix apps/client
@@ -168,9 +168,9 @@ jobs:
       - run:
           name: Worker smoke test against MongoDB
           command: npm run worker:smoke
-        environment:
-          MONGODB_URI: mongodb://127.0.0.1:27017/agencyos_ci_worker?directConnection=true
-          AGENCYOS_WORKER_HEALTH_PORT: "8787"
+          environment:
+            MONGODB_URI: mongodb://127.0.0.1:27017/agencyos_ci_worker?directConnection=true
+            AGENCYOS_WORKER_HEALTH_PORT: "8787"
 
   build-node24:
     docker:
