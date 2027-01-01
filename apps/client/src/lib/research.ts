@@ -21,6 +21,18 @@ export const runTone = (run: ResearchRun): "neutral" | "active" | "success" | "d
   return "neutral";
 };
 
+export type ResearchRunFilter = "All" | "Active" | "Passed" | "Stopped";
+
+export const filterResearchRuns = (runs: ResearchRun[], filter: ResearchRunFilter): ResearchRun[] =>
+  runs
+    .filter((run) => {
+      if (filter === "All") return true;
+      if (filter === "Active") return ["waiting", "brief", "running"].includes(run.status);
+      if (filter === "Passed") return run.status === "passed";
+      return run.status === "stopped";
+    })
+    .sort((left, right) => Number(right.status === "waiting") - Number(left.status === "waiting"));
+
 export const bestAttempt = (run: ResearchRun) =>
   run.attempts.reduce((best, attempt) => (attempt.score > best.score ? attempt : best), run.attempts[0]);
 

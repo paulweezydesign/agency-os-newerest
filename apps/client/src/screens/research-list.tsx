@@ -6,15 +6,16 @@ import { EmptyState, Screen, Section } from "@/components/screen";
 import { Button, Field, Loading, Muted, Notice, OptionPicker } from "@/components/ui";
 import { useScreenData } from "@/hooks/use-screen-data";
 import { createRun, listRuns } from "@/lib/data";
+import { filterResearchRuns, type ResearchRunFilter } from "@/lib/research";
 import { useRouter } from "expo-router";
 
-const FILTERS = ["All", "Active", "Passed", "Stopped"] as const;
+const FILTERS: readonly ResearchRunFilter[] = ["All", "Active", "Passed", "Stopped"];
 
 const ResearchListScreen = () => {
   const router = useRouter();
   const { data, loading, error, reload } = useScreenData(listRuns);
   const [prompt, setPrompt] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
+  const [filter, setFilter] = useState<ResearchRunFilter>("All");
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -32,14 +33,7 @@ const ResearchListScreen = () => {
     }
   };
 
-  const runs = (data ?? []).filter((run) => {
-    if (filter === "All") return true;
-    if (filter === "Active") return ["waiting", "brief", "running"].includes(run.status);
-    if (filter === "Passed") return run.status === "passed";
-    return run.status === "stopped" || run.status === "failed";
-  });
-  const waiting = runs.filter((run) => run.status === "waiting");
-  const rest = runs.filter((run) => run.status !== "waiting");
+  const runs = filterResearchRuns(data ?? [], filter);
 
   return (
     <Screen title="Research" subtitle="Start a research run and see past runs.">
@@ -56,8 +50,7 @@ const ResearchListScreen = () => {
       ) : null}
       {data && data.length ? (
         <Section title="Runs" action={<View style={{ minWidth: 260 }}><OptionPicker value={filter} options={FILTERS} onChange={setFilter} /></View>}>
-          {waiting.map((run) => <RunCard key={run.id} run={run} />)}
-          {rest.map((run) => <RunCard key={run.id} run={run} />)}
+          {runs.map((run) => <RunCard key={run.id} run={run} />)}
           {!runs.length ? <Muted>No runs match this filter.</Muted> : null}
         </Section>
       ) : null}
